@@ -1,0 +1,102 @@
+schema_version: "2.2"
+workflow_id: "stage1/explore"
+stage: "stage1_sdd"
+title: "Trinh sát Bản đồ Mã nguồn Sống & Thử nghiệm Giải mù (Spike)"
+purpose: "Bắt buộc dùng đôi mắt trinh sát 1gov-explore đóng gói sẵn (nén ngữ cảnh & đồ thị phụ thuộc tăng tiến cắt gọt từ repomix + graphify) để lập Bản đồ Mã nguồn Sống, chụp mốc Brownfield và chạy Spike khi có ẩn số cao — hoàn toàn tự động bên trong /1gov."
+entry_skill: "1gov-explore"
+invocation_policy:
+  auto_mandatory_via_1gov: true
+  owner_needs_to_know_subskill: false
+  optional_manual_standalone: true
+bundled_body:
+  skill_dir: "skills/1gov-explore"
+  single_install_self_contained: true
+  bundled_assets:
+    - asset_path: "skills/1gov-explore/scripts/codemap-pack.py"
+      asset_kind: "script"
+      purpose: "Đóng gói ngữ cảnh repo nén tăng tiến 0-token chạy sẵn không cần cài ngoài"
+      distilled_from: "yamadashy/repomix"
+    - asset_path: "skills/1gov-explore/scripts/dep-graph.py"
+      asset_kind: "script"
+      purpose: "Phân tích đồ thị AST/phụ thuộc & điểm vào chạy thật (live entrypoints vs dead code)"
+      distilled_from: "Graphify-Labs/graphify"
+    - asset_path: "skills/1gov-explore/templates/impact-and-spike.md"
+      asset_kind: "template"
+      purpose: "Mẫu báo cáo vùng tác động, luồng cũ thiếu test & kết quả đo Spike"
+applies_to_tiers: ["M", "L"]
+inputs:
+  - name: "discover_handoff_or_target_scope"
+    sources: ["stage1/discover", "standalone_cli_arg"]
+    required: false
+  - name: "target_repo"
+    sources: ["git_workspace"]
+    required: true
+outputs:
+  - name: "explore_handoff"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/explore.json"
+    schema_ref: "schemas/handoff.schema.json"
+  - name: "live_code_map"
+    artifact_kind: "state_checkpoint"
+    location_ref: "external_state:codemap.json"
+steps:
+  - step_id: "refresh_live_codemap_and_baseline"
+    kind: "deterministic"
+    title: "Lớp 5 tự chạy 0-token bộ script đóng gói sẵn (codemap-pack + dep-graph) & chụp mốc Brownfield"
+    layer5_command: "1gov codemap refresh --incremental --snapshot-baseline"
+    mandatory_internal_skills:
+      - skill_id: "1gov-explore"
+        asset_ref: "skills/1gov-explore/scripts/codemap-pack.py"
+        enforcement: "layer5_auto_run"
+      - skill_id: "1gov-explore"
+        asset_ref: "skills/1gov-explore/scripts/dep-graph.py"
+        enforcement: "layer5_auto_run"
+    gates: ["v0-live-codemap-refresh", "v1-brownfield-baseline-guard", "guard-hardware-headroom"]
+    on_fail: "degrade_to_core"
+
+  - step_id: "scout_impact_and_unknowns"
+    kind: "cognitive"
+    title: "Scout bắt buộc đọc từ kết quả 1gov-explore (cấm quét mù tràn tệp) để định vị vùng tác động & ẩn số"
+    role_id: "scout"
+    prompt_core_ref: "prompts/scout.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-explore"
+        asset_ref: "skills/1gov-explore/templates/impact-and-spike.md"
+        enforcement: "agent_mandatory_call"
+    handoff_type: "explore_packet"
+    ecosystem_slots:
+      - slot_name: "code_graph_or_reverse_engineering"
+        max_side_effect_class: "read_only"
+        optional: true
+    gates: ["guard-role-least-privilege", "v0-capsule-and-index-guard", "v0-trap-memory-cap", "guard-ecosystem-side-effect", "v1-untrusted-data-fence"]
+    on_fail: "block_step"
+
+  - step_id: "prepare_spike_scratch"
+    kind: "deterministic"
+    when: "explore_packet.payload.high_unknowns.length > 0"
+    title: "Tạo vùng nháp cô lập có trần thời gian khi có ẩn số kỹ thuật cao (Spike)"
+    layer5_command: "1gov spike prepare --isolated-scratch --enforce-timeout"
+    gates: ["v1-write-scope-and-worktree", "guard-budget-limits"]
+    on_fail: "pause_checkpoint"
+
+  - step_id: "execute_timeboxed_spike"
+    kind: "cognitive"
+    when: "explore_packet.payload.high_unknowns.length > 0"
+    title: "Viết mã nháp thăm dò bỏ đi trong scratchpad để đo thực tế ẩn số kỹ thuật"
+    role_id: "architect"
+    prompt_core_ref: "prompts/architect.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-explore"
+        asset_ref: "skills/1gov-explore/templates/impact-and-spike.md"
+        enforcement: "agent_mandatory_call"
+    handoff_type: "explore_packet"
+    gates: ["v1-write-scope-and-worktree", "guard-budget-limits", "v1-destructive-cmd-guard"]
+    on_fail: "pause_checkpoint"
+
+  - step_id: "teardown_spike_and_seal_explore"
+    kind: "deterministic"
+    title: "Dọn mã nháp Spike, kiểm bằng chứng gọi 1gov-explore (V0), xác thực explore_packet & lưu checkpoint"
+    layer5_command: "1gov handoff seal --type explore_packet --verify-mandatory-skills --cleanup-spike-scratch"
+    handoff_type: "explore_packet"
+    gates: ["v0-mandatory-skill-usage", "v0-handoff-schema-guard", "v1-secret-and-spdx-scan", "guard-state-checkpoint"]
+    on_fail: "block_step"

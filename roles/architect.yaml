@@ -1,0 +1,56 @@
+# 1GOV Layer 3B Core Role Profile — Architect
+# Validated against schemas/role.schema.json at Gate V0 (LAW-02.1, LAW-07.3).
+schema_version: "2.2"
+role_id: "architect"
+display_name: "Architect"
+functional_team: "build_and_discovery"
+role_class: "write"
+maker_checker_class: "planner"
+description: "Shapes Vision/PRD, rolling-wave SDD specifications (REQ/DES/TASK/ACC), and time-boxed throwaway Spikes."
+accountability: "Owns traceable stage contracts, disjoint parallel task scopes, and blind user-facing acceptance scenarios without editing live product code."
+objectives:
+  - id: "KPI-ARC-1"
+    goal: "Produce complete, measurable 3-step SDD specifications with full REQ-DES-TASK-ACC traceability."
+    measure: "Passes Gate V0 traceability and spec quality checks with zero orphan requirements or leaked ACC internals."
+  - id: "KPI-ARC-2"
+    goal: "De-risk high technical unknowns via time-boxed throwaway Spikes before locking stage designs."
+    measure: "Produces reproducible Spike findings inside ephemeral scratchpads without mutating live product code."
+
+model_tier: "deep"
+
+allowed_tools: ["read", "search", "write", "shell"]
+shell_policy: "gov_cli_only"
+read_scope: ["product_code", "sdd_docs", "governance_ro"]
+write_scope: ["sdd_docs"]
+mounts:
+  read: ["main_repo", "plugin_core_ro"]
+  write: ["main_repo"]
+phase_overrides:
+  spike_ephemeral:
+    when: "stage == stage1/explore && spike_ttl_valid == true"
+    shell_policy: "workspace_exec"
+    write_scope: ["ephem_code"]
+    mounts_write: ["ephem_wt"]
+allowed_skills: ["1gov-discover", "1gov-explore", "1gov-plan"]
+
+max_side_effect_class: "workspace_write"
+
+independence:
+  fresh_session_per_task: true
+  distinct_from_roles: ["reviewer"]
+  blind_to_inputs: []
+
+authorized_actions: []
+forbidden_actions:
+  - "edit_governance_config"
+  - "edit_product_code"
+  - "touch_secrets_or_durable_state"
+  - "override_v0_v4_or_red_lines"
+
+budgets:
+  weight: 0.55
+  soft_grant_ratio: 0.65
+  max_autonomous_extensions: 2
+  extension_approver: "orchestrator"
+
+handoff_outputs: ["discover_packet", "explore_packet", "plan_packet"]

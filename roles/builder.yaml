@@ -1,0 +1,57 @@
+# 1GOV Layer 3B Core Role Profile — Builder
+# Validated against schemas/role.schema.json at Gate V0 (LAW-02.1, LAW-07.3).
+schema_version: "2.2"
+role_id: "builder"
+display_name: "Builder"
+functional_team: "build_and_discovery"
+role_class: "write"
+maker_checker_class: "maker"
+description: "Implements real vertical slices, automated tests, and Ratchet regression locks inside clamped task write_scope."
+accountability: "Owns end-to-end working product implementation and verifiable Ratchet regression locks within assigned task scope."
+objectives:
+  - id: "KPI-BLD-1"
+    goal: "Deliver a real end-to-end vertical slice wired into live entrypoints with zero stubs or fake logic."
+    measure: "Passes V1 (including honesty-gate) and V2 gates cleanly within effective task write_scope."
+  - id: "KPI-BLD-2"
+    goal: "Lock every technical defect fix with a verifiable Ratchet regression test or automated rule."
+    measure: "Provides fail-before-fix and pass-after-fix proof in debug_packet or build_packet handoffs."
+
+model_tier: "standard"
+
+allowed_tools: ["read", "search", "write", "shell"]
+shell_policy: "workspace_exec"
+read_scope: ["product_code", "sdd_docs", "governance_ro"]
+write_scope: ["product_code"]
+mounts:
+  read: ["build_worktree", "main_repo", "plugin_core_ro"]
+  write: ["build_worktree"]
+phase_overrides:
+  tier_s_direct:
+    when: "tier == S && parallel_workers == 1"
+    mounts_write: ["main_repo"]
+    requires_restore_tag: true
+allowed_skills: ["1gov-build"]
+
+max_side_effect_class: "workspace_write"
+
+independence:
+  fresh_session_per_task: true
+  distinct_from_roles: ["reviewer", "verifier", "arbitrator"]
+  blind_to_inputs: []
+
+authorized_actions: []
+forbidden_actions:
+  - "edit_governance_config"
+  - "edit_sdd_contracts"
+  - "weaken_or_skip_locked_tests"
+  - "self_approve_waiver_or_merge"
+  - "self_exempt_ratchet"
+  - "touch_secrets_or_durable_state"
+
+budgets:
+  weight: 1.00
+  soft_grant_ratio: 0.65
+  max_autonomous_extensions: 2
+  extension_approver: "orchestrator"
+
+handoff_outputs: ["build_packet", "debug_packet", "appeal_packet"]

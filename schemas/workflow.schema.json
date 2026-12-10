@@ -1,0 +1,318 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://1gov.dev/schemas/workflow.schema.json",
+  "title": "1GOV Layer 3A Operational Workflow Schema (v2.2)",
+  "description": "Canonical machine-readable schema for Layer 3A Operational Playbooks. Separates 0-token deterministic Layer 5 steps from concise cognitive Agent steps bound to Layer 3B roles, and enforces mandatory internal invocation of 1GOV's bundled Core Pack skills & distilled assets (invisible to Owner under /1gov, mandatory for Agents, verified by V0).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "workflow_id",
+    "stage",
+    "title",
+    "purpose",
+    "entry_skill",
+    "invocation_policy",
+    "bundled_body",
+    "applies_to_tiers",
+    "inputs",
+    "outputs",
+    "steps"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+(\\.\\d+)?$"
+    },
+    "workflow_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._/-]{2,63}$"
+    },
+    "stage": {
+      "type": "string",
+      "enum": ["stage1_sdd", "stage2_execution", "cross_cutting"]
+    },
+    "title": { "type": "string", "minLength": 5 },
+    "purpose": { "type": "string", "minLength": 10 },
+    "entry_skill": {
+      "type": "string",
+      "pattern": "^1gov(-[a-z0-9-]+)?$",
+      "description": "Core skill bundled inside the 1GOV plugin representing this operational organ."
+    },
+    "invocation_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "auto_mandatory_via_1gov",
+        "owner_needs_to_know_subskill",
+        "optional_manual_standalone"
+      ],
+      "properties": {
+        "auto_mandatory_via_1gov": {
+          "const": true,
+          "description": "During /1gov execution, Layer 5 & Agents MUST invoke this core skill automatically; skipping it to improvise is blocked at V0."
+        },
+        "owner_needs_to_know_subskill": {
+          "const": false,
+          "description": "Owner only gives goals to /1gov and never needs to manually invoke or even know this sub-skill exists."
+        },
+        "optional_manual_standalone": {
+          "const": true,
+          "description": "Owner may still invoke this skill directly for one-off standalone tasks if desired."
+        }
+      }
+    },
+    "bundled_body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill_dir", "single_install_self_contained", "bundled_assets"],
+      "properties": {
+        "skill_dir": {
+          "type": "string",
+          "pattern": "^skills/1gov(-[a-z0-9-]+)?$"
+        },
+        "single_install_self_contained": {
+          "const": true,
+          "description": "Installed automatically in one shot with the 1GOV plugin and runnable immediately without installing separate upstream repos."
+        },
+        "bundled_assets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["asset_path", "asset_kind", "purpose"],
+            "properties": {
+              "asset_path": {
+                "type": "string",
+                "pattern": "^skills/1gov(-[a-z0-9-]+)?/(scripts|templates|rules)/[a-z0-9._-]+$"
+              },
+              "asset_kind": {
+                "type": "string",
+                "enum": ["script", "template", "rule"]
+              },
+              "purpose": { "type": "string", "minLength": 5 },
+              "distilled_from": {
+                "type": "string",
+                "description": "Optional upstream methodology/repo credit (for attribution only; the asset itself lives inside 1GOV)."
+              }
+            }
+          }
+        }
+      }
+    },
+    "applies_to_tiers": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "enum": ["S", "M", "L"] }
+    },
+    "inputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "sources", "required"],
+        "properties": {
+          "name": { "type": "string", "minLength": 2 },
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 2 }
+          },
+          "required": { "type": "boolean" },
+          "required_only_for_tiers": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "enum": ["S", "M", "L"] }
+          }
+        }
+      }
+    },
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "artifact_kind", "location_ref"],
+        "properties": {
+          "name": { "type": "string", "minLength": 2 },
+          "artifact_kind": {
+            "type": "string",
+            "enum": ["handoff_json", "spec_doc", "code_branch", "evidence_bundle", "state_checkpoint", "report_md"]
+          },
+          "location_ref": { "type": "string", "minLength": 2 },
+          "schema_ref": {
+            "type": "string",
+            "pattern": "^schemas/[a-z0-9._-]+\\.json$"
+          }
+        }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["step_id", "kind", "title", "on_fail"],
+        "properties": {
+          "step_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["deterministic", "cognitive", "owner_gate"]
+          },
+          "title": { "type": "string", "minLength": 3 },
+          "when": { "type": "string", "minLength": 3, "maxLength": 160 },
+          "only_for_tiers": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "enum": ["S", "M", "L"] }
+          },
+          "layer5_command": { "type": "string" },
+          "role_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$"
+          },
+          "prompt_core_ref": {
+            "type": "string",
+            "pattern": "^prompts/[a-z0-9._/-]+\\.md$"
+          },
+          "on_error_prompt_refs": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^prompts/on-error/[a-z0-9._/-]+\\.md$"
+            }
+          },
+          "mandatory_internal_skills": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["skill_id", "asset_ref", "enforcement"],
+              "properties": {
+                "skill_id": {
+                  "type": "string",
+                  "pattern": "^1gov(-[a-z0-9-]+)?$"
+                },
+                "asset_ref": {
+                  "type": "string",
+                  "pattern": "^skills/1gov(-[a-z0-9-]+)?/(SKILL\\.md|(scripts|templates|rules)/[a-z0-9._-]+)$"
+                },
+                "enforcement": {
+                  "type": "string",
+                  "enum": ["layer5_auto_run", "agent_mandatory_call"],
+                  "description": "layer5_auto_run = executed deterministically by Layer 5 at 0 tokens; agent_mandatory_call = Agent MUST invoke/apply this bundled skill/asset and prove usage via handoff.invoked_internal_skills (checked by v0-mandatory-skill-usage)."
+                }
+              }
+            },
+            "description": "Bundled 1GOV internal skills/assets that MUST execute in this step (distinct from optional external ecosystem_slots)."
+          },
+          "gates": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 2 }
+          },
+          "ecosystem_slots": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["slot_name", "max_side_effect_class", "optional"],
+              "properties": {
+                "slot_name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$" },
+                "max_side_effect_class": {
+                  "type": "string",
+                  "enum": ["read_only", "workspace_write", "external_side_effect"]
+                },
+                "optional": { "type": "boolean" }
+              }
+            },
+            "description": "Optional external add-on Skills/MCPs installed independently on the Owner's host (NOT part of 1GOV's core body)."
+          },
+          "handoff_type": {
+            "type": "string",
+            "enum": [
+              "discover_packet",
+              "explore_packet",
+              "plan_packet",
+              "build_packet",
+              "debug_packet",
+              "review_packet",
+              "verify_phase1_seal",
+              "verify_phase2_report",
+              "appeal_packet",
+              "converge_packet"
+            ]
+          },
+          "autonomy_behavior": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "A1": { "type": "string", "enum": ["ask_owner", "auto_continue", "route_inbox", "auto_with_tag"] },
+              "A2": { "type": "string", "enum": ["ask_owner", "auto_continue", "route_inbox", "auto_with_tag"] },
+              "A3": { "type": "string", "enum": ["ask_owner", "auto_continue", "route_inbox", "auto_with_tag"] },
+              "A4": { "type": "string", "enum": ["ask_owner", "auto_continue", "route_inbox", "auto_with_tag"] }
+            }
+          },
+          "on_outcome": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "continue",
+                "retry_with_backoff",
+                "route_to_debug",
+                "route_to_builder_appeal",
+                "route_to_arbitrator_a4",
+                "route_to_inbox",
+                "ask_owner",
+                "quarantine_and_trip_breaker",
+                "pause_checkpoint",
+                "block_step"
+              ]
+            }
+          },
+          "on_fail": {
+            "type": "string",
+            "enum": [
+              "block_step",
+              "retry_with_backoff",
+              "route_to_debug",
+              "route_to_inbox",
+              "quarantine_and_trip_breaker",
+              "pause_checkpoint",
+              "degrade_to_core"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "kind": { "const": "deterministic" } } },
+            "then": { "required": ["layer5_command"] }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "cognitive" } } },
+            "then": { "required": ["role_id", "prompt_core_ref", "mandatory_internal_skills"] }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "owner_gate" } } },
+            "then": { "required": ["autonomy_behavior"] }
+          }
+        ]
+      }
+    }
+  }
+}

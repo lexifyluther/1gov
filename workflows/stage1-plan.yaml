@@ -1,0 +1,198 @@
+schema_version: "2.2"
+workflow_id: "stage1/plan"
+stage: "stage1_sdd"
+title: "Đặc tả SDD Cuốn Chiếu Theo Chặng (REQ -> [V0] -> DES -> [V0] -> TASK & Contracts -> [V0])"
+purpose: "Bắt buộc dùng bộ não đặc tả 1gov-plan đóng gói sẵn (cắt gọt từ Kiro SDD & spec-kit) đi tuần tự 3 bước có cổng V0 chặn ở cuối MỖI bước để triệt tiêu khuếch đại sai số trước Khâu 2."
+entry_skill: "1gov-plan"
+invocation_policy:
+  auto_mandatory_via_1gov: true
+  owner_needs_to_know_subskill: false
+  optional_manual_standalone: true
+bundled_body:
+  skill_dir: "skills/1gov-plan"
+  single_install_self_contained: true
+  bundled_assets:
+    - asset_path: "skills/1gov-plan/templates/requirements.md"
+      asset_kind: "template"
+      purpose: "Mẫu đặc tả Yêu cầu REQ-* kiểm chứng được"
+      distilled_from: "github/spec-kit & AWS Kiro SDD"
+    - asset_path: "skills/1gov-plan/templates/design.md"
+      asset_kind: "template"
+      purpose: "Mẫu Thiết kế DES-* ánh xạ 100% REQ-* và đường dẫn tác động"
+      distilled_from: "github/spec-kit & AWS Kiro SDD"
+    - asset_path: "skills/1gov-plan/templates/tasks-contracts.md"
+      asset_kind: "template"
+      purpose: "Mẫu chia TASK-*, kịch bản ACC-* & Hợp đồng song song rời tệp"
+      distilled_from: "github/spec-kit & AWS Kiro SDD"
+    - asset_path: "skills/1gov-plan/scripts/sdd-trace-check.py"
+      asset_kind: "script"
+      purpose: "Công cụ cổng V0 kiểm truy vết 100% REQ->DES->TASK->ACC & hợp lệ hợp đồng 0-token"
+      distilled_from: "AWS Kiro SDD"
+applies_to_tiers: ["M", "L"]
+inputs:
+  - name: "explore_handoff_or_stage_brief"
+    sources: ["stage1/explore", "standalone_cli_arg"]
+    required: true
+  - name: "project_policy"
+    sources: [".1gov/policy.yaml", "config/policy.default.yaml"]
+    required: true
+outputs:
+  - name: "plan_handoff"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/plan.json"
+    schema_ref: "schemas/handoff.schema.json"
+  - name: "current_stage_spec"
+    artifact_kind: "spec_doc"
+    location_ref: "docs.current_stage_path"
+  - name: "review_handoff"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/review.json"
+    schema_ref: "schemas/handoff.schema.json"
+steps:
+  - step_id: "author_requirements"
+    kind: "cognitive"
+    title: "SDD Bước 1/3: Bắt buộc dùng mẫu 1gov-plan chốt đặc tả Yêu cầu (REQ-*)"
+    role_id: "architect"
+    prompt_core_ref: "prompts/architect.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-plan"
+        asset_ref: "skills/1gov-plan/templates/requirements.md"
+        enforcement: "agent_mandatory_call"
+    handoff_type: "plan_packet"
+    gates: ["v0-capsule-and-index-guard", "v0-trap-memory-cap"]
+    on_fail: "block_step"
+
+  - step_id: "gate_v0_requirements"
+    kind: "deterministic"
+    title: "Cổng V0 (1/3): Chạy sdd-trace-check đóng gói sẵn kiểm REQ-*, bắt buộc dùng skill lõi & quét bí mật"
+    layer5_command: "1gov gate run --rigor V0 --phase requirements --verify-mandatory-skills"
+    handoff_type: "plan_packet"
+    mandatory_internal_skills:
+      - skill_id: "1gov-plan"
+        asset_ref: "skills/1gov-plan/scripts/sdd-trace-check.py"
+        enforcement: "layer5_auto_run"
+    gates: ["v0-mandatory-skill-usage", "v0-sdd-traceability", "v0-handoff-schema-guard", "v1-secret-and-spdx-scan"]
+    on_fail: "block_step"
+
+  - step_id: "author_design"
+    kind: "cognitive"
+    title: "SDD Bước 2/3: Bắt buộc dùng mẫu 1gov-plan lập Thiết kế (DES-*) ánh xạ 100% REQ-*"
+    role_id: "architect"
+    prompt_core_ref: "prompts/architect.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-plan"
+        asset_ref: "skills/1gov-plan/templates/design.md"
+        enforcement: "agent_mandatory_call"
+    handoff_type: "plan_packet"
+    ecosystem_slots:
+      - slot_name: "formal_spec_helper"
+        max_side_effect_class: "read_only"
+        optional: true
+      - slot_name: "ui_design_system"
+        max_side_effect_class: "read_only"
+        optional: true
+    gates: ["v0-capsule-and-index-guard", "guard-ecosystem-side-effect", "v1-untrusted-data-fence"]
+    on_fail: "block_step"
+
+  - step_id: "gate_v0_design_and_formal_labels"
+    kind: "deterministic"
+    title: "Cổng V0 (2/3): Kiểm 100% REQ->DES, áp cứng nhãn V3/V4 trên đường dẫn thiết kế & phân cỡ sơ bộ"
+    layer5_command: "1gov gate run --rigor V0 --phase design --resolve-formal-labels --classify-risk --verify-mandatory-skills"
+    handoff_type: "plan_packet"
+    mandatory_internal_skills:
+      - skill_id: "1gov-plan"
+        asset_ref: "skills/1gov-plan/scripts/sdd-trace-check.py"
+        enforcement: "layer5_auto_run"
+    gates: ["v0-mandatory-skill-usage", "v0-sdd-traceability", "v0-policy-v3-v4-label-lock", "v1-risk-tier-and-salami", "v0-handoff-schema-guard"]
+    on_fail: "block_step"
+
+  - step_id: "author_tasks_and_contracts"
+    kind: "cognitive"
+    title: "SDD Bước 3/3: Bắt buộc dùng mẫu 1gov-plan chia TASK-*, kịch bản ACC-* & Hợp đồng song song rời tệp"
+    role_id: "architect"
+    prompt_core_ref: "prompts/architect.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-plan"
+        asset_ref: "skills/1gov-plan/templates/tasks-contracts.md"
+        enforcement: "agent_mandatory_call"
+    handoff_type: "plan_packet"
+    gates: ["v0-capsule-and-index-guard", "v0-trap-memory-cap"]
+    on_fail: "block_step"
+
+  - step_id: "gate_v0_tasks_and_contracts"
+    kind: "deterministic"
+    title: "Cổng V0 (3/3): Kiểm 100% REQ->DES->TASK->ACC, hợp đồng song song, sinh INDEX, đồng bộ tiến độ & quét bí mật"
+    layer5_command: "1gov gate run --rigor V0 --phase tasks --check-traceability --check-parallel-contracts --build-index --verify-mandatory-skills"
+    handoff_type: "plan_packet"
+    mandatory_internal_skills:
+      - skill_id: "1gov-plan"
+        asset_ref: "skills/1gov-plan/scripts/sdd-trace-check.py"
+        enforcement: "layer5_auto_run"
+    gates: ["v0-mandatory-skill-usage", "v0-sdd-traceability", "v0-parallel-contract-schema", "v0-policy-v3-v4-label-lock", "v0-capsule-and-index-guard", "v0-handoff-schema-guard", "v0-progress-table-sync", "v1-secret-and-spdx-scan"]
+    on_fail: "block_step"
+
+  - step_id: "optional_v3_v4_spec_check"
+    kind: "deterministic"
+    when: "plan_packet.payload.v3_modules.length > 0 || plan_packet.payload.v4_modules.length > 0"
+    title: "Kiểm tra mô hình V3 / đặc tả định lý V4 trước khi mở Khâu 2 (chỉ khi có nhãn bắt buộc)"
+    layer5_command: "1gov gate run --rigor V3,V4 --spec-phase"
+    gates: ["v3-model-check-gate", "v4-formal-proof-gate"]
+    on_fail: "block_step"
+
+  - step_id: "assemble_spec_review_capsule"
+    kind: "deterministic"
+    title: "Lớp 5 tự chạy diff-capsule.py xác minh tách vai & đóng gói đặc tả SDD sạch tước văn xuôi tác giả"
+    layer5_command: "1gov capsule build --role reviewer --subject sdd_spec --strip-narrative --verify-maker-checker"
+    handoff_type: "review_packet"
+    mandatory_internal_skills:
+      - skill_id: "1gov-review"
+        asset_ref: "skills/1gov-review/scripts/diff-capsule.py"
+        enforcement: "layer5_auto_run"
+    gates: ["guard-maker-checker-separation", "guard-role-least-privilege", "v0-capsule-and-index-guard"]
+    on_fail: "block_step"
+
+  - step_id: "independent_spec_review"
+    kind: "cognitive"
+    title: "Reviewer (chỉ đọc) phản biện độc lập đặc tả SDD (REQ/DES/TASK/ACC) theo Mục 8 adversarial-checklist.md"
+    role_id: "reviewer"
+    prompt_core_ref: "prompts/reviewer.core.md"
+    handoff_type: "review_packet"
+    mandatory_internal_skills:
+      - skill_id: "1gov-review"
+        asset_ref: "skills/1gov-review/rules/adversarial-checklist.md"
+        enforcement: "agent_mandatory_call"
+    ecosystem_slots:
+      - slot_name: "adversarial_method_or_5whys"
+        max_side_effect_class: "read_only"
+        optional: true
+      - slot_name: "formal_spec_verifier"
+        max_side_effect_class: "read_only"
+        optional: true
+    gates: ["guard-maker-checker-separation", "guard-role-least-privilege", "guard-ecosystem-side-effect", "v1-untrusted-data-fence"]
+    on_fail: "block_step"
+
+  - step_id: "dispatch_spec_review_verdict"
+    kind: "deterministic"
+    title: "Kiểm bằng chứng gọi 1gov-review (V0), xác thực review_packet đặc tả SDD & điều tuyến có trần retry"
+    layer5_command: "1gov review dispatch --workflow stage1-plan.yaml --verify-mandatory-skills --enforce-fraud-breaker --require-five-whys"
+    handoff_type: "review_packet"
+    gates: ["v0-mandatory-skill-usage", "v0-handoff-schema-guard", "guard-lifecycle-breaker", "guard-state-checkpoint"]
+    on_outcome:
+      approved: "continue"
+      rejected_technical: "block_step"
+      route_to_inbox: "route_to_inbox"
+      ask_owner: "ask_owner"
+      pause_checkpoint: "pause_checkpoint"
+      confirmed_fraud: "quarantine_and_trip_breaker"
+    on_fail: "block_step"
+
+  - step_id: "stage1_to_stage2_owner_gate"
+    kind: "owner_gate"
+    title: "Cổng chuyển Khâu 1 -> Khâu 2 theo mức tự trị A1-A4"
+    autonomy_behavior:
+      A1: "ask_owner"
+      A2: "ask_owner"
+      A3: "auto_with_tag"
+      A4: "auto_with_tag"
+    gates: ["guard-red-line-and-tag", "guard-state-checkpoint"]
+    on_fail: "route_to_inbox"

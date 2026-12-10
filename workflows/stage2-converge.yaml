@@ -1,0 +1,105 @@
+schema_version: "2.2"
+workflow_id: "stage2/converge"
+stage: "stage2_execution"
+title: "Hội Tụ Vĩ Mô, Xử Lý Kháng Cáo A4/Hộp Thư, Chống Xé Lẻ, Dọn Dẹp An Toàn & Đo ROI Zero-Tax"
+purpose: "Bắt buộc dùng cơ quan hội tụ 1gov-converge đóng gói sẵn để tái kiểm cổng/ngoại lệ/chống xé lẻ, đối chiếu mục tiêu gốc, dọn tệp tạm an toàn và đo ROI Zero-Tax — tự động bên trong /1gov."
+entry_skill: "1gov-converge"
+invocation_policy:
+  auto_mandatory_via_1gov: true
+  owner_needs_to_know_subskill: false
+  optional_manual_standalone: true
+bundled_body:
+  skill_dir: "skills/1gov-converge"
+  single_install_self_contained: true
+  bundled_assets:
+    - asset_path: "skills/1gov-converge/scripts/roi-and-gc.py"
+      asset_kind: "script"
+      purpose: "Đồng bộ bảng tiến độ, tính ROI Zero-Tax (khóa deterrence_class) & dọn tệp tạm an toàn 0-token"
+    - asset_path: "skills/1gov-converge/templates/milestone-brief.md"
+      asset_kind: "template"
+      purpose: "Mẫu báo cáo hội tụ vĩ mô gọn & bản trình Hộp thư cho Chủ nhân"
+applies_to_tiers: ["S", "M", "L"]
+inputs:
+  - name: "stage_outcomes"
+    sources: ["external_state:checkpoints", "git_workspace", "standalone_cli_arg"]
+    required: true
+  - name: "original_goal_and_non_goals"
+    sources: ["docs.overview_roadmap_path"]
+    required: false
+    required_only_for_tiers: ["M", "L"]
+outputs:
+  - name: "converge_handoff"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/converge.json"
+    schema_ref: "schemas/handoff.schema.json"
+  - name: "milestone_roi_report"
+    artifact_kind: "report_md"
+    location_ref: "external_state:telemetry/roi.md"
+steps:
+  - step_id: "pre_merge_recheck_and_waiver_audit"
+    kind: "deterministic"
+    title: "Tái kiểm cổng bắt buộc, chống xé lẻ S (LAW-10.2), ngoại lệ LAW-05, cổng đồng bộ V0 & kiểm bằng chứng gọi skill lõi"
+    layer5_command: "1gov merge complete --verify-waivers --verify-all-gates --check-anti-salami --verify-mandatory-skills --record-s-merge"
+    gates:
+      - "guard-waiver-auth-expiry"
+      - "v1-risk-tier-and-salami"
+      - "v0-sync-governance"
+      - "v0-runtime-binding-caps"
+      - "v0-mandatory-skill-usage"
+      - "v0-cli-root-hygiene"
+      - "v1-secret-and-spdx-scan"
+    on_fail: "block_step"
+
+  - step_id: "handle_scope_appeal_a4"
+    kind: "cognitive"
+    when: "autonomy.mode == 'A4' && pending_cognitive_scope_appeal == true"
+    title: "Trọng tài độc lập bậc sâu phân xử đơn kháng cáo phạm vi nhận thức ở A4 (cấm vượt V0-V4, Ranh Giới Đỏ hay gian lận)"
+    role_id: "arbitrator"
+    prompt_core_ref: "prompts/arbitrator.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-converge"
+        asset_ref: "skills/1gov-converge/templates/milestone-brief.md"
+        enforcement: "agent_mandatory_call"
+    on_error_prompt_refs:
+      - "prompts/on-error/scope-appeal.md"
+    handoff_type: "appeal_packet"
+    gates: ["guard-lifecycle-breaker", "guard-red-line-and-tag", "v0-handoff-schema-guard"]
+    on_fail: "route_to_inbox"
+
+  - step_id: "macro_convergence_check"
+    kind: "cognitive"
+    only_for_tiers: ["M", "L"]
+    when: "is_milestone_end == true || stages_since_convergence >= autonomy.macro_convergence_every_stages"
+    title: "Hội tụ Vĩ mô (M/L): Orchestrator bắt buộc dùng mẫu milestone-brief.md đối chiếu sản phẩm thật với mục tiêu gốc"
+    role_id: "orchestrator"
+    prompt_core_ref: "prompts/orchestrator.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-converge"
+        asset_ref: "skills/1gov-converge/templates/milestone-brief.md"
+        enforcement: "agent_mandatory_call"
+    handoff_type: "converge_packet"
+    gates: ["v0-capsule-and-index-guard", "v0-handoff-schema-guard"]
+    on_fail: "route_to_inbox"
+
+  - step_id: "sync_docs_telemetry_and_safe_gc"
+    kind: "deterministic"
+    title: "Lớp 5 tự chạy roi-and-gc.py đồng bộ bảng tiến độ, tính ROI Zero-Tax & dọn tệp tạm an toàn"
+    layer5_command: "1gov converge finalize --sync-progress --emit-roi --safe-gc"
+    mandatory_internal_skills:
+      - skill_id: "1gov-converge"
+        asset_ref: "skills/1gov-converge/scripts/roi-and-gc.py"
+        enforcement: "layer5_auto_run"
+    gates: ["v0-progress-table-sync", "telemetry-zero-tax-roi", "guard-safe-gc-lock", "guard-state-checkpoint"]
+    on_fail: "pause_checkpoint"
+
+  - step_id: "milestone_owner_checkpoint"
+    kind: "owner_gate"
+    only_for_tiers: ["M", "L"]
+    title: "Báo cáo gọn cột mốc (M/L), trình Hộp thư (1gov inbox) & đề xuất tinh gọn Zero-Tax theo mức tự trị A1-A4"
+    autonomy_behavior:
+      A1: "ask_owner"
+      A2: "ask_owner"
+      A3: "route_inbox"
+      A4: "auto_with_tag"
+    gates: ["guard-red-line-and-tag"]
+    on_fail: "route_to_inbox"

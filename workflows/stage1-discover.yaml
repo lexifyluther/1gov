@@ -1,0 +1,137 @@
+schema_version: "2.2"
+workflow_id: "stage1/discover"
+stage: "stage1_sdd"
+title: "Khám phá Ý đồ, Tiêu chí Thành công & Việc Không Làm"
+purpose: "Biến mục tiêu, phương hướng và ý tưởng thô của Chủ nhân thành Tầm nhìn gọn, tiêu chí thành công kiểm chứng được, danh sách Việc không làm và Lộ trình Cột mốc cấp cao bằng cơ quan lõi 1gov-discover đóng gói sẵn (tự động bắt buộc khi chạy /1gov, Chủ nhân không cần gọi tay)."
+entry_skill: "1gov-discover"
+invocation_policy:
+  auto_mandatory_via_1gov: true
+  owner_needs_to_know_subskill: false
+  optional_manual_standalone: true
+bundled_body:
+  skill_dir: "skills/1gov-discover"
+  single_install_self_contained: true
+  bundled_assets:
+    - asset_path: "skills/1gov-discover/templates/vision-roadmap.md"
+      asset_kind: "template"
+      purpose: "Mẫu Tầm nhìn, Tiêu chí Thành công kiểm chứng được, Việc không làm & Lộ trình Cột mốc gọn (chống BDUF)"
+      distilled_from: "bmad-code-org/BMAD-METHOD"
+    - asset_path: "skills/1gov-discover/rules/high-leverage-interview.md"
+      asset_kind: "rule"
+      purpose: "Quy tắc đặt tối thiểu câu hỏi quyết định kèm phương án đề xuất"
+      distilled_from: "bmad-code-org/BMAD-METHOD"
+applies_to_tiers: ["M", "L"]
+inputs:
+  - name: "owner_goal_brief"
+    sources: ["owner_input", "standalone_cli_arg"]
+    required: true
+  - name: "project_policy"
+    sources: [".1gov/policy.yaml", "config/policy.default.yaml"]
+    required: true
+outputs:
+  - name: "discover_handoff"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/discover.json"
+    schema_ref: "schemas/handoff.schema.json"
+  - name: "overview_roadmap_doc"
+    artifact_kind: "spec_doc"
+    location_ref: "docs.overview_roadmap_path"
+  - name: "review_handoff"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/review.json"
+    schema_ref: "schemas/handoff.schema.json"
+steps:
+  - step_id: "preflight_policy_and_hardware"
+    kind: "deterministic"
+    title: "Kiểm tra cấu hình chính sách, đồng bộ V0, trần đóng gói & tài nguyên rảnh"
+    layer5_command: "1gov preflight --stage discover"
+    gates: ["guard-hardware-headroom", "v0-sync-governance", "v0-runtime-binding-caps"]
+    on_fail: "pause_checkpoint"
+
+  - step_id: "shape_intent_and_roadmap"
+    kind: "cognitive"
+    title: "Bắt buộc dùng cơ quan lõi 1gov-discover chốt Tiêu chí Thành công, Việc không làm & Lộ trình Cột mốc"
+    role_id: "architect"
+    prompt_core_ref: "prompts/architect.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-discover"
+        asset_ref: "skills/1gov-discover/rules/high-leverage-interview.md"
+        enforcement: "agent_mandatory_call"
+      - skill_id: "1gov-discover"
+        asset_ref: "skills/1gov-discover/templates/vision-roadmap.md"
+        enforcement: "agent_mandatory_call"
+    handoff_type: "discover_packet"
+    ecosystem_slots:
+      - slot_name: "domain_research"
+        max_side_effect_class: "read_only"
+        optional: true
+    gates: ["v0-capsule-and-index-guard", "guard-ecosystem-side-effect", "v1-untrusted-data-fence"]
+    on_fail: "block_step"
+
+  - step_id: "seal_discover_handoff"
+    kind: "deterministic"
+    title: "Kiểm bằng chứng đã gọi 1gov-discover (V0), lược đồ discover_packet, quét bí mật, tạo INDEX & lưu checkpoint"
+    layer5_command: "1gov handoff seal --type discover_packet --verify-mandatory-skills --build-index"
+    handoff_type: "discover_packet"
+    gates: ["v0-mandatory-skill-usage", "v0-handoff-schema-guard", "v0-capsule-and-index-guard", "v1-secret-and-spdx-scan", "guard-state-checkpoint"]
+    on_outcome:
+      pass: "continue"
+      fail: "block_step"
+      paused_checkpoint: "pause_checkpoint"
+      blocked_inbox: "route_to_inbox"
+    on_fail: "block_step"
+
+  - step_id: "assemble_discover_review_capsule"
+    kind: "deterministic"
+    title: "Lớp 5 tự chạy diff-capsule.py xác minh tách vai & đóng gói Tầm nhìn/PRD sạch tước văn xuôi tác giả"
+    layer5_command: "1gov capsule build --role reviewer --subject vision_prd --strip-narrative --verify-maker-checker"
+    handoff_type: "review_packet"
+    mandatory_internal_skills:
+      - skill_id: "1gov-review"
+        asset_ref: "skills/1gov-review/scripts/diff-capsule.py"
+        enforcement: "layer5_auto_run"
+    gates: ["guard-maker-checker-separation", "guard-role-least-privilege", "v0-capsule-and-index-guard"]
+    on_fail: "block_step"
+
+  - step_id: "independent_vision_review"
+    kind: "cognitive"
+    title: "Reviewer (chỉ đọc) phản biện độc lập Tầm nhìn/PRD theo Mục 8 adversarial-checklist.md & 5-Whys"
+    role_id: "reviewer"
+    prompt_core_ref: "prompts/reviewer.core.md"
+    handoff_type: "review_packet"
+    mandatory_internal_skills:
+      - skill_id: "1gov-review"
+        asset_ref: "skills/1gov-review/rules/adversarial-checklist.md"
+        enforcement: "agent_mandatory_call"
+    ecosystem_slots:
+      - slot_name: "adversarial_method_or_5whys"
+        max_side_effect_class: "read_only"
+        optional: true
+    gates: ["guard-maker-checker-separation", "guard-role-least-privilege", "guard-ecosystem-side-effect", "v1-untrusted-data-fence"]
+    on_fail: "block_step"
+
+  - step_id: "dispatch_discover_review_verdict"
+    kind: "deterministic"
+    title: "Kiểm bằng chứng gọi 1gov-review (V0), xác thực review_packet Tầm nhìn/PRD & điều tuyến có trần retry"
+    layer5_command: "1gov review dispatch --workflow stage1-discover.yaml --verify-mandatory-skills --enforce-fraud-breaker --require-five-whys"
+    handoff_type: "review_packet"
+    gates: ["v0-mandatory-skill-usage", "v0-handoff-schema-guard", "guard-lifecycle-breaker", "guard-state-checkpoint"]
+    on_outcome:
+      approved: "continue"
+      rejected_technical: "block_step"
+      route_to_inbox: "route_to_inbox"
+      ask_owner: "ask_owner"
+      pause_checkpoint: "pause_checkpoint"
+      confirmed_fraud: "quarantine_and_trip_breaker"
+    on_fail: "block_step"
+
+  - step_id: "owner_ratify_vision"
+    kind: "owner_gate"
+    title: "Chốt Tầm nhìn, Tiêu chí Thành công & Việc không làm theo mức tự trị A1-A4"
+    autonomy_behavior:
+      A1: "ask_owner"
+      A2: "ask_owner"
+      A3: "auto_with_tag"
+      A4: "auto_with_tag"
+    gates: ["guard-red-line-and-tag"]
+    on_fail: "route_to_inbox"

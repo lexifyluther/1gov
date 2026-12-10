@@ -1,0 +1,129 @@
+# 1GOV Default Project Policy Template (.1gov/policy.yaml)
+# Copy into your project as .1gov/policy.yaml and customize thresholds per project.
+# Validated strictly against schemas/policy.schema.json at Gate V0.
+# Note: .1gov/policy.yaml is versioned in Git (inside Protected Zones).
+# Runtime state (checkpoints, inbox/, waivers, sealed evidence) lives OUTSIDE the repo tree (LAW-13.2).
+
+schema_version: "2.2"
+
+# LAW-01: Autonomy mode & macro convergence cadence
+autonomy:
+  mode: "A2"                             # A1 (Co-Pilot) | A2 (Milestone, default) | A3 (Overnight) | A4 (Sandbox Autopilot)
+  macro_convergence_every_stages: 3      # Force macro goal vs. live product check every N stages in A2-A4
+  auto_restore_tag_on_boundary: true     # Auto-create clean Git restore tag at task/stage boundaries & temp decisions
+
+# LAW-02 & LAW-15: Abstract model tiers -> project-specific provider/model mapping (vendor-agnostic)
+models:
+  tiers:
+    fast:
+      provider: "auto"                   # Override per project/CLI (e.g. local, anthropic, google, openai, openrouter)
+      model: "default"                   # Fast/low-cost tier for scouting, indexing, lightweight tasks
+    standard:
+      provider: "auto"
+      model: "default"                   # Balanced tier for building, unit testing, standard review
+    deep:
+      provider: "auto"
+      model: "default"                   # Deep reasoning tier for architecture, root-cause debug, A4 arbitration
+  escalate_tier_on_debug: "deep"         # LAW-15.2: Upgrade model tier on technical retry root-cause analysis
+  arbitrator_tier_a4: "deep"             # LAW-15.3: High-reasoning independent arbitrator for A4 scope appeals
+
+# LAW-04 & LAW-15: Hard safety ceilings & retry budgets
+budgets:
+  max_tokens_per_task: 120000
+  max_cost_usd_per_session: 15.0
+  max_wall_minutes_per_task: 45
+  max_tool_steps_per_task: 80
+  max_tech_retries: 2                    # Max consecutive honest technical rejections before circuit breaker trips
+  max_infra_retries: 3                   # Separate cap for transient network/rate-limit retries (LAW-15.2)
+  infra_backoff_initial_sec: 5
+  task_cost_share: 0.29                  # Base task share of session cost ceiling (LAW-04.1)
+  tier_multipliers:
+    S: 0.35
+    M: 0.70
+    L: 1.00
+
+# LAW-02, LAW-07, LAW-08, LAW-09: Anti-bloat & context efficiency caps (enforced at V0)
+size_caps:
+  bound_agent_prompt_max_lines: 120      # Max lines for CLI-bound agent reasoning instructions
+  skill_md_max_lines: 80                 # Max lines for Layer 4 SKILL.md launch cards
+  cli_root_instruction_max_lines: 80     # Max lines for root AGENTS.md / CLAUDE.md / GEMINI.md
+  context_capsule_max_tokens: 16000      # Target max Context Capsule budget per task session
+  index_sharding_min_lines: 250          # Auto-generate INDEX coordinates for docs longer than N lines
+  trap_memory_max_injected: 5            # Max subsystem-scoped trap warnings injected per task
+  handoff_summary_max_chars: 160         # Strict cap preventing free-form persuasion prose in handoffs
+
+# LAW-10 & LAW-12: Objective risk tiers, Protected Zones & forced V3/V4 paths
+risk_tiers:
+  tier_s_max_files: 3
+  tier_s_max_gross_churn_lines: 80       # Gross churn = added + deleted lines across cumulative branch diff
+  tier_m_max_files: 15
+  tier_m_max_gross_churn_lines: 500
+  anti_salami_max_consecutive_s: 4       # Trigger cumulative Tier M review after N consecutive Tier S merges
+  anti_salami_cumulative_churn_lines: 240
+  protected_zones:
+    - ".1gov/policy.yaml"
+    - ".github/**"
+    - "infra/**"
+    - "migrations/**"
+    - "**/auth/**"
+    - "**/security/**"
+    - "**/billing/**"
+    - "**/payment/**"
+  v3_model_check_paths: []               # Paths auto-forcing V3 (model_check_required) at Layer 5
+  v4_formal_proof_paths: []              # Paths auto-forcing V4 (formal_proof_required) at Layer 5
+
+# LAW-08 & LAW-11: Code structure & Brownfield safety
+code_quality:
+  new_file_max_lines: 400
+  new_function_max_lines: 80
+  brownfield_baseline_mode: true         # Snapshot legacy baseline; prevent net debt increase without rewrite bloat
+  require_characterization_test_for_legacy: true
+  live_code_map_refresh: "incremental_per_stage"
+
+# LAW-03 & LAW-05: Security scanning & local waiver assurance
+security:
+  secret_scanner: "auto"                 # Layer 5 auto-detects installed scanner or built-in pattern engine
+  spdx_license_check: true
+  redact_non_git_outputs: true           # Mandatory redaction on handoffs, evidence, checkpoints & inbox/
+  local_waiver_signing: "auto"           # auto | os_sandbox | ssh_gpg_keychain | pre_merge_confirm
+
+# LAW-09, LAW-12, LAW-14: Verification ladder & domain-appropriate evidence
+verification:
+  default_evidence_profile: "auto"       # auto | ui_screenshot_logs | api_io_state | cli_stdout_exit | data_ai_eval | infra_dryrun_policy
+  allow_media_clip_only_when_core: true  # Screenshots/logs default; video/audio only when motion/audio is under test
+  require_ratchet_fail_before_pass: true # LAW-09.3: Regression test must prove fail-before-fix & pass-after-fix
+  gate_timeouts_sec:
+    v0: 30
+    v1: 180
+    v2: 300
+    v3: 600
+    v4: 900
+  optional_toolchains:
+    model_check: []                      # e.g. ["tla-plus", "quint", "z3"]
+    formal_proof: []                     # e.g. ["lean4", "kani"]
+
+# LAW-16: Adaptive hardware headroom floors (zero background daemons)
+hardware:
+  min_free_ram_mb: 1024                  # Throttle or pause heavy parallel spawns below this free RAM floor
+  min_free_disk_mb: 2048                 # Refuse new builds/evidence dumps below this free disk floor
+  max_cpu_load_ratio: 0.85
+  max_parallel_workers: 2                # Upper bound; Layer 5 dynamically lowers based on real headroom
+  temp_worktree_retention_mb: 1024       # Safe GC ceiling (never deletes active, inbox, quarantine, or sealed dirs)
+
+# LAW-17: Open Ecosystem Slots (External Skills & MCPs)
+ecosystem:
+  auto_discover_read_only_slots: true    # Auto-allow read_only external skills/MCPs for eligible roles
+  allowed_external_side_effect_slots: [] # Explicit Owner allowlist for external_side_effect MCPs
+  missing_slot_default_behavior: "degrade_to_core"
+
+# LAW-07: Project human-readable whole-document layout (customizable for Brownfield repos)
+docs:
+  overview_roadmap_path: "docs/PROJECT-OVERVIEW.md"
+  current_stage_path: "docs/CURRENT-STAGE.md"
+  decisions_traps_path: "docs/DECISIONS-AND-TRAPS.md"
+  archive_dir: "docs/archive"
+
+# LAW-18: Zero-Tax Governance ROI telemetry
+telemetry:
+  zero_tax_eval_window_milestones: 2
+  max_governance_overhead_ratio: 0.20

@@ -1,0 +1,125 @@
+schema_version: "2.2"
+workflow_id: "stage2/verify"
+stage: "stage2_execution"
+title: "Nghiệm Thu Độc Lập Hai Pha Trên Sản Phẩm Chạy Thật"
+purpose: "Bắt buộc dùng cơ quan nghiệm thu 1gov-verify đóng gói sẵn (cách ly mù Pha 1, niêm phong SHA-256 & hồ sơ bằng chứng nhẹ đúng miền) cho mọi thay đổi cỡ L và cỡ M có giao diện UI — tự động bên trong /1gov."
+entry_skill: "1gov-verify"
+invocation_policy:
+  auto_mandatory_via_1gov: true
+  owner_needs_to_know_subskill: false
+  optional_manual_standalone: true
+bundled_body:
+  skill_dir: "skills/1gov-verify"
+  single_install_self_contained: true
+  bundled_assets:
+    - asset_path: "skills/1gov-verify/scripts/phase1-seal.py"
+      asset_kind: "script"
+      purpose: "Cấp ngữ cảnh mù Pha 1, quét bí mật bằng chứng, băm SHA-256 & niêm phong kho ngoài 0-token"
+    - asset_path: "skills/1gov-verify/rules/domain-evidence-matrix.md"
+      asset_kind: "rule"
+      purpose: "Quy tắc chọn bằng chứng nhẹ đúng bản chất miền (ảnh+log mặc định; media ngắn chỉ khi là tính năng lõi)"
+applies_to_tiers: ["M", "L"]
+inputs:
+  - name: "locked_acceptance_scenarios"
+    sources: ["stage1/plan", "standalone_acc_file"]
+    required: true
+  - name: "runnable_product_build"
+    sources: ["stage2/build", "standalone_target_build"]
+    required: true
+outputs:
+  - name: "verify_phase1_seal"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/verify-phase1.json"
+    schema_ref: "schemas/handoff.schema.json"
+  - name: "verify_phase2_report"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/verify-phase2.json"
+    schema_ref: "schemas/handoff.schema.json"
+  - name: "sealed_evidence_bundle"
+    artifact_kind: "evidence_bundle"
+    location_ref: "external_state:evidence/"
+steps:
+  - step_id: "prepare_blind_phase1_capsule"
+    kind: "deterministic"
+    title: "Lớp 5 tự chạy phase1-seal.py khóa hồ sơ bên làm & xác minh tách vai làm-kiểm"
+    layer5_command: "1gov verify prepare-phase1 --blind-to-builder-logs --verify-maker-checker"
+    mandatory_internal_skills:
+      - skill_id: "1gov-verify"
+        asset_ref: "skills/1gov-verify/scripts/phase1-seal.py"
+        enforcement: "layer5_auto_run"
+    gates: ["guard-maker-checker-separation", "guard-role-least-privilege", "guard-verify-two-phase-seal", "v0-capsule-and-index-guard"]
+    on_fail: "block_step"
+
+  - step_id: "execute_phase1_blind_verification"
+    kind: "cognitive"
+    title: "Pha 1: Verifier vận hành sản phẩm thật theo ACC-* & bắt buộc áp domain-evidence-matrix.md"
+    role_id: "verifier"
+    prompt_core_ref: "prompts/verifier.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-verify"
+        asset_ref: "skills/1gov-verify/rules/domain-evidence-matrix.md"
+        enforcement: "agent_mandatory_call"
+    handoff_type: "verify_phase1_seal"
+    ecosystem_slots:
+      - slot_name: "domain_verifier_browser_or_probe"
+        max_side_effect_class: "read_only"
+        optional: true
+    gates: ["guard-ecosystem-side-effect", "v1-untrusted-data-fence", "guard-budget-limits"]
+    on_fail: "block_step"
+
+  - step_id: "seal_phase1_verdict_and_evidence"
+    kind: "deterministic"
+    title: "Lớp 5 tự chạy phase1-seal.py quét bí mật, băm SHA-256, kiểm gọi 1gov-verify & niêm phong Pha 1"
+    layer5_command: "1gov verify seal-phase1 --scan-secrets --hash-evidence --verify-mandatory-skills"
+    mandatory_internal_skills:
+      - skill_id: "1gov-verify"
+        asset_ref: "skills/1gov-verify/scripts/phase1-seal.py"
+        enforcement: "layer5_auto_run"
+    gates: ["v0-mandatory-skill-usage", "guard-verify-two-phase-seal", "v1-secret-and-spdx-scan", "v0-handoff-schema-guard", "guard-state-checkpoint"]
+    on_fail: "block_step"
+
+  - step_id: "execute_phase2_crosscheck"
+    kind: "cognitive"
+    title: "Pha 2: Mở hồ sơ nội bộ so chéo với bản niêm phong Pha 1; lập danh sách lỗi lọt lưới"
+    role_id: "verifier"
+    prompt_core_ref: "prompts/verifier.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-verify"
+        asset_ref: "skills/1gov-verify/rules/domain-evidence-matrix.md"
+        enforcement: "agent_mandatory_call"
+    handoff_type: "verify_phase2_report"
+    gates: ["guard-verify-two-phase-seal", "v0-handoff-schema-guard"]
+    on_fail: "route_to_debug"
+
+  - step_id: "finalize_verify_and_reap"
+    kind: "deterministic"
+    title: "Thu hồi tiến trình thử nghiệm; cách ly pháp y nếu gian lận, chuyển stage2/debug khóa Ratchet nếu lọt lỗi"
+    layer5_command: "1gov verify finalize --reap-children"
+    gates: ["guard-lifecycle-breaker", "guard-state-checkpoint"]
+    on_outcome:
+      pass: "continue"
+      confirmed_fraud: "quarantine_and_trip_breaker"
+      escaped_defects: "route_to_debug"
+      builder_disputes_scope: "route_to_builder_appeal"
+    on_fail: "route_to_debug"
+
+  - step_id: "file_bounded_scope_appeal"
+    kind: "cognitive"
+    when: "verify_outcome == 'builder_disputes_scope' && task_appeal_count == 0"
+    title: "Bên thi công nộp tối đa 1 đơn kháng cáo phạm vi có cấu trúc đối với phán quyết nghiệm thu"
+    role_id: "builder"
+    prompt_core_ref: "prompts/builder.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-build"
+        asset_ref: "skills/1gov-build/rules/terse-exec.md"
+        enforcement: "agent_mandatory_call"
+    on_error_prompt_refs:
+      - "prompts/on-error/scope-appeal.md"
+    handoff_type: "appeal_packet"
+    gates: ["guard-lifecycle-breaker", "v0-handoff-schema-guard", "v1-secret-and-spdx-scan"]
+    on_outcome:
+      A1_A2: "ask_owner"
+      A3: "route_to_inbox"
+      A4: "route_to_arbitrator_a4"
+      ineligible: "route_to_debug"
+    on_fail: "route_to_debug"

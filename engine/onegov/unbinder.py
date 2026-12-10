@@ -1,0 +1,296 @@
+"""1GOV Layer 5 Multi-CLI Uninstaller — cleanly removes Global or Project 1GOV bindings & restores user hooks."""
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from onegov import PLUGIN_ROOT, VERSION
+from onegov.binder import _resolve_cli_list, bind_all, write_user_json
+from onegov.binder_specs import (
+    ANTIGRAVITY_HOOK_KEY, CLI_ADAPTERS, _EXCLUDE_MARKER, _HOOK_NEEDLE, _MANAGED_PRE_COMMIT_MARKER,
+    global_cli_adapters, legacy_exclude_entries, resolve_git_hooks_dir, scoped_exclude_entries, strip_hook_entries,
+)
+from onegov.common import atomic_write_text, resolve_state_dir, run_git
+from onegov.integrity import _canonical_default_state_dir, canonical_global_manifest_path, resolve_worktree_anchor
+from onegov.jsonc import loads_jsonc
+from onegov.roles_data import ROLE_ORDER
+from onegov.roles_render import SUPPORTED_CLIS
+from onegov.targets import path_is_within
+
+
+def _prune_empty_dirs(paths: List[Path], stop_at: Path) -> None:
+    stop = stop_at.resolve()
+    for p in sorted(set(paths), key=lambda x: len(x.parts), reverse=True):
+        cur = p
+        while cur != stop and stop in cur.parents:
+            if not cur.is_dir() or cur.is_symlink():
+                break
+            try:
+                cur.rmdir()
+            except OSError:
+                break
+            cur = cur.parent
+
+
+def _ide_cfg_targets(scope: str, root: Path, home: Optional[Path]) -> List[Tuple[str, Path, Optional[str], Tuple[str, ...]]]:
+    if scope == "global":
+        gad = global_cli_adapters(home)
+        return [
+            ("claude-code", gad["claude-code"]["config_path"], None, ("PreToolUse",)),
+            ("cursor", gad["cursor"]["config_path"], None, ("beforeShellExecution", "beforeMCPExecution")),
+            ("gemini-cli", gad["gemini-cli"]["config_path"], None, ("BeforeTool",)),
+            ("antigravity", gad["antigravity"]["config_path"], ANTIGRAVITY_HOOK_KEY, ("PreToolUse",)),
+        ]
+    return [
+        ("claude-code", root / ".claude" / "settings.json", None, ("PreToolUse",)),
+        ("cursor", root / ".cursor" / "hooks.json", None, ("beforeShellExecution", "beforeMCPExecution")),
+        ("gemini-cli", root / ".gemini" / "settings.json", None, ("BeforeTool",)),
+        ("antigravity", root / CLI_ADAPTERS["antigravity"]["plugin_dir"] / "hooks.json", ANTIGRAVITY_HOOK_KEY, ("PreToolUse",)),
+    ]
+
+
+def _unwire_ide_configs(scope: str, root: Path, clis: List[str], dry_run: bool, home: Optional[Path]) -> List[str]:
+    cleaned: List[str] = []
+    for cn, cfg_p, hname, events in _ide_cfg_targets(scope, root, home):
+        if cn not in clis or not cfg_p.is_file() or cfg_p.is_symlink():
+            continue
+        raw = cfg_p.read_text(encoding="utf-8")
+        if _HOOK_NEEDLE not in raw and (not hname or hname not in raw):
+            continue
+        data = loads_jsonc(raw)
+        if not isinstance(data, dict):
+            continue
+        changed = False
+        if hname:
+            if hname in data:
+                data.pop(hname, None)
+                changed = True
+        elif isinstance(data.get("hooks"), dict):
+            hooks = dict(data["hooks"])
+            for ev in events:
+                if isinstance(hooks.get(ev), list):
+                    nxt = strip_hook_entries(hooks[ev])
+                    if nxt != hooks[ev]:
+                        changed = True
+                    if nxt:
+                        hooks[ev] = nxt
+                    else:
+                        hooks.pop(ev, None)
+            if changed:
+                if hooks:
+                    data["hooks"] = hooks
+                else:
+                    data.pop("hooks", None)
+        if changed:
+            if not dry_run:
+                if not data or (cn == "cursor" and set(data.keys()) == {"version"}):
+                    cfg_p.unlink()
+                else:
+                    write_user_json(cfg_p, data)
+            cleaned.append(str(cfg_p))
+    return cleaned
+
+
+def _any_other_project_hooks_remain(root: Path) -> bool:
+    for cn, cfg in CLI_ADAPTERS.items():
+        if (root / cfg["hooks_dir"] / "1gov-pre-tool-guard.py").is_file():
+            return True
+        if "plugin_dir" in cfg and (root / cfg["plugin_dir"] / "hooks" / "1gov-pre-tool-guard.py").is_file():
+            return True
+    return False
+
+
+def _restore_git_pre_commit(root: Path, dry_run: bool) -> Dict[str, Any]:
+    if not (root / ".git").exists():
+        return {"removed": False, "restored_backup": False}
+    hdir, _, _ = resolve_git_hooks_dir(root)
+    if hdir is None:
+        return {"removed": False, "restored_backup": False}
+    hf, bf = hdir / "pre-commit", hdir / "pre-commit.user-backup"
+    removed, restored = False, False
+    if hf.is_file() and not hf.is_symlink():
+        txt = hf.read_text(encoding="utf-8", errors="replace")
+        if _MANAGED_PRE_COMMIT_MARKER in txt or "# 1GOV Fail-Closed Pre-Commit Hook" in txt:
+            removed = True
+            if not dry_run:
+                hf.unlink()
+                if bf.is_file() and not bf.is_symlink():
+                    os.replace(str(bf), str(hf))
+                    restored = True
+            elif bf.is_file():
+                restored = True
+    return {"removed": removed, "restored_backup": restored, "hook": str(hf)}
+
+
+def _clean_git_excludes(root: Path, clis: List[str], dry_run: bool) -> bool:
+    pr = run_git(root, ["rev-parse", "--git-path", "info/exclude"])
+    if pr.returncode != 0 or not (pr.stdout or "").strip():
+        return False
+    ex_p = Path(pr.stdout.strip())
+    ex_p = ex_p if ex_p.is_absolute() else (root / ex_p).resolve()
+    if not ex_p.is_file() or ex_p.is_symlink():
+        return False
+    lines = ex_p.read_text(encoding="utf-8", errors="replace").splitlines()
+    if _EXCLUDE_MARKER not in {ln.strip() for ln in lines}:
+        return False
+    drop = set(scoped_exclude_entries(clis)) | set(legacy_exclude_entries(clis))
+    all_managed = set(scoped_exclude_entries(SUPPORTED_CLIS)) | set(legacy_exclude_entries(SUPPORTED_CLIS))
+    if not _any_other_project_hooks_remain(root):
+        drop.add(".1gov-runtime/")
+    else:
+        drop.discard(".1gov-runtime/")
+    user_lines, kept_managed, in_block = [], [], False
+    for ln in lines:
+        s = ln.strip()
+        if s == _EXCLUDE_MARKER:
+            in_block = True
+            continue
+        if in_block:
+            if not s:
+                in_block = False
+                continue
+            if s in drop:
+                continue
+            if s in all_managed:
+                kept_managed.append(s)
+                continue
+            in_block = False
+        user_lines.append(ln)
+    while user_lines and not user_lines[-1].strip():
+        user_lines.pop()
+    out = list(user_lines)
+    if kept_managed:
+        if out:
+            out.append("")
+        out.append(_EXCLUDE_MARKER)
+        out.extend(sorted(set(kept_managed)))
+    if not dry_run:
+        atomic_write_text(ex_p, ("\n".join(out) + "\n") if out else "", secret_policy="reject")
+    return True
+
+
+def _is_safe_purge_state_dir(sd: Path, main_root: Path, home: Path) -> bool:
+    sd_r, h_r = sd.resolve(), home.resolve()
+    if sd_r in (Path("/"), Path("/tmp").resolve(), h_r) or path_is_within(sd_r, main_root)[0]:
+        return False
+    default_base = (h_r / ".local" / "state" / "1gov").resolve()
+    if default_base in sd_r.parents:
+        return True
+    return any((sd_r / mk).exists() for mk in ("runtime_manifest.json", "checkpoints", "handoffs", "telemetry", "breakers"))
+
+
+def _remove_cli_artifacts(cfg: Dict[str, Path], cn: str, dry_run: bool, removed: List[str], prune: List[Path], keep_shared_hooks: bool) -> None:
+    adir, sdir, hdir = cfg["agents_dir"], cfg["skills_dir"], cfg["hooks_dir"]
+    if adir.is_dir() and not adir.is_symlink():
+        for rid in ROLE_ORDER:
+            if (af := adir / f"1gov-{rid}.md").is_file() or af.is_symlink():
+                removed.append(str(af))
+                if not dry_run:
+                    af.unlink()
+    if sdir.is_dir() and not sdir.is_symlink():
+        for sitem in sorted(sdir.iterdir()):
+            if sitem.name == "1gov" or sitem.name.startswith("1gov-"):
+                removed.append(str(sitem))
+                if not dry_run:
+                    shutil.rmtree(sitem) if (sitem.is_dir() and not sitem.is_symlink()) else sitem.unlink()
+        sh_dir = sdir / "_shared"
+        if sh_dir.is_dir() and not sh_dir.is_symlink():
+            for sub in ("onegov", "roles", "THIRD_PARTY_NOTICES.md"):
+                if (sp := sh_dir / sub).exists() or sp.is_symlink():
+                    removed.append(str(sp))
+                    if not dry_run:
+                        shutil.rmtree(sp) if (sp.is_dir() and not sp.is_symlink()) else sp.unlink()
+            prune.append(sh_dir)
+    if not keep_shared_hooks and hdir.is_dir() and not hdir.is_symlink():
+        for hf in (hdir / "1gov-pre-commit.sh", hdir / "1gov-pre-tool-guard.py"):
+            if hf.is_file() or hf.is_symlink():
+                removed.append(str(hf))
+                if not dry_run:
+                    hf.unlink()
+    if cn == "antigravity" and "plugin_dir" in cfg:
+        pdir = cfg["plugin_dir"]
+        if pdir.is_dir() and not pdir.is_symlink():
+            for pf in (pdir / "plugin.json", pdir / "hooks.json", pdir / "rules" / "AGENTS.md", pdir / "hooks" / "1gov-pre-tool-guard.py"):
+                if (pf.is_file() or pf.is_symlink()) and not pf.parent.is_symlink():
+                    removed.append(str(pf))
+                    if not dry_run:
+                        pf.unlink()
+            prune.extend([pdir / "rules", pdir / "hooks", pdir])
+    prune.extend([adir, sdir, hdir])
+
+
+def unbind_all(
+    target_root: Path, cli: str = "all", dry_run: bool = False,
+    plugin_root: Path = PLUGIN_ROOT, state_dir_override: Optional[str] = None,
+    install_bin: Optional[str] = None, purge_state: bool = False,
+    *, scope: str = "project", remove_bin: Optional[bool] = None, home: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Cleanly detach 1GOV bindings (global or project scope), preserving unrelated user files & sibling CLIs."""
+    if scope not in ("global", "project"):
+        raise ValueError(f"UNSUPPORTED_SCOPE: '{scope}' (expected 'global' or 'project')")
+    is_global = scope == "global"
+    clis = _resolve_cli_list(cli)
+    root, p_root = Path(target_root).resolve(), Path(plugin_root).resolve()
+    hroot = (home or Path.home()).expanduser().resolve()
+    adapters = global_cli_adapters(hroot) if is_global else {cn: {k: root / v for k, v in cfg.items()} for cn, cfg in CLI_ADAPTERS.items()}
+    removed_paths, prune_candidates = [], []
+    cleaned_ide = _unwire_ide_configs(scope, root, clis, dry_run, hroot)
+    unselected_clis = [c for c in SUPPORTED_CLIS if c not in clis]
+    for cn in clis:
+        hdir = adapters[cn]["hooks_dir"]
+        keep_h = any(adapters[o]["hooks_dir"] == hdir and (adapters[o]["agents_dir"] / "1gov-builder.md").is_file() for o in unselected_clis)
+        _remove_cli_artifacts(adapters[cn], cn, dry_run, removed_paths, prune_candidates, keep_h)
+    still_has_proj_hooks = False if is_global else _any_other_project_hooks_remain(root)
+    remaining_clis = [c for c in unselected_clis if (adapters[c]["agents_dir"] / "1gov-builder.md").is_file()]
+    git_hook = {"removed": False, "restored_backup": False} if (is_global or still_has_proj_hooks) else _restore_git_pre_commit(root, dry_run)
+    ex_cleaned = False if is_global else _clean_git_excludes(root, clis, dry_run)
+    if not dry_run:
+        _prune_empty_dirs(prune_candidates, hroot if is_global else root)
+    manifests_removed: List[str] = []
+    if is_global:
+        gsd = Path(state_dir_override).resolve() if state_dir_override else canonical_global_manifest_path(hroot).parent
+        if remaining_clis:
+            if not dry_run:
+                bind_all(hroot, cli=",".join(remaining_clis), plugin_root=p_root, state_dir_override=state_dir_override, scope="global", home=hroot)
+        elif (gmp := gsd / "runtime_manifest.json").is_file():
+            manifests_removed.append(str(gmp))
+            if not dry_run:
+                gmp.unlink()
+                _prune_empty_dirs([gsd], hroot)
+    elif remaining_clis:
+        if not dry_run:
+            hdir_p, _, _ = resolve_git_hooks_dir(root)
+            pc_p = (hdir_p / "pre-commit") if hdir_p is not None else (root / ".git" / "hooks" / "pre-commit")
+            has_pc = pc_p.is_file() and not pc_p.is_symlink() and _MANAGED_PRE_COMMIT_MARKER in pc_p.read_text(encoding="utf-8", errors="replace")
+            bind_all(root, cli=",".join(remaining_clis), plugin_root=p_root, state_dir_override=state_dir_override, scope="project", with_git_hook=has_pc)
+    else:
+        main_root, _ = resolve_worktree_anchor(root)
+        for sd in list(dict.fromkeys([resolve_state_dir(main_root, state_dir_override), _canonical_default_state_dir(main_root)])):
+            safe_purge = purge_state and sd.is_dir() and _is_safe_purge_state_dir(sd, main_root, hroot)
+            if purge_state and state_dir_override and sd == resolve_state_dir(main_root, state_dir_override) and sd.is_dir() and not safe_purge:
+                raise ValueError(f"UNSAFE_PURGE_STATE_DIR: refusing to purge '{sd}' (not a verified 1GOV state_dir)")
+            if (mp := sd / "runtime_manifest.json").is_file():
+                manifests_removed.append(str(mp))
+                if not dry_run:
+                    mp.unlink()
+            if safe_purge:
+                removed_paths.append(str(sd))
+                if not dry_run:
+                    shutil.rmtree(sd)
+    eff_rm_bin = (is_global and not remaining_clis) if remove_bin is None else bool(remove_bin)
+    eff_bin_dir = install_bin if install_bin is not None else (str(hroot / ".local" / "bin") if eff_rm_bin else None)
+    bin_removed: Optional[str] = None
+    if eff_rm_bin and eff_bin_dir and eff_bin_dir.strip().lower() != "none":
+        link = Path(eff_bin_dir).expanduser().resolve() / "1gov"
+        if link.is_symlink() and link.resolve() == (p_root / "bin" / "1gov").resolve():
+            bin_removed = str(link)
+            if not dry_run:
+                link.unlink()
+    return {
+        "passed": True, "version": VERSION, "scope": scope, "target_root": str(hroot if is_global else root), "clis": clis,
+        "dry_run": dry_run, "removed_count": len(removed_paths), "removed_paths": removed_paths,
+        "cleaned_ide_configs": cleaned_ide, "git_pre_commit": git_hook,
+        "git_info_exclude_cleaned": ex_cleaned, "manifests_removed": manifests_removed, "bin_symlink_removed": bin_removed,
+    }

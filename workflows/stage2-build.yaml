@@ -1,0 +1,131 @@
+schema_version: "2.2"
+workflow_id: "stage2/build"
+stage: "stage2_execution"
+title: "Thi Công Tự Trị Lát Cắt Dọc Trong Vùng Cô Lập"
+purpose: "Bắt buộc vận hành đôi tay thi công 1gov-build đóng gói sẵn (nhánh phân tầng cô lập cắt gọt từ pstack + kỷ luật ít token cắt gọt từ caveman) qua thang cổng V1–V4 — tự động bắt buộc bên trong /1gov và chạy độc lập được."
+entry_skill: "1gov-build"
+invocation_policy:
+  auto_mandatory_via_1gov: true
+  owner_needs_to_know_subskill: false
+  optional_manual_standalone: true
+bundled_body:
+  skill_dir: "skills/1gov-build"
+  single_install_self_contained: true
+  bundled_assets:
+    - asset_path: "skills/1gov-build/scripts/stack-worktree.py"
+      asset_kind: "script"
+      purpose: "Tạo & quản lý ngăn xếp nhánh/worktree cô lập cho thi công lát cắt dọc song song 0-token"
+      distilled_from: "cursor/plugins (pstack)"
+    - asset_path: "skills/1gov-build/rules/terse-exec.md"
+      asset_kind: "rule"
+      purpose: "Kỷ luật thực thi & giao tiếp siêu gọn ít token nhúng trực tiếp vào cấu hình thi công"
+      distilled_from: "juliusbrussee/caveman"
+    - asset_path: "skills/1gov-build/scripts/honesty-gate.py"
+      asset_kind: "script"
+      purpose: "Quét mã bỏ dở, nối điểm vào thật, khóa toàn vẹn kiểm thử cũ & baseline Brownfield 0-token"
+applies_to_tiers: ["S", "M", "L"]
+inputs:
+  - name: "task_spec_or_ticket"
+    sources: ["stage1/plan", "tier_s_ticket", "standalone_cli_arg"]
+    required: true
+outputs:
+  - name: "build_handoff"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/build.json"
+    schema_ref: "schemas/handoff.schema.json"
+  - name: "isolated_branch"
+    artifact_kind: "code_branch"
+    location_ref: "git:worktree"
+steps:
+  - step_id: "prepare_workspace_and_capsule"
+    kind: "deterministic"
+    title: "Lớp 5 tự chạy stack-worktree.py đóng gói sẵn, đo phần cứng, khóa giao tập write_scope & lắp Capsule"
+    layer5_command: "1gov worktree prepare --role builder --build-capsule --inject-traps --check-parallel-contracts"
+    mandatory_internal_skills:
+      - skill_id: "1gov-build"
+        asset_ref: "skills/1gov-build/scripts/stack-worktree.py"
+        enforcement: "layer5_auto_run"
+    gates:
+      - "guard-hardware-headroom"
+      - "guard-role-least-privilege"
+      - "v0-parallel-contract-schema"
+      - "v1-write-scope-and-worktree"
+      - "v0-capsule-and-index-guard"
+      - "v0-trap-memory-cap"
+    on_fail: "pause_checkpoint"
+
+  - step_id: "refresh_codemap_for_ml"
+    kind: "deterministic"
+    only_for_tiers: ["M", "L"]
+    title: "Cập nhật Bản đồ Mã nguồn Sống tăng tiến bằng codemap-pack đóng gói sẵn trước thi công M/L"
+    layer5_command: "1gov codemap refresh --incremental"
+    mandatory_internal_skills:
+      - skill_id: "1gov-explore"
+        asset_ref: "skills/1gov-explore/scripts/codemap-pack.py"
+        enforcement: "layer5_auto_run"
+    gates: ["v0-live-codemap-refresh"]
+    on_fail: "degrade_to_core"
+
+  - step_id: "implement_vertical_slice"
+    kind: "cognitive"
+    title: "Builder thi công lát cắt dọc nối điểm vào thật theo kỷ luật siêu gọn 1gov-build/rules/terse-exec.md"
+    role_id: "builder"
+    prompt_core_ref: "prompts/builder.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-build"
+        asset_ref: "skills/1gov-build/rules/terse-exec.md"
+        enforcement: "agent_mandatory_call"
+    on_error_prompt_refs:
+      - "prompts/on-error/brownfield-characterization.md"
+      - "prompts/on-error/infra-retry.md"
+    handoff_type: "build_packet"
+    ecosystem_slots:
+      - slot_name: "domain_build_or_ui_helper"
+        max_side_effect_class: "workspace_write"
+        optional: true
+    gates: ["v1-destructive-cmd-guard", "v1-untrusted-data-fence", "guard-ecosystem-side-effect", "guard-budget-limits"]
+    on_fail: "route_to_debug"
+
+  - step_id: "enforce_v1_gates_and_risk_tier"
+    kind: "deterministic"
+    title: "Lớp 5 tự chạy honesty-gate.py & toàn bộ cổng V1 (biên dịch/kiểu/lint/hợp đồng, bí mật, trung thực mã, baseline, khóa test) & dọn tiến trình con"
+    layer5_command: "1gov gate run --rigor V1 --verify-write-scope --classify-risk --reap-children"
+    mandatory_internal_skills:
+      - skill_id: "1gov-build"
+        asset_ref: "skills/1gov-build/scripts/honesty-gate.py"
+        enforcement: "layer5_auto_run"
+    gates:
+      - "v1-write-scope-and-worktree"
+      - "v1-risk-tier-and-salami"
+      - "v1-typecheck-lint-contract"
+      - "v1-secret-and-spdx-scan"
+      - "v1-code-honesty-and-wiring"
+      - "v1-brownfield-baseline-guard"
+      - "v1-test-integrity-lock"
+      - "guard-lifecycle-breaker"
+    on_fail: "route_to_debug"
+
+  - step_id: "enforce_v2_gates_for_ml"
+    kind: "deterministic"
+    only_for_tiers: ["M", "L"]
+    title: "Chạy cổng V2 cho cỡ M/L (unit/integration/ACC-*, property/fuzzing, độ nhạy đầu vào & cặp chỉ số đối trọng)"
+    layer5_command: "1gov gate run --rigor V2 --check-counter-metrics"
+    gates: ["v2-unit-integration-acc", "v2-property-and-counter-metric"]
+    on_fail: "route_to_debug"
+
+  - step_id: "enforce_v3_v4_gates_when_labeled"
+    kind: "deterministic"
+    only_for_tiers: ["M", "L"]
+    when: "plan_packet.payload.v3_modules.length > 0 || plan_packet.payload.v4_modules.length > 0"
+    title: "Chạy cổng V3 (Model Checking) / V4 (Theorem Proving) trên mô-đun có nhãn bắt buộc"
+    layer5_command: "1gov gate run --rigor V3,V4 --impl-phase"
+    gates: ["v3-model-check-gate", "v4-formal-proof-gate"]
+    on_fail: "route_to_debug"
+
+  - step_id: "seal_build_handoff"
+    kind: "deterministic"
+    title: "Kiểm bằng chứng gọi 1gov-build (V0), xác thực build_packet, quét bí mật & lưu checkpoint sạch"
+    layer5_command: "1gov handoff seal --type build_packet --verify-mandatory-skills"
+    handoff_type: "build_packet"
+    gates: ["v0-mandatory-skill-usage", "v0-handoff-schema-guard", "v1-secret-and-spdx-scan", "guard-state-checkpoint"]
+    on_fail: "block_step"

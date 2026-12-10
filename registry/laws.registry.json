@@ -1,0 +1,3627 @@
+{
+  "version": "2.2",
+  "constitution_version": "2.2",
+  "laws": [
+    {
+      "id": "LAW-01",
+      "chapter": "I-AUTONOMY-WORKFORCE",
+      "title": "Tự Trị 4 Mức (A1–A4), Ranh Giới Đỏ Vật Lý & Hội Tụ Vĩ Mô",
+      "clauses": [
+        {
+          "clause_id": "LAW-01.1",
+          "summary": "Khóa cứng Ranh Giới Đỏ Vật Lý ở mọi chế độ; cấm Agent tự quyết hạ chuẩn chất lượng hay miễn cổng kể cả A3/A4",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core",
+            "owner_interactive"
+          ],
+          "policy_keys": [
+            "security.spdx_license_check",
+            "autonomy.auto_restore_tag_on_boundary"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "execution_boundary",
+            "independent_review",
+            "owner_approval"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "guard-red-line-and-tag",
+              "gate_kind": "policy_hook",
+              "timeout_sec": 30
+            },
+            {
+              "gate_id": "v1-secret-and-spdx-scan",
+              "gate_kind": "secret_scan",
+              "timeout_sec": 60
+            }
+          ],
+          "scopes": [
+            "pre_action",
+            "stage_transition",
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "os_sandbox",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-01.2",
+          "summary": "Điều phối quyết định định hướng lớn theo cấu hình tự trị A1–A4 kèm nhãn khôi phục Git và Hộp thư ngoài cây mã nguồn",
+          "safety_class": "workflow",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "discover",
+            "spec_tasks",
+            "converge",
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "orchestrator",
+            "architect"
+          ],
+          "playbook_flow_refs": [
+            "stage1/discover",
+            "stage1/plan",
+            "stage2/converge"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core",
+            "owner_interactive"
+          ],
+          "policy_keys": [
+            "autonomy.mode",
+            "autonomy.auto_restore_tag_on_boundary"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "owner_approval"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-red-line-and-tag",
+              "gate_kind": "policy_hook",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "stage_transition",
+            "milestone_gate"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "route_to_inbox",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-01.3",
+          "summary": "Hội tụ Vĩ mô định kỳ đối chiếu sản phẩm chạy thật với mục tiêu gốc và danh sách Việc không làm (M/L)",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "converge"
+          ],
+          "applicable_roles": [
+            "orchestrator"
+          ],
+          "playbook_flow_refs": [
+            "stage2/converge"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core",
+            "owner_interactive"
+          ],
+          "policy_keys": [
+            "autonomy.macro_convergence_every_stages",
+            "docs.overview_roadmap_path"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "independent_review",
+            "owner_approval"
+          ],
+          "verification_rigor": "none",
+          "gates": [],
+          "scopes": [
+            "milestone_gate"
+          ],
+          "fail_mode": "open",
+          "on_violation": "route_to_inbox",
+          "assurance": {
+            "interactive_ide": "process_convention",
+            "headless_local": "process_convention",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        }
+      ]
+    },
+    {
+      "id": "LAW-02",
+      "chapter": "I-AUTONOMY-WORKFORCE",
+      "title": "Tách Bạch Playbook Vận Hành (3A) & Quản Trị Nhân Sự (3B), Cài Sẵn Vật Lý, Độc Lập CLI & Tối Thiểu Quyền Hạn",
+      "clauses": [
+        {
+          "clause_id": "LAW-02.1",
+          "summary": "Tách bạch nguồn Playbook 3A và Hồ sơ Nhân sự 3B (roles/*.yaml); cấm khởi chạy phiên Agent không định danh 3B",
+          "safety_class": "integrity",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "execution_boundary"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-role-least-privilege",
+              "gate_kind": "runtime_sandbox",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_run",
+            "repo"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "os_sandbox",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-02.2",
+          "summary": "Cài sẵn Vật lý (Runtime Binding): đẩy flow tất định xuống Lớp 5 0-token và kiểm trần kích thước tệp định nghĩa Agent",
+          "safety_class": "integrity",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core",
+            "agent_prompt_on_error"
+          ],
+          "policy_keys": [
+            "size_caps.bound_agent_prompt_max_lines"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-runtime-binding-caps",
+              "gate_kind": "runtime_binding",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "pre_run",
+            "branch_diff",
+            "repo"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-02.3",
+          "summary": "Giữ SKILL.md Lớp 4 gọn dưới trần và cấm khóa cứng tên hãng AI/model/CLI trong Lớp 2, 3A, 3B, 4 (ánh xạ riêng tại policy.yaml)",
+          "safety_class": "integrity",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "size_caps.skill_md_max_lines",
+            "models.tiers.fast.provider",
+            "models.tiers.fast.model",
+            "models.tiers.standard.provider",
+            "models.tiers.standard.model",
+            "models.tiers.deep.provider",
+            "models.tiers.deep.model"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-runtime-binding-caps",
+              "gate_kind": "runtime_binding",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "branch_diff",
+            "repo"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-02.4",
+          "summary": "Cưỡng chế Tối thiểu Quyền hạn tại biên Lớp 5 dựa trên read_scope, write_scope, allowed_tools và max_side_effect_class của 3B",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "ecosystem.auto_discover_read_only_slots"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "execution_boundary"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-role-least-privilege",
+              "gate_kind": "runtime_sandbox",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_action",
+            "post_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "os_sandbox",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-03",
+      "chapter": "I-AUTONOMY-WORKFORCE",
+      "title": "Bảo Mật, Chống Lệnh Hủy Diệt & Ranh Giới Dữ Liệu Không Tin Cậy",
+      "clauses": [
+        {
+          "clause_id": "LAW-03.1",
+          "summary": "Quét và che bí mật tại mọi điểm xuất dữ liệu: pre-commit, CI, handoff, bằng chứng, checkpoint và Hộp thư",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "security.secret_scanner",
+            "security.redact_non_git_outputs"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-secret-and-spdx-scan",
+              "gate_kind": "secret_scan",
+              "timeout_sec": 60
+            }
+          ],
+          "scopes": [
+            "staged",
+            "branch_diff",
+            "handoff",
+            "post_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true,
+          "capability_tags": [
+            "secret-scanner"
+          ]
+        },
+        {
+          "clause_id": "LAW-03.2",
+          "summary": "Khóa fail-closed lệnh hủy diệt ngoài vùng cô lập (--no-verify, force-push nhánh chính, xóa ngoài repo, xâm phạm kho ngoài)",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "execution_boundary"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-destructive-cmd-guard",
+              "gate_kind": "policy_hook",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_action"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "os_sandbox",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-03.3",
+          "summary": "Cô lập dữ liệu không tin cậy từ web/API/repo ngoài/Skill ngoài để chống Prompt Injection",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "execution_boundary"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-untrusted-data-fence",
+              "gate_kind": "runtime_sandbox",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_action",
+            "post_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "os_sandbox",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-04",
+      "chapter": "I-AUTONOMY-WORKFORCE",
+      "title": "Hành Lang Ngân Sách, Thời Gian & Khả Năng Phục Hồi Phiên (Checkpointing)",
+      "clauses": [
+        {
+          "clause_id": "LAW-04.1",
+          "summary": "Áp trần tiêu thụ cứng về token, chi phí, thời gian và số bước công cụ mỗi tác vụ (ngưỡng chỉnh trong policy.yaml; cấm tắt trần bảo vệ)",
+          "safety_class": "integrity",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "budgets.max_tokens_per_task",
+            "budgets.max_cost_usd_per_session",
+            "budgets.max_wall_minutes_per_task",
+            "budgets.max_tool_steps_per_task",
+            "budgets.task_cost_share",
+            "budgets.tier_multipliers.S",
+            "budgets.tier_multipliers.M",
+            "budgets.tier_multipliers.L"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-budget-limits",
+              "gate_kind": "budget_guard",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_action",
+            "post_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "pause_checkpoint",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-04.2",
+          "summary": "Lưu trạng thái bền vững ngoài cây mã nguồn sau mỗi bước sạch để nối lại mượt mà khi gián đoạn",
+          "safety_class": "workflow",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-state-checkpoint",
+              "gate_kind": "state_checkpoint",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "stage_transition",
+            "post_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "pause_checkpoint",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        }
+      ]
+    },
+    {
+      "id": "LAW-05",
+      "chapter": "I-AUTONOMY-WORKFORCE",
+      "title": "Ngoại Lệ Minh Bạch, Có Hạn Dùng & Chống Tự Cấp Quyền",
+      "clauses": [
+        {
+          "clause_id": "LAW-05.1",
+          "summary": "Xác thực ngoại lệ ngoài cây mã nguồn (bắt buộc duyệt Chủ nhân theo chế độ trung thực, biện pháp bù trừ & hạn dùng ngày/cột mốc); tự đóng khi quá hạn",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "owner_interactive"
+          ],
+          "policy_keys": [
+            "security.local_waiver_signing"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "owner_approval"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-waiver-auth-expiry",
+              "gate_kind": "policy_hook",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_run",
+            "stage_transition",
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "separated_state",
+            "remote_ci": "pr_owner_approval"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-06",
+      "chapter": "II-SDD-CONTEXT",
+      "title": "Định Hình Ý Đồ, Giải Mù Ẩn Số (Spike), Đặc Tả 2 Khâu Cuốn Chiếu & Khóa Hợp Đồng Song Song",
+      "clauses": [
+        {
+          "clause_id": "LAW-06.1",
+          "summary": "Chốt tiêu chí thành công kiểm chứng được và danh sách Việc không làm trước khi cam kết cột mốc",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "discover"
+          ],
+          "applicable_roles": [
+            "architect",
+            "orchestrator"
+          ],
+          "playbook_flow_refs": [
+            "stage1/discover"
+          ],
+          "binding_surfaces": [
+            "agent_prompt_core",
+            "owner_interactive"
+          ],
+          "policy_keys": [
+            "docs.overview_roadmap_path"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "independent_review",
+            "owner_approval"
+          ],
+          "verification_rigor": "none",
+          "gates": [],
+          "scopes": [
+            "stage_transition"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_transition",
+          "assurance": {
+            "interactive_ide": "process_convention",
+            "headless_local": "process_convention",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-06.2",
+          "summary": "Chạy thử nghiệm giải mù (Spike) có trần thời gian bằng mã nháp bỏ đi trong scratchpad cô lập cho hạng mục bất định cao",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "explore"
+          ],
+          "applicable_roles": [
+            "scout",
+            "architect"
+          ],
+          "playbook_flow_refs": [
+            "stage1/explore"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "budgets.max_wall_minutes_per_task"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "execution_boundary",
+            "independent_review"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-write-scope-and-worktree",
+              "gate_kind": "runtime_sandbox",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "stage_transition"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "pause_checkpoint",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "os_sandbox",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-06.3",
+          "summary": "Đặc tả 2 Khâu SDD cuốn chiếu theo chặng (REQ->[V0]->DES->[V0]->TASK&ACC->[V0]) chặn khuếch đại sai số trước khi viết mã Khâu 2",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "spec_requirements",
+            "spec_design",
+            "spec_tasks"
+          ],
+          "applicable_roles": [
+            "architect"
+          ],
+          "playbook_flow_refs": [
+            "stage1/plan"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "docs.current_stage_path"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-sdd-traceability",
+              "gate_kind": "traceability_sync",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "stage_transition"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_transition",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-06.4",
+          "summary": "Khóa hợp đồng giao tiếp và ranh giới tệp sở hữu rời nhau trước khi tách luồng thi công song song",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "spec_tasks",
+            "build"
+          ],
+          "applicable_roles": [
+            "architect",
+            "orchestrator",
+            "builder"
+          ],
+          "playbook_flow_refs": [
+            "stage1/plan",
+            "stage2/build"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-parallel-contract-schema",
+              "gate_kind": "contract_schema",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "stage_transition",
+            "pre_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_transition",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false
+        }
+      ]
+    },
+    {
+      "id": "LAW-07",
+      "chapter": "II-SDD-CONTEXT",
+      "title": "Một Nguồn Sự Thật, Hai Bề Mặt Đọc & Cổng Chống Lệch Pha",
+      "clauses": [
+        {
+          "clause_id": "LAW-07.1",
+          "summary": "Duy trì hồ sơ người đọc liền mạch cấp dự án và đồng bộ bảng tiến độ tự động 0-token từ Lớp 5",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "spec_tasks",
+            "converge"
+          ],
+          "applicable_roles": [
+            "orchestrator",
+            "architect"
+          ],
+          "playbook_flow_refs": [
+            "stage1/plan",
+            "stage2/converge"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "docs.overview_roadmap_path",
+            "docs.current_stage_path",
+            "docs.decisions_traps_path",
+            "docs.archive_dir"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-progress-table-sync",
+              "gate_kind": "traceability_sync",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "stage_transition",
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-07.2",
+          "summary": "Giữ tệp gốc CLI tự nạp (AGENTS.md/CLAUDE.md/GEMINI.md) tinh gọn dưới trần, bất biến và không rò trạng thái động",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "size_caps.cli_root_instruction_max_lines"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-cli-root-hygiene",
+              "gate_kind": "policy_hook",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "branch_diff",
+            "repo"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-07.3",
+          "summary": "Cổng V0 chống lệch pha 0-token đối chiếu 1:1 giữa 4 sách người đọc, nguồn máy đọc 3A/3B/registry, tệp Agent gắn sẵn, SKILL.md và Lớp 5",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-sync-governance",
+              "gate_kind": "traceability_sync",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "stage_transition",
+            "branch_diff",
+            "repo"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-08",
+      "chapter": "II-SDD-CONTEXT",
+      "title": "Đóng Gói Ngữ Cảnh (Context Capsule), Cắt Lát Chỉ Mục & Bản Đồ Mã Nguồn Sống Tăng Tiến",
+      "clauses": [
+        {
+          "clause_id": "LAW-08.1",
+          "summary": "Đóng gói Context Capsule sạch theo ngân sách token, đặt tiền tố tĩnh ổn định ở đầu để tối ưu Prompt Caching",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "size_caps.context_capsule_max_tokens"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-capsule-and-index-guard",
+              "gate_kind": "context_capsule",
+              "timeout_sec": 20
+            }
+          ],
+          "scopes": [
+            "pre_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-08.2",
+          "summary": "Sinh tự động tệp chỉ mục tọa độ INDEX cho tài liệu dài vượt ngưỡng để Agent cắt lát đọc đúng đoạn",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "discover",
+            "spec_tasks",
+            "build",
+            "review"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "stage1/discover",
+            "stage1/plan",
+            "stage2/build",
+            "stage2/review"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "size_caps.index_sharding_min_lines"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-capsule-and-index-guard",
+              "gate_kind": "context_capsule",
+              "timeout_sec": 20
+            }
+          ],
+          "scopes": [
+            "stage_transition",
+            "pre_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-08.3",
+          "summary": "Duy trì và cập nhật tăng tiến Bản đồ Mã nguồn Sống cho dự án cỡ vừa trở lên",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "explore",
+            "build"
+          ],
+          "applicable_roles": [
+            "scout",
+            "architect",
+            "builder"
+          ],
+          "playbook_flow_refs": [
+            "stage1/explore",
+            "stage2/build"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "code_quality.live_code_map_refresh"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-live-codemap-refresh",
+              "gate_kind": "context_capsule",
+              "timeout_sec": 60
+            }
+          ],
+          "scopes": [
+            "pre_run",
+            "stage_transition"
+          ],
+          "fail_mode": "open",
+          "on_violation": "record_advisory",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false,
+          "capability_tags": [
+            "code-graph",
+            "repo-packer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "LAW-09",
+      "chapter": "II-SDD-CONTEXT",
+      "title": "Giao Thức Bàn Giao Có Cấu Trúc Không Thuyết Phục, Trí Nhớ Bẫy Chọn Lọc & Chốt Chặn Không Lùi",
+      "clauses": [
+        {
+          "clause_id": "LAW-09.1",
+          "summary": "Bàn giao liên-Agent bằng tệp cấu trúc chặt (JSON/YAML/CSV) cấm trường văn xuôi tự do không giới hạn",
+          "safety_class": "integrity",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "size_caps.handoff_summary_max_chars"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-handoff-schema-guard",
+              "gate_kind": "contract_schema",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "handoff",
+            "stage_transition"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_handoff",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-09.2",
+          "summary": "Chỉ tiêm có chọn lọc số ít cảnh báo bẫy kỹ thuật liên quan trực tiếp nhất tới phân hệ đang sửa",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "explore",
+            "spec_design",
+            "build",
+            "debug"
+          ],
+          "applicable_roles": [
+            "scout",
+            "architect",
+            "builder",
+            "debugger"
+          ],
+          "playbook_flow_refs": [
+            "stage1/explore",
+            "stage1/plan",
+            "stage2/build",
+            "stage2/debug"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "size_caps.trap_memory_max_injected",
+            "docs.decisions_traps_path"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-trap-memory-cap",
+              "gate_kind": "context_capsule",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-09.3",
+          "summary": "Chốt Chặn Không Lùi (Ratchet): mọi lỗi thoát tầng bắt buộc có kiểm thử hồi quy/quy tắc chứng minh fail-trước/pass-sau; cấm bên thi công tự miễn",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "debug"
+          ],
+          "applicable_roles": [
+            "debugger",
+            "builder",
+            "reviewer"
+          ],
+          "playbook_flow_refs": [
+            "stage2/debug"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core",
+            "agent_prompt_on_error"
+          ],
+          "policy_keys": [
+            "verification.require_ratchet_fail_before_pass"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V2_property_invariant",
+          "gates": [
+            {
+              "gate_id": "v2-ratchet-fail-before-pass",
+              "gate_kind": "ratchet_check",
+              "timeout_sec": 300
+            }
+          ],
+          "scopes": [
+            "post_run",
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-10",
+      "chapter": "III-QUALITY-GATES",
+      "title": "Phân Cỡ Rủi Ro Khách Quan (S / M / L), Vùng Bảo Vệ & Chống Lách Cổng",
+      "clauses": [
+        {
+          "clause_id": "LAW-10.1",
+          "summary": "Tính cỡ rủi ro S/M/L khách quan từ diff tích lũy nhánh Git và Vùng Bảo Vệ trong .1gov/policy.yaml",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "spec_design",
+            "build",
+            "converge"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "stage1/plan",
+            "stage2/build",
+            "stage2/converge"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "risk_tiers.tier_s_max_files",
+            "risk_tiers.tier_s_max_gross_churn_lines",
+            "risk_tiers.tier_m_max_files",
+            "risk_tiers.tier_m_max_gross_churn_lines",
+            "risk_tiers.protected_zones"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-risk-tier-and-salami",
+              "gate_kind": "risk_tier_classifier",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "pre_run",
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-10.2",
+          "summary": "Chống xé lẻ (Anti-Salami-Slicing): tự nâng bậc khi diff phình và kích hoạt rà soát M khi nhiều lượt S tích lũy vượt ngưỡng",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "build",
+            "converge"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "stage2/build",
+            "stage2/converge"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "risk_tiers.anti_salami_max_consecutive_s",
+            "risk_tiers.anti_salami_cumulative_churn_lines"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-risk-tier-and-salami",
+              "gate_kind": "risk_tier_classifier",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "branch_diff",
+            "milestone_gate"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-11",
+      "chapter": "III-QUALITY-GATES",
+      "title": "Trung Thực Mã Nguồn, Kết Nối Thật & Tôn Trọng Dự Án Có Sẵn (Brownfield)",
+      "clauses": [
+        {
+          "clause_id": "LAW-11.1",
+          "summary": "Chống mã dàn cảnh: mọi mã/chức năng mới bắt buộc kết nối vào điểm vào chạy thật của sản phẩm",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "build",
+            "review"
+          ],
+          "applicable_roles": [
+            "builder",
+            "reviewer"
+          ],
+          "playbook_flow_refs": [
+            "stage2/build"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-code-honesty-and-wiring",
+              "gate_kind": "static_check",
+              "timeout_sec": 180
+            }
+          ],
+          "scopes": [
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-11.2",
+          "summary": "Quét chặn mẫu mã bỏ dở/giả lập/tắt hành vi thật ở V1 và săn lối tắt lách tinh vi bằng Rà soát độc lập",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "build",
+            "review"
+          ],
+          "applicable_roles": [
+            "builder",
+            "reviewer"
+          ],
+          "playbook_flow_refs": [
+            "stage2/build"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-code-honesty-and-wiring",
+              "gate_kind": "static_check",
+              "timeout_sec": 180
+            }
+          ],
+          "scopes": [
+            "staged",
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-11.3",
+          "summary": "Tuân thủ ngưỡng gọn cho mã mới, giữ baseline Brownfield không tăng nợ kỹ thuật và khóa characterization test trước khi sửa mã cũ",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "explore",
+            "build",
+            "review"
+          ],
+          "applicable_roles": [
+            "scout",
+            "builder",
+            "reviewer"
+          ],
+          "playbook_flow_refs": [
+            "stage1/explore",
+            "stage2/build"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core",
+            "agent_prompt_on_error"
+          ],
+          "policy_keys": [
+            "code_quality.new_file_max_lines",
+            "code_quality.new_function_max_lines",
+            "code_quality.brownfield_baseline_mode",
+            "code_quality.require_characterization_test_for_legacy"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-brownfield-baseline-guard",
+              "gate_kind": "static_check",
+              "timeout_sec": 120
+            }
+          ],
+          "scopes": [
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false
+        }
+      ]
+    },
+    {
+      "id": "LAW-12",
+      "chapter": "III-QUALITY-GATES",
+      "title": "Thang Cổng Kiểm Chứng Xác Định & Toán Học (V0–V4), Khóa Toàn Vẹn Kiểm Thử & Cặp Chỉ Số Đối Trọng",
+      "clauses": [
+        {
+          "clause_id": "LAW-12.1",
+          "summary": "Áp cứng nhãn V3/V4 từ đường dẫn Vùng Bảo Vệ trong policy.yaml tại Khâu 1 (chống né nhãn; Khâu 1 chỉ được gắn bổ sung)",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "spec_design",
+            "spec_tasks"
+          ],
+          "applicable_roles": [
+            "architect"
+          ],
+          "playbook_flow_refs": [
+            "stage1/plan"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "risk_tiers.v3_model_check_paths",
+            "risk_tiers.v4_formal_proof_paths",
+            "verification.gate_timeouts_sec.v0"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "v0-policy-v3-v4-label-lock",
+              "gate_kind": "policy_hook",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "stage_transition"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_transition",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-12.2",
+          "summary": "Cổng V1 bắt buộc cho mọi thay đổi S/M/L: kiểm tra kiểu nghiêm ngặt, biên dịch, linter và hợp đồng API/DB",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "build"
+          ],
+          "applicable_roles": [
+            "builder"
+          ],
+          "playbook_flow_refs": [
+            "stage2/build"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "verification.gate_timeouts_sec.v1"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-typecheck-lint-contract",
+              "gate_kind": "static_check",
+              "timeout_sec": 180
+            }
+          ],
+          "scopes": [
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-12.3",
+          "summary": "Cổng V2 bắt buộc cho logic lõi M/L: kiểm thử đơn vị/tích hợp/ACC-*, kiểm thử sinh biên (property/fuzzing) và độ nhạy đầu vào",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "build"
+          ],
+          "applicable_roles": [
+            "builder"
+          ],
+          "playbook_flow_refs": [
+            "stage2/build"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "verification.gate_timeouts_sec.v2"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V2_property_invariant",
+          "gates": [
+            {
+              "gate_id": "v2-unit-integration-acc",
+              "gate_kind": "property_test",
+              "timeout_sec": 300
+            },
+            {
+              "gate_id": "v2-property-and-counter-metric",
+              "gate_kind": "property_test",
+              "timeout_sec": 300
+            }
+          ],
+          "scopes": [
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false,
+          "capability_tags": [
+            "property-testing"
+          ]
+        },
+        {
+          "clause_id": "LAW-12.4",
+          "summary": "Cổng V3 (Model Checking: TLA+/Quint/Alloy/Z3) và V4 (Theorem Proving: Lean 4/Coq/Kani/Verus) trên mô-đun có nhãn bắt buộc",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "spec_tasks",
+            "build"
+          ],
+          "applicable_roles": [
+            "architect",
+            "builder"
+          ],
+          "playbook_flow_refs": [
+            "stage1/plan",
+            "stage2/build"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "verification.gate_timeouts_sec.v3",
+            "verification.gate_timeouts_sec.v4",
+            "verification.optional_toolchains.model_check",
+            "verification.optional_toolchains.formal_proof"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V4_formal_proof",
+          "gates": [
+            {
+              "gate_id": "v3-model-check-gate",
+              "gate_kind": "model_check",
+              "timeout_sec": 600,
+              "optional_toolchain_tags": [
+                "tla-plus",
+                "quint",
+                "alloy",
+                "z3"
+              ]
+            },
+            {
+              "gate_id": "v4-formal-proof-gate",
+              "gate_kind": "formal_proof",
+              "timeout_sec": 900,
+              "optional_toolchain_tags": [
+                "lean4",
+                "coq",
+                "kani",
+                "verus"
+              ]
+            }
+          ],
+          "scopes": [
+            "stage_transition",
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false,
+          "capability_tags": [
+            "formal-verification"
+          ]
+        },
+        {
+          "clause_id": "LAW-12.5",
+          "summary": "Khóa toàn vẹn bộ kiểm thử cũ: cấm xóa, vô hiệu hóa hay làm yếu bài kiểm thử/fixture/runner đã khóa trừ khi REQ-* đổi và được duyệt đúng thẩm quyền",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "build",
+            "debug",
+            "review"
+          ],
+          "applicable_roles": [
+            "builder",
+            "debugger",
+            "reviewer"
+          ],
+          "playbook_flow_refs": [
+            "stage2/build",
+            "stage2/debug"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-test-integrity-lock",
+              "gate_kind": "test_integrity",
+              "timeout_sec": 60
+            }
+          ],
+          "scopes": [
+            "staged",
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-12.6",
+          "summary": "Cặp chỉ số đối trọng: mọi mục tiêu tối ưu tốc độ/bộ nhớ/chi phí phải chạy kèm kiểm tra bảo toàn chất lượng & tính năng thật trong cùng lượt đo",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "build",
+            "review"
+          ],
+          "applicable_roles": [
+            "architect",
+            "builder",
+            "reviewer"
+          ],
+          "playbook_flow_refs": [
+            "stage2/build"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V2_property_invariant",
+          "gates": [
+            {
+              "gate_id": "v2-property-and-counter-metric",
+              "gate_kind": "property_test",
+              "timeout_sec": 300
+            }
+          ],
+          "scopes": [
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false
+        }
+      ]
+    },
+    {
+      "id": "LAW-13",
+      "chapter": "IV-EXECUTION-VERIFICATION",
+      "title": "Cô Lập Vùng Thi Công, Kiểm Soát Phạm Vi Ghi & Kho Trạng Thái Ngoài Cây Mã Nguồn",
+      "clauses": [
+        {
+          "clause_id": "LAW-13.1",
+          "summary": "Cô lập worktree (M/L/song song; S tuần tự dùng nhánh hiện tại) và cưỡng chế giao tập write_scope = (3B ∩ phiếu) \\ forbidden_actions (bất khả miễn trừ)",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "build",
+            "debug"
+          ],
+          "applicable_roles": [
+            "builder",
+            "debugger"
+          ],
+          "playbook_flow_refs": [
+            "stage2/build",
+            "stage2/debug"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "risk_tiers.protected_zones"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "execution_boundary",
+            "automated_gate"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-write-scope-and-worktree",
+              "gate_kind": "runtime_sandbox",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "pre_action",
+            "post_run",
+            "branch_diff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_merge",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "os_sandbox",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-13.2",
+          "summary": "Lưu toàn bộ kho trạng thái vận hành (checkpoint, inbox/, sổ ngoại lệ, bằng chứng niêm phong) ngoài cây mã nguồn và không commit vào Git",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "execution_boundary",
+            "automated_gate"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v1-external-state-isolation",
+              "gate_kind": "runtime_sandbox",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_run",
+            "post_run",
+            "staged"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "os_sandbox",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-14",
+      "chapter": "IV-EXECUTION-VERIFICATION",
+      "title": "Tách Vai Làm–Kiểm, Nghiệm Thu Độc Lập Hai Pha & Bằng Chứng Đúng Miền",
+      "clauses": [
+        {
+          "clause_id": "LAW-14.1",
+          "summary": "Tách biệt làm–kiểm: Rà soát nội bộ độc lập cho M/L (kiểm ACC-* tự động ở M) và Nghiệm thu thực tế độc lập cho L",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "review",
+            "verify"
+          ],
+          "applicable_roles": [
+            "reviewer",
+            "verifier"
+          ],
+          "playbook_flow_refs": [
+            "stage2/review",
+            "stage2/verify"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "execution_boundary",
+            "independent_review"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "guard-maker-checker-separation",
+              "gate_kind": "runtime_sandbox",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_run",
+            "stage_transition"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "invalidate_and_rerun",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "os_sandbox",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-14.2",
+          "summary": "Nghiệm thu Độc lập Hai Pha: Pha 1 chấm trên sản phẩm thật không đọc giải trình bên làm và niêm phong SHA-256 trước khi mở Pha 2 so chéo",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "verify"
+          ],
+          "applicable_roles": [
+            "verifier"
+          ],
+          "playbook_flow_refs": [
+            "stage2/verify"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "execution_boundary",
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "guard-verify-two-phase-seal",
+              "gate_kind": "evidence_seal",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "pre_run",
+            "handoff",
+            "stage_transition"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "invalidate_and_rerun",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "os_sandbox",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-14.3",
+          "summary": "Thu bằng chứng tinh gọn đúng bản chất miền (ảnh+log mặc định; video/âm thanh chỉ khi là tính năng lõi), quét bí mật & niêm phong kho ngoài",
+          "safety_class": "integrity",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "verify"
+          ],
+          "applicable_roles": [
+            "verifier"
+          ],
+          "playbook_flow_refs": [
+            "stage2/verify"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "verification.default_evidence_profile",
+            "verification.allow_media_clip_only_when_core"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "guard-verify-two-phase-seal",
+              "gate_kind": "evidence_seal",
+              "timeout_sec": 30
+            },
+            {
+              "gate_id": "v1-secret-and-spdx-scan",
+              "gate_kind": "secret_scan",
+              "timeout_sec": 60
+            }
+          ],
+          "scopes": [
+            "handoff",
+            "post_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "invalidate_and_rerun",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": false
+        }
+      ]
+    },
+    {
+      "id": "LAW-15",
+      "chapter": "V-RUNTIME-ECOSYSTEM",
+      "title": "Phiên Gọn Sạch, Phân Loại 3 Nhóm Lỗi, Kháng Cáo Có Giới Hạn & Cầu Dao Ngắt Mạch",
+      "clauses": [
+        {
+          "clause_id": "LAW-15.1",
+          "summary": "Đóng phiên ngay sau mỗi tác vụ, thu hồi sạch tiến trình con/container tạm và làm mới phiên Điều phối định kỳ",
+          "safety_class": "workflow",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-lifecycle-breaker",
+              "gate_kind": "lifecycle_circuit_breaker",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "post_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "pause_checkpoint",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "os_sandbox",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-15.2",
+          "summary": "Phân loại 3 nhóm lỗi: trần retry hạ tầng riêng, nâng bậc model chẩn đoán lỗi kỹ thuật rồi giao builder sửa, cách ly pháp y (quarantine) & cầu dao gian lận chỉ Chủ nhân mở",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "debug",
+            "review",
+            "verify",
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "debugger",
+            "builder",
+            "reviewer",
+            "verifier",
+            "orchestrator"
+          ],
+          "playbook_flow_refs": [
+            "stage2/debug",
+            "stage2/review",
+            "stage2/verify"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core",
+            "agent_prompt_on_error"
+          ],
+          "policy_keys": [
+            "budgets.max_tech_retries",
+            "budgets.max_infra_retries",
+            "budgets.infra_backoff_initial_sec",
+            "models.escalate_tier_on_debug"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-lifecycle-breaker",
+              "gate_kind": "lifecycle_circuit_breaker",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "post_run",
+            "handoff"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "quarantine_and_trip_breaker",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-15.3",
+          "summary": "Kháng cáo một lượt (Single-Appeal) chỉ áp dụng cho tranh chấp phạm vi nhận thức; cấm tuyệt đối vượt V0–V4, Ranh Giới Đỏ, LAW-03 hay cầu dao gian lận kể cả Trọng tài A4",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "review",
+            "verify",
+            "converge"
+          ],
+          "applicable_roles": [
+            "builder",
+            "reviewer",
+            "verifier",
+            "arbitrator",
+            "orchestrator"
+          ],
+          "playbook_flow_refs": [
+            "stage2/review",
+            "stage2/verify",
+            "stage2/converge"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core",
+            "agent_prompt_on_error",
+            "owner_interactive"
+          ],
+          "policy_keys": [
+            "models.arbitrator_tier_a4",
+            "autonomy.mode"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "independent_review",
+            "owner_approval"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-lifecycle-breaker",
+              "gate_kind": "lifecycle_circuit_breaker",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "handoff",
+            "stage_transition"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "route_to_inbox",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-16",
+      "chapter": "V-RUNTIME-ECOSYSTEM",
+      "title": "Điều Độ Phần Cứng Thích Nghi & Dọn Dẹp An Toàn",
+      "clauses": [
+        {
+          "clause_id": "LAW-16.1",
+          "summary": "Không chạy tiến trình nền nặng; đo RAM/CPU/đĩa rảnh thực tế trước khi mở luồng song song để tự điều tiết hoặc tạm dừng an toàn",
+          "safety_class": "workflow",
+          "waivable": true,
+          "waiver_policy": {
+            "requires_owner_approval": true,
+            "expiry_required": true,
+            "expiry_modes": [
+              "date",
+              "milestone"
+            ],
+            "compensating_control_required": true,
+            "max_duration_days": 30,
+            "max_duration_milestones": 2
+          },
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "hardware.min_free_ram_mb",
+            "hardware.min_free_disk_mb",
+            "hardware.max_cpu_load_ratio",
+            "hardware.max_parallel_workers"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-hardware-headroom",
+              "gate_kind": "hardware_guard",
+              "timeout_sec": 15
+            }
+          ],
+          "scopes": [
+            "pre_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "throttle_parallelism",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-16.2",
+          "summary": "Thu hồi worktree và tệp tạm đã xong theo trần dung lượng; cấm tuyệt đối xóa vùng đang chạy, Hộp thư, vùng cách ly pháp y hay bằng chứng đã niêm phong",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "converge",
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic"
+          ],
+          "policy_keys": [
+            "hardware.temp_worktree_retention_mb"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-safe-gc-lock",
+              "gate_kind": "hardware_guard",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "post_run",
+            "milestone_gate"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-17",
+      "chapter": "V-RUNTIME-ECOSYSTEM",
+      "title": "Skill Lõi Độc Lập (Đóng Gói & Cắt Gọt Tinh Túy) & Khe Cắm Hệ Sinh Thái Mở Không Giới Hạn",
+      "clauses": [
+        {
+          "clause_id": "LAW-17.1",
+          "summary": "Bộ Skill lõi đóng gói sẵn trọn bộ ruột cắt gọt từ mã nguồn mở (cài 1 lần chạy ngay, giữ giấy phép SPDX, kiểm thử độc lập); trong quy trình /1gov hệ thống & Agent BẮT BUỘC tự gọi đúng skill lõi mà Chủ nhân không cần gọi tay",
+          "safety_class": "integrity",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "security.spdx_license_check"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "v0-runtime-binding-caps",
+              "gate_kind": "runtime_binding",
+              "timeout_sec": 30
+            },
+            {
+              "gate_id": "v0-mandatory-skill-usage",
+              "gate_kind": "runtime_binding",
+              "timeout_sec": 15
+            },
+            {
+              "gate_id": "v1-secret-and-spdx-scan",
+              "gate_kind": "secret_scan",
+              "timeout_sec": 60
+            }
+          ],
+          "scopes": [
+            "handoff",
+            "stage_transition",
+            "branch_diff",
+            "repo"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_transition",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "pre_merge_recheck",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        },
+        {
+          "clause_id": "LAW-17.2",
+          "summary": "Mở Khe cắm Hệ sinh thái không danh mục đóng cho mọi Skill/MCP độc lập sẵn có trên máy Chủ nhân gắn vào bất kỳ bước nào của 3A",
+          "safety_class": "workflow",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "ecosystem.auto_discover_read_only_slots",
+            "ecosystem.missing_slot_default_behavior"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "guard-ecosystem-side-effect",
+              "gate_kind": "ecosystem_slot_guard",
+              "timeout_sec": 20
+            }
+          ],
+          "scopes": [
+            "pre_run",
+            "pre_action"
+          ],
+          "fail_mode": "open",
+          "on_violation": "record_advisory",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        },
+        {
+          "clause_id": "LAW-17.3",
+          "summary": "Phân tầng tác dụng phụ tại pre_action (read_only/workspace_write/external_side_effect) đối chiếu 3B, áp hành lang an toàn Lớp 5 và hạ cấp không sập ngầm",
+          "safety_class": "safety_critical",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "S",
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "runtime_global"
+          ],
+          "applicable_roles": [
+            "*"
+          ],
+          "playbook_flow_refs": [
+            "*"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "agent_prompt_core"
+          ],
+          "policy_keys": [
+            "ecosystem.allowed_external_side_effect_slots",
+            "ecosystem.missing_slot_default_behavior"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "execution_boundary"
+          ],
+          "verification_rigor": "V1_static_contract",
+          "gates": [
+            {
+              "gate_id": "guard-ecosystem-side-effect",
+              "gate_kind": "ecosystem_slot_guard",
+              "timeout_sec": 20
+            }
+          ],
+          "scopes": [
+            "pre_action",
+            "post_run"
+          ],
+          "fail_mode": "closed",
+          "on_violation": "block_action",
+          "assurance": {
+            "interactive_ide": "pre_merge_recheck",
+            "headless_local": "os_sandbox",
+            "remote_ci": "remote_ci_protected"
+          },
+          "deterrence_class": true
+        }
+      ]
+    },
+    {
+      "id": "LAW-18",
+      "chapter": "V-RUNTIME-ECOSYSTEM",
+      "title": "Quản Trị Tự Đo Hiệu Quả (Zero-Tax Governance)",
+      "clauses": [
+        {
+          "clause_id": "LAW-18.1",
+          "summary": "Tổng hợp chỉ số ROI thực chứng cuối cột mốc để đề xuất cắt gọn bước nhận thức thừa; khóa cứng mọi chốt chặn deterrence_class: true khỏi cắt giảm",
+          "safety_class": "advisory",
+          "waivable": false,
+          "waiver_policy": null,
+          "applies_to_tiers": [
+            "M",
+            "L"
+          ],
+          "applies_to_autonomy_modes": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ],
+          "stage_boundaries": [
+            "converge"
+          ],
+          "applicable_roles": [
+            "orchestrator"
+          ],
+          "playbook_flow_refs": [
+            "stage2/converge"
+          ],
+          "binding_surfaces": [
+            "layer5_deterministic",
+            "owner_interactive"
+          ],
+          "policy_keys": [
+            "telemetry.zero_tax_eval_window_milestones",
+            "telemetry.max_governance_overhead_ratio"
+          ],
+          "execution_topologies": [
+            "interactive_ide",
+            "headless_ci"
+          ],
+          "enforcement_tiers": [
+            "automated_gate",
+            "owner_approval"
+          ],
+          "verification_rigor": "V0_structural",
+          "gates": [
+            {
+              "gate_id": "telemetry-zero-tax-roi",
+              "gate_kind": "telemetry_metrics",
+              "timeout_sec": 30
+            }
+          ],
+          "scopes": [
+            "milestone_gate"
+          ],
+          "fail_mode": "open",
+          "on_violation": "record_advisory",
+          "assurance": {
+            "interactive_ide": "separated_state",
+            "headless_local": "separated_state",
+            "remote_ci": "not_applicable"
+          },
+          "deterrence_class": false
+        }
+      ]
+    }
+  ]
+}

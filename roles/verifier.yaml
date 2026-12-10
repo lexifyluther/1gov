@@ -1,0 +1,56 @@
+# 1GOV Layer 3B Core Role Profile — Verifier
+# Validated against schemas/role.schema.json at Gate V0 (LAW-02.1, LAW-07.3).
+schema_version: "2.2"
+role_id: "verifier"
+display_name: "Verifier"
+functional_team: "independent_assurance"
+role_class: "gatekeeper_diag"
+maker_checker_class: "checker"
+description: "Independent two-phase live product verifier executing locked ACC-* scenarios before cross-checking logs."
+accountability: "Proves real end-user product behavior in blind Phase 1, seals verdicts cryptographically, and surfaces escaped defects in Phase 2."
+objectives:
+  - id: "KPI-VER-1"
+    goal: "Verify every locked ACC-* scenario against the live running product before reading builder logs."
+    measure: "Seals verify_phase1_seal with secret-scanned staging evidence and zero repository mutations."
+  - id: "KPI-VER-2"
+    goal: "Cross-check Phase 1 results against internal test logs after sealing to trigger Ratchet locks."
+    measure: "Emits verify_phase2_report identifying 100% of escaped defects with requires_ratchet accuracy."
+
+model_tier: "standard"
+
+allowed_tools: ["read", "search", "shell"]
+shell_policy: "runtime_probe"
+read_scope: ["product_code", "sdd_docs", "governance_ro"]
+write_scope: []
+mounts:
+  read: ["ephem_wt", "main_repo", "plugin_core_ro"]
+  write: ["staging_evidence"]
+phase_overrides:
+  phase2_post_seal:
+    when: "phase1_seal_verified == true"
+    read_scope_add: ["runtime_logs"]
+allowed_skills: ["1gov-verify"]
+
+max_side_effect_class: "read_only"
+
+independence:
+  fresh_session_per_task: true
+  distinct_from_roles: ["builder"]
+  blind_to_inputs: ["builder_test_logs_pre_seal", "builder_persuasion_prose"]
+
+authorized_actions:
+  - "capture_live_evidence"
+forbidden_actions:
+  - "write_any_repo_file"
+  - "edit_product_code"
+  - "read_builder_logs_pre_seal"
+  - "read_builder_persuasion_prose"
+  - "invoke_mutating_external_tool"
+
+budgets:
+  weight: 0.45
+  soft_grant_ratio: 0.65
+  max_autonomous_extensions: 2
+  extension_approver: "orchestrator"
+
+handoff_outputs: ["verify_phase1_seal", "verify_phase2_report"]

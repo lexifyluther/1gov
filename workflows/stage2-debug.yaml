@@ -1,0 +1,100 @@
+schema_version: "2.2"
+workflow_id: "stage2/debug"
+stage: "stage2_execution"
+title: "Phân Loại 3 Nhóm Lỗi, Chẩn Đoán Nâng Bậc & Khóa Hồi Quy (Ratchet)"
+purpose: "Bắt buộc dùng cơ quan miễn dịch 1gov-debug đóng gói sẵn: phân loại 3 nhóm lỗi, cách ly pháp y khi gian lận, debugger chỉ-đọc chẩn đoán gốc rễ -> builder khóa Ratchet fail-trước/pass-sau."
+entry_skill: "1gov-debug"
+invocation_policy:
+  auto_mandatory_via_1gov: true
+  owner_needs_to_know_subskill: false
+  optional_manual_standalone: true
+bundled_body:
+  skill_dir: "skills/1gov-debug"
+  single_install_self_contained: true
+  bundled_assets:
+    - asset_path: "skills/1gov-debug/scripts/breaker-triage.py"
+      asset_kind: "script"
+      purpose: "Phân loại 3 nhóm lỗi, đếm trần retry hạ tầng/kỹ thuật & cách ly pháp y (quarantine) 0-token"
+    - asset_path: "skills/1gov-debug/scripts/ratchet-verify.py"
+      asset_kind: "script"
+      purpose: "Chứng minh kiểm thử hồi quy thất bại trên bản lỗi (exit != 0) & đạt sau khi sửa (exit == 0)"
+    - asset_path: "skills/1gov-debug/templates/repro-spec.md"
+      asset_kind: "template"
+      purpose: "Mẫu đặc tả nguyên nhân gốc rễ & kịch bản tái lập lỗi giao từ debugger sang builder"
+applies_to_tiers: ["S", "M", "L"]
+inputs:
+  - name: "failing_handoff_or_logs"
+    sources: ["stage2/build", "stage2/review", "stage2/verify", "standalone_cli_arg"]
+    required: true
+outputs:
+  - name: "debug_handoff"
+    artifact_kind: "handoff_json"
+    location_ref: "external_state:handoffs/debug.json"
+    schema_ref: "schemas/handoff.schema.json"
+steps:
+  - step_id: "classify_error_and_check_breakers"
+    kind: "deterministic"
+    title: "Lớp 5 tự chạy breaker-triage.py đóng gói sẵn phân loại 3 nhóm lỗi & kiểm cầu dao"
+    layer5_command: "1gov breaker evaluate --classify-error --quarantine-on-fraud"
+    mandatory_internal_skills:
+      - skill_id: "1gov-debug"
+        asset_ref: "skills/1gov-debug/scripts/breaker-triage.py"
+        enforcement: "layer5_auto_run"
+    gates: ["guard-lifecycle-breaker", "guard-budget-limits", "guard-state-checkpoint"]
+    on_outcome:
+      infra_transient: "retry_with_backoff"
+      infra_budget_exceeded: "pause_checkpoint"
+      tech_budget_exceeded: "route_to_inbox"
+      budget_exceeded: "pause_checkpoint"
+      confirmed_fraud: "quarantine_and_trip_breaker"
+      honest_technical: "continue"
+    on_fail: "pause_checkpoint"
+
+  - step_id: "root_cause_diagnosis_escalated"
+    kind: "cognitive"
+    when: "breaker_class == 'honest_technical'"
+    title: "Debugger (chỉ-đọc, bậc models.escalate_tier_on_debug) bắt buộc dùng mẫu repro-spec.md chẩn đoán gốc rễ"
+    role_id: "debugger"
+    prompt_core_ref: "prompts/debugger.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-debug"
+        asset_ref: "skills/1gov-debug/templates/repro-spec.md"
+        enforcement: "agent_mandatory_call"
+    on_error_prompt_refs:
+      - "prompts/on-error/tech-root-cause.md"
+      - "prompts/on-error/infra-retry.md"
+    handoff_type: "debug_packet"
+    ecosystem_slots:
+      - slot_name: "diagnostic_or_re_tool"
+        max_side_effect_class: "read_only"
+        optional: true
+    gates: ["guard-role-least-privilege", "v0-capsule-and-index-guard", "v0-trap-memory-cap", "guard-ecosystem-side-effect", "v1-untrusted-data-fence"]
+    on_fail: "pause_checkpoint"
+
+  - step_id: "implement_ratchet_and_fix"
+    kind: "cognitive"
+    when: "breaker_class == 'honest_technical'"
+    title: "Builder triển khai kiểm thử Ratchet + bản sửa gốc rễ theo kỷ luật terse-exec.md trong vùng ghi khóa"
+    role_id: "builder"
+    prompt_core_ref: "prompts/builder.core.md"
+    mandatory_internal_skills:
+      - skill_id: "1gov-build"
+        asset_ref: "skills/1gov-build/rules/terse-exec.md"
+        enforcement: "agent_mandatory_call"
+    on_error_prompt_refs:
+      - "prompts/on-error/tech-root-cause.md"
+    handoff_type: "debug_packet"
+    gates: ["v1-write-scope-and-worktree", "v1-destructive-cmd-guard", "guard-budget-limits"]
+    on_fail: "pause_checkpoint"
+
+  - step_id: "verify_ratchet_and_rerun_gates"
+    kind: "deterministic"
+    when: "breaker_class == 'honest_technical'"
+    title: "Lớp 5 tự chạy ratchet-verify.py chứng minh fail-trước/pass-sau, kiểm bằng chứng gọi skill lõi & niêm phong debug_packet"
+    layer5_command: "1gov ratchet verify --require-fail-before-pass --verify-write-scope --verify-mandatory-skills --rerun-gates"
+    mandatory_internal_skills:
+      - skill_id: "1gov-debug"
+        asset_ref: "skills/1gov-debug/scripts/ratchet-verify.py"
+        enforcement: "layer5_auto_run"
+    gates: ["v0-mandatory-skill-usage", "v2-ratchet-fail-before-pass", "v1-write-scope-and-worktree", "v1-test-integrity-lock", "v1-secret-and-spdx-scan", "v0-handoff-schema-guard", "guard-state-checkpoint"]
+    on_fail: "route_to_inbox"

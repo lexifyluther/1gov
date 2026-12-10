@@ -1,0 +1,452 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://1gov.dev/schemas/handoff.schema.json",
+  "title": "1GOV Zero-Persuasion Structured Handoff Envelope Schema (v2.2)",
+  "description": "Strict structured inter-agent handoff protocol (LAW-09.1). Forbids unbounded narrative prose; carries typed per-handoff payloads, file/line pointers, exit codes, raw gate logs, multi-defect Ratchet proofs, reviewer exemptions, and secret-scanned evidence pointers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "handoff_id",
+    "handoff_type",
+    "stage_id",
+    "task_id",
+    "from_role",
+    "to_role",
+    "timestamp_utc",
+    "status",
+    "risk_tier",
+    "trace_refs",
+    "invoked_internal_skills",
+    "changed_files",
+    "gate_results",
+    "evidence_refs",
+    "defects",
+    "ratchet_proofs",
+    "ratchet_exemptions",
+    "payload"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.2" },
+    "handoff_id": { "type": "string", "pattern": "^HO-[A-Z0-9._-]{4,48}$" },
+    "handoff_type": {
+      "type": "string",
+      "enum": [
+        "discover_packet",
+        "explore_packet",
+        "plan_packet",
+        "build_packet",
+        "debug_packet",
+        "review_packet",
+        "verify_phase1_seal",
+        "verify_phase2_report",
+        "appeal_packet",
+        "converge_packet"
+      ]
+    },
+    "stage_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{2,32}$" },
+    "task_id": { "type": "string", "pattern": "^(TASK-[A-Za-z0-9._-]+|STAGE-[A-Za-z0-9._-]+)$" },
+    "from_role": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$" },
+    "to_role": { "type": "string", "pattern": "^(owner|[a-z0-9][a-z0-9._-]{1,48})$" },
+    "timestamp_utc": { "type": "string", "format": "date-time" },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail",
+        "paused_checkpoint",
+        "blocked_inbox",
+        "quarantined_fraud",
+        "appealed",
+        "overturned_temporary"
+      ]
+    },
+    "risk_tier": { "type": "string", "enum": ["S", "M", "L"] },
+    "terse_code": {
+      "type": "string",
+      "maxLength": 160,
+      "description": "Strict 160-char factual status code/tag (NO persuasion prose permitted)."
+    },
+    "trace_refs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["req_ids", "des_ids", "task_ids", "acc_ids"],
+      "properties": {
+        "req_ids": { "$ref": "#/$defs/idList" },
+        "des_ids": { "$ref": "#/$defs/idList" },
+        "task_ids": { "$ref": "#/$defs/idList" },
+        "acc_ids": { "$ref": "#/$defs/idList" }
+      }
+    },
+    "invoked_internal_skills": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["skill_id", "asset_ref", "executed_by", "exit_code"],
+        "properties": {
+          "skill_id": { "type": "string", "pattern": "^1gov(-[a-z0-9-]+)?$" },
+          "asset_ref": {
+            "type": "string",
+            "pattern": "^skills/1gov(-[a-z0-9-]+)?/(SKILL\\.md|(scripts|templates|rules)/[a-z0-9._-]+)$"
+          },
+          "executed_by": { "type": "string", "enum": ["layer5", "agent"] },
+          "exit_code": { "type": "integer" }
+        }
+      },
+      "description": "Audit proof checked at Gate V0 (v0-mandatory-skill-usage) proving Agents & Layer 5 actually invoked every mandatory_internal_skill rather than improvising."
+    },
+    "changed_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "action", "lines_added", "lines_deleted"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1, "maxLength": 260 },
+          "action": { "type": "string", "enum": ["added", "modified", "deleted", "renamed"] },
+          "lines_added": { "type": "integer", "minimum": 0 },
+          "lines_deleted": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "gate_results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["gate_id", "rigor", "exit_code", "passed", "raw_log_ref"],
+        "properties": {
+          "gate_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$" },
+          "rigor": {
+            "type": "string",
+            "enum": ["V0_structural", "V1_static_contract", "V2_property_invariant", "V3_model_check", "V4_formal_proof"]
+          },
+          "exit_code": { "type": "integer" },
+          "passed": { "type": "boolean" },
+          "raw_log_ref": { "type": "string", "minLength": 1, "maxLength": 260 }
+        }
+      }
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["subject_id", "kind", "path", "sha256", "secret_scanned"],
+        "properties": {
+          "subject_id": {
+            "type": "string",
+            "pattern": "^(ACC|SPIKE|DEF)-[A-Za-z0-9._-]+$",
+            "description": "Supports acceptance scenarios (ACC-*), spikes (SPIKE-*), and debug reproductions (DEF-*)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["screenshot_and_log", "api_trace", "cli_output", "eval_metrics", "infra_plan", "media_clip", "formal_proof_log", "spike_benchmark"]
+          },
+          "path": { "type": "string", "minLength": 1, "maxLength": 260 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "secret_scanned": { "const": true }
+        }
+      }
+    },
+    "defects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["defect_id", "severity", "error_class", "contract_ref", "location", "factual_finding"],
+        "properties": {
+          "defect_id": { "type": "string", "pattern": "^DEF-[A-Za-z0-9._-]+$" },
+          "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
+          "error_class": { "type": "string", "enum": ["infra_transient", "honest_technical", "confirmed_fraud"] },
+          "contract_ref": { "type": "string", "minLength": 2, "maxLength": 80 },
+          "location": { "type": "string", "minLength": 1, "maxLength": 260 },
+          "factual_finding": { "type": "string", "minLength": 5, "maxLength": 160 }
+        }
+      }
+    },
+    "ratchet_proofs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["defect_id", "proof_kind", "artifact_ref", "failed_before_exit_code", "passed_after_exit_code"],
+        "properties": {
+          "defect_id": { "type": "string", "pattern": "^DEF-[A-Za-z0-9._-]+$" },
+          "proof_kind": { "type": "string", "enum": ["regression_test", "automated_rule"] },
+          "artifact_ref": { "type": "string", "minLength": 1, "maxLength": 260 },
+          "failed_before_exit_code": { "type": "integer", "not": { "const": 0 } },
+          "passed_after_exit_code": { "const": 0 }
+        }
+      },
+      "description": "Supports 1..N defect fixes per debug/build cycle (LAW-09.3)."
+    },
+    "ratchet_exemptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["defect_id", "justification_code", "reviewer_confirmed"],
+        "properties": {
+          "defect_id": { "type": "string", "pattern": "^DEF-[A-Za-z0-9._-]+$" },
+          "justification_code": { "type": "string", "minLength": 5, "maxLength": 160 },
+          "reviewer_confirmed": { "const": true }
+        }
+      },
+      "description": "Valid ONLY when emitted by independent reviewer (LAW-09.3); builder can never self-exempt."
+    },
+    "seal_hash": {
+      "type": ["string", "null"],
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Required when handoff_type is verify_phase1_seal (LAW-14.2)."
+    },
+    "payload": {
+      "type": "object",
+      "description": "Typed, additionalProperties:false payload validated per handoff_type via allOf below."
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "handoff_type": { "const": "verify_phase1_seal" } } },
+      "then": {
+        "required": ["seal_hash"],
+        "properties": {
+          "seal_hash": { "type": "string" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["verdict", "tested_acc_ids", "blind_isolation_verified"],
+            "properties": {
+              "verdict": { "type": "string", "enum": ["pass", "fail"] },
+              "tested_acc_ids": { "$ref": "#/$defs/idList" },
+              "blind_isolation_verified": { "const": true }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "handoff_type": { "const": "discover_packet" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["success_criteria_ids", "non_goal_ids", "milestone_ids", "overview_doc_ref"],
+            "properties": {
+              "success_criteria_ids": { "$ref": "#/$defs/idList" },
+              "non_goal_ids": { "$ref": "#/$defs/idList" },
+              "milestone_ids": { "$ref": "#/$defs/idList" },
+              "overview_doc_ref": { "type": "string", "minLength": 2, "maxLength": 260 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "handoff_type": { "const": "explore_packet" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["impact_paths", "live_entrypoints", "high_unknowns", "untested_legacy_flows", "spike_summary_ref"],
+            "properties": {
+              "impact_paths": { "$ref": "#/$defs/pathList" },
+              "live_entrypoints": { "$ref": "#/$defs/pathList" },
+              "high_unknowns": { "$ref": "#/$defs/shortTextList" },
+              "untested_legacy_flows": { "$ref": "#/$defs/pathList" },
+              "spike_summary_ref": { "type": ["string", "null"], "maxLength": 260 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "handoff_type": { "const": "plan_packet" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sdd_phase", "task_write_scopes", "parallel_contracts_ref", "v3_modules", "v4_modules"],
+            "properties": {
+              "sdd_phase": { "type": "string", "enum": ["requirements", "design", "tasks"] },
+              "task_write_scopes": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/pathList" }
+              },
+              "parallel_contracts_ref": { "type": ["string", "null"], "maxLength": 260 },
+              "v3_modules": { "$ref": "#/$defs/pathList" },
+              "v4_modules": { "$ref": "#/$defs/pathList" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "handoff_type": { "const": "build_packet" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["worktree_branch", "effective_write_scope", "characterization_commit_sha", "counter_metric_passed"],
+            "properties": {
+              "worktree_branch": { "type": "string", "minLength": 1, "maxLength": 160 },
+              "effective_write_scope": { "$ref": "#/$defs/pathList" },
+              "characterization_commit_sha": { "type": ["string", "null"], "pattern": "^[a-f0-9]{7,40}$" },
+              "counter_metric_passed": { "type": ["boolean", "null"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "handoff_type": { "const": "debug_packet" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["error_class", "root_cause_location", "repro_spec_ref", "fix_delegated_to_builder"],
+            "properties": {
+              "error_class": { "type": "string", "enum": ["infra_transient", "honest_technical", "confirmed_fraud"] },
+              "root_cause_location": { "type": ["string", "null"], "maxLength": 260 },
+              "repro_spec_ref": { "type": ["string", "null"], "maxLength": 260 },
+              "fix_delegated_to_builder": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "handoff_type": { "const": "review_packet" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["verdict", "tier_m_acc_verified", "characterization_verified"],
+            "properties": {
+              "verdict": { "type": "string", "enum": ["approved", "rejected_technical", "quarantined_fraud"] },
+              "tier_m_acc_verified": { "type": ["boolean", "null"] },
+              "characterization_verified": { "type": ["boolean", "null"] },
+              "review_subject": { "type": "string", "enum": ["code", "vision_prd", "sdd_spec"] },
+              "root_cause_audit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["why_chain", "root_problem_confirmed", "dropped_intent_check"],
+                "properties": {
+                  "why_chain": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 5,
+                    "items": { "type": "string", "minLength": 5, "maxLength": 160 }
+                  },
+                  "root_problem_confirmed": { "type": "boolean" },
+                  "dropped_intent_check": { "type": "string", "enum": ["aligned", "drift_detected"] }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "handoff_type": { "const": "verify_phase2_report" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["phase1_seal_hash", "escaped_defect_ids", "requires_ratchet"],
+            "properties": {
+              "phase1_seal_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+              "escaped_defect_ids": { "$ref": "#/$defs/idList" },
+              "requires_ratchet": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "handoff_type": { "const": "appeal_packet" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["appealed_defect_id", "original_verdict_handoff_id", "contract_clause_ref", "action", "restore_tag"],
+            "properties": {
+              "appealed_defect_id": { "type": "string", "pattern": "^DEF-[A-Za-z0-9._-]+$" },
+              "original_verdict_handoff_id": { "type": "string", "pattern": "^HO-[A-Z0-9._-]{4,48}$" },
+              "contract_clause_ref": { "type": "string", "minLength": 2, "maxLength": 160 },
+              "action": {
+                "type": "string",
+                "enum": ["filed", "upheld", "overturned_temporary", "routed_inbox", "rejected_ineligible"]
+              },
+              "restore_tag": { "type": ["string", "null"], "maxLength": 120 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "handoff_type": { "const": "converge_packet" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["goal_alignment", "roi_report_ref", "inbox_item_ids", "merged_branch"],
+            "properties": {
+              "goal_alignment": { "type": "string", "enum": ["aligned", "drift_detected"] },
+              "roi_report_ref": { "type": ["string", "null"], "maxLength": 260 },
+              "inbox_item_ids": { "$ref": "#/$defs/idList" },
+              "merged_branch": { "type": ["string", "null"], "maxLength": 160 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "quarantined_fraud" } } },
+      "then": {
+        "properties": {
+          "defects": {
+            "minItems": 1,
+            "contains": {
+              "properties": { "error_class": { "const": "confirmed_fraud" } }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "ratchet_exemptions": { "minItems": 1 } } },
+      "then": {
+        "properties": { "from_role": { "const": "reviewer" } }
+      }
+    }
+  ],
+  "$defs": {
+    "idList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 2, "maxLength": 64 }
+    },
+    "pathList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 260 }
+    },
+    "shortTextList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 2, "maxLength": 160 }
+    }
+  }
+}

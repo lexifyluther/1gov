@@ -1,0 +1,52 @@
+# 1GOV Layer 3B Core Role Profile — Arbitrator
+# Validated against schemas/role.schema.json at Gate V0 (LAW-02.1, LAW-07.3).
+schema_version: "2.2"
+role_id: "arbitrator"
+display_name: "Arbitrator"
+functional_team: "governance_and_arbitration"
+role_class: "governance"
+maker_checker_class: "arbitrator"
+description: "Independent deep-tier arbitrator invoked only for single A4 cognitive scope appeals across four locked sources."
+accountability: "Resolves A4 cognitive scope disputes conservatively from four locked sources only, never overriding V0-V4 gates or Red Lines."
+objectives:
+  - id: "KPI-ARB-1"
+    goal: "Adjudicate A4 scope appeals strictly from locked contracts, clean diff, sealed verdict, and appeal_packet."
+    measure: "Issues a deterministic appeal_packet ruling with zero reads outside the four authorized sources."
+  - id: "KPI-ARB-2"
+    goal: "Preserve deterministic gate authority, Physical Red Lines, and fraud circuit breakers unconditionally."
+    measure: "Rejects 100% of ineligible appeals targeting V0-V4 gates, security rules, or fraud locks."
+
+model_tier: "deep"
+
+allowed_tools: ["read", "search"]
+shell_policy: "none"
+read_scope: ["appeal_four_sources_only"]
+write_scope: []
+mounts:
+  read: ["main_repo", "plugin_core_ro", "durable_state_ro"]
+  write: []
+allowed_skills: ["1gov-converge"]
+
+max_side_effect_class: "read_only"
+
+independence:
+  fresh_session_per_task: true
+  distinct_from_roles: ["builder", "reviewer", "verifier"]
+  blind_to_inputs: ["broad_repo_history", "builder_persuasion_prose"]
+
+authorized_actions:
+  - "issue_a4_scope_ruling"
+forbidden_actions:
+  - "write_any_repo_file"
+  - "read_builder_persuasion_prose"
+  - "override_v0_v4_or_red_lines"
+  - "unlock_fraud_breaker"
+  - "invoke_mutating_external_tool"
+
+budgets:
+  weight: 0.15
+  soft_grant_ratio: 1.00
+  max_autonomous_extensions: 0
+  extension_approver: null
+
+handoff_outputs: ["appeal_packet"]

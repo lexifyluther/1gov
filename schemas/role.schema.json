@@ -1,0 +1,623 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://1gov.dev/schemas/role.schema.json",
+  "title": "1GOV Layer 3B Workforce Role Profile Schema (v2.2)",
+  "description": "Two-branch machine-readable schema for 1GOV Layer 3B Workforce roles (LAW-02.1, LAW-07.3). Branch A validates zero-prose project specialists (.1gov/roles/*.yaml) carrying 'extends'; Branch B validates the 8 immutable core role profiles (roles/*.yaml). Uses strictly the Draft 2020-12 subset enforced by engine/onegov/schema_check.py.",
+  "type": "object",
+  "if": {
+    "required": ["extends"]
+  },
+  "then": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "schema_version",
+      "role_id",
+      "extends"
+    ],
+    "properties": {
+      "schema_version": {
+        "type": "string",
+        "const": "2.2"
+      },
+      "role_id": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{2,47}$",
+        "not": {
+          "enum": [
+            "orchestrator",
+            "architect",
+            "scout",
+            "builder",
+            "debugger",
+            "reviewer",
+            "verifier",
+            "arbitrator"
+          ]
+        },
+        "description": "Project specialist identifier (lowercase hyphenated; cannot shadow any of the 8 core roles)."
+      },
+      "extends": {
+        "$ref": "#/$defs/extendableRoleId",
+        "description": "Core operational parent role inherited by this project specialist (governance roles orchestrator and arbitrator are non-extendable)."
+      },
+      "human_label": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "description": "Human-readable roster label rendered only in project overview tables; never injected into agent runtime prompts."
+      },
+      "allowed_path_prefixes": {
+        "type": "array",
+        "maxItems": 32,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "description": "Narrowed repo-relative glob prefixes for write-class specialists (must remain a strict subset of resolved parent write_scope)."
+      },
+      "focus_path_prefixes": {
+        "type": "array",
+        "maxItems": 32,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "description": "Advisory focus glob prefixes for read-only gatekeeper_diag and scout specialists (never filters diffs or gates)."
+      },
+      "preferred_ecosystem_slots": {
+        "type": "array",
+        "maxItems": 16,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$"
+        },
+        "description": "Optional preferred Open Ecosystem slot IDs (still subject to LAW-17.3 permission lattice)."
+      },
+      "domain_tags": {
+        "type": "array",
+        "maxItems": 16,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+        },
+        "description": "Structured non-prose domain routing tags."
+      },
+      "model_tier": {
+        "$ref": "#/$defs/modelTier"
+      },
+      "budgets": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["weight"],
+        "properties": {
+          "weight": {
+            "type": "number",
+            "minimum": 0.05,
+            "maximum": 1.0
+          }
+        }
+      }
+    }
+  },
+  "else": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "schema_version",
+      "role_id",
+      "display_name",
+      "functional_team",
+      "role_class",
+      "maker_checker_class",
+      "description",
+      "accountability",
+      "objectives",
+      "model_tier",
+      "allowed_tools",
+      "shell_policy",
+      "read_scope",
+      "write_scope",
+      "mounts",
+      "allowed_skills",
+      "max_side_effect_class",
+      "independence",
+      "authorized_actions",
+      "forbidden_actions",
+      "budgets",
+      "handoff_outputs"
+    ],
+    "properties": {
+      "schema_version": {
+        "type": "string",
+        "const": "2.2"
+      },
+      "role_id": {
+        "$ref": "#/$defs/coreRoleId"
+      },
+      "display_name": {
+        "type": "string",
+        "minLength": 2,
+        "maxLength": 64
+      },
+      "functional_team": {
+        "$ref": "#/$defs/functionalTeam"
+      },
+      "role_class": {
+        "$ref": "#/$defs/roleClass"
+      },
+      "maker_checker_class": {
+        "$ref": "#/$defs/makerCheckerClass"
+      },
+      "description": {
+        "type": "string",
+        "minLength": 10,
+        "maxLength": 200
+      },
+      "accountability": {
+        "type": "string",
+        "minLength": 10,
+        "maxLength": 240
+      },
+      "objectives": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 4,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "goal", "measure"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^KPI-[A-Z]{3}-[0-9]+$"
+            },
+            "goal": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 200
+            },
+            "measure": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 240
+            }
+          }
+        }
+      },
+      "model_tier": {
+        "$ref": "#/$defs/modelTier"
+      },
+      "allowed_tools": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/allowedTool"
+        }
+      },
+      "shell_policy": {
+        "$ref": "#/$defs/shellPolicy"
+      },
+      "read_scope": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/readScope"
+        }
+      },
+      "write_scope": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/writeScope"
+        }
+      },
+      "mounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["read", "write"],
+        "properties": {
+          "read": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/mountId"
+            }
+          },
+          "write": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/mountId"
+            }
+          }
+        }
+      },
+      "phase_overrides": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tier_s_direct": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["when", "mounts_write", "requires_restore_tag"],
+            "properties": {
+              "when": {
+                "type": "string",
+                "minLength": 5,
+                "maxLength": 160
+              },
+              "mounts_write": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/mountId"
+                }
+              },
+              "requires_restore_tag": {
+                "type": "boolean"
+              }
+            }
+          },
+          "spike_ephemeral": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["when", "shell_policy", "write_scope", "mounts_write"],
+            "properties": {
+              "when": {
+                "type": "string",
+                "minLength": 5,
+                "maxLength": 160
+              },
+              "shell_policy": {
+                "$ref": "#/$defs/shellPolicy"
+              },
+              "write_scope": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/writeScope"
+                }
+              },
+              "mounts_write": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/mountId"
+                }
+              }
+            }
+          },
+          "standalone_invocation": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["when", "shell_policy"],
+            "properties": {
+              "when": {
+                "type": "string",
+                "minLength": 5,
+                "maxLength": 160
+              },
+              "shell_policy": {
+                "$ref": "#/$defs/shellPolicy"
+              }
+            }
+          },
+          "phase2_post_seal": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["when", "read_scope_add"],
+            "properties": {
+              "when": {
+                "type": "string",
+                "minLength": 5,
+                "maxLength": 160
+              },
+              "read_scope_add": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/readScope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "allowed_skills": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/coreSkill"
+        }
+      },
+      "max_side_effect_class": {
+        "$ref": "#/$defs/sideEffectClass"
+      },
+      "independence": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fresh_session_per_task",
+          "distinct_from_roles",
+          "blind_to_inputs"
+        ],
+        "properties": {
+          "fresh_session_per_task": {
+            "type": "boolean"
+          },
+          "distinct_from_roles": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/coreRoleId"
+            }
+          },
+          "blind_to_inputs": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/blindInput"
+            }
+          }
+        }
+      },
+      "authorized_actions": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/authorizedAction"
+        }
+      },
+      "forbidden_actions": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/forbiddenAction"
+        }
+      },
+      "budgets": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "weight",
+          "soft_grant_ratio",
+          "max_autonomous_extensions",
+          "extension_approver"
+        ],
+        "properties": {
+          "weight": {
+            "type": "number",
+            "minimum": 0.05,
+            "maximum": 1.0
+          },
+          "soft_grant_ratio": {
+            "type": "number",
+            "minimum": 0.5,
+            "maximum": 1.0
+          },
+          "max_autonomous_extensions": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "extension_approver": {
+            "type": ["string", "null"],
+            "enum": ["orchestrator", null]
+          }
+        }
+      },
+      "handoff_outputs": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/handoffType"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "coreRoleId": {
+      "type": "string",
+      "enum": [
+        "orchestrator",
+        "architect",
+        "scout",
+        "builder",
+        "debugger",
+        "reviewer",
+        "verifier",
+        "arbitrator"
+      ]
+    },
+    "extendableRoleId": {
+      "type": "string",
+      "enum": [
+        "architect",
+        "scout",
+        "builder",
+        "debugger",
+        "reviewer",
+        "verifier"
+      ]
+    },
+    "functionalTeam": {
+      "type": "string",
+      "enum": [
+        "build_and_discovery",
+        "independent_assurance",
+        "governance_and_arbitration"
+      ]
+    },
+    "roleClass": {
+      "type": "string",
+      "enum": [
+        "governance",
+        "write",
+        "scout",
+        "gatekeeper_diag"
+      ]
+    },
+    "makerCheckerClass": {
+      "type": "string",
+      "enum": [
+        "coordinator",
+        "planner",
+        "scout",
+        "maker",
+        "diagnostician",
+        "checker",
+        "arbitrator"
+      ]
+    },
+    "modelTier": {
+      "type": "string",
+      "enum": [
+        "fast",
+        "standard",
+        "deep"
+      ]
+    },
+    "allowedTool": {
+      "type": "string",
+      "enum": [
+        "read",
+        "search",
+        "write",
+        "shell",
+        "delegate"
+      ]
+    },
+    "shellPolicy": {
+      "type": "string",
+      "enum": [
+        "none",
+        "gov_cli_only",
+        "runtime_probe",
+        "workspace_exec"
+      ]
+    },
+    "readScope": {
+      "type": "string",
+      "enum": [
+        "product_code",
+        "sdd_docs",
+        "governance_ro",
+        "handoffs_and_gates",
+        "runtime_logs",
+        "appeal_four_sources_only"
+      ]
+    },
+    "writeScope": {
+      "type": "string",
+      "enum": [
+        "product_code",
+        "sdd_docs",
+        "ephem_code"
+      ]
+    },
+    "mountId": {
+      "type": "string",
+      "enum": [
+        "main_repo",
+        "build_worktree",
+        "ephem_wt",
+        "staging_evidence",
+        "durable_state_ro",
+        "plugin_core_ro"
+      ]
+    },
+    "coreSkill": {
+      "type": "string",
+      "enum": [
+        "1gov",
+        "1gov-discover",
+        "1gov-explore",
+        "1gov-plan",
+        "1gov-build",
+        "1gov-debug",
+        "1gov-review",
+        "1gov-verify",
+        "1gov-converge"
+      ]
+    },
+    "sideEffectClass": {
+      "type": "string",
+      "enum": [
+        "read_only",
+        "workspace_write"
+      ]
+    },
+    "blindInput": {
+      "type": "string",
+      "enum": [
+        "builder_persuasion_prose",
+        "author_persuasion_prose",
+        "builder_test_logs_pre_seal",
+        "broad_repo_history"
+      ]
+    },
+    "authorizedAction": {
+      "type": "string",
+      "enum": [
+        "delegate_subagent",
+        "approve_autonomous_budget_extension",
+        "propose_ratchet_exemption",
+        "flag_confirmed_fraud",
+        "audit_upstream_vision_and_spec",
+        "capture_live_evidence",
+        "issue_a4_scope_ruling"
+      ]
+    },
+    "forbiddenAction": {
+      "type": "string",
+      "enum": [
+        "edit_governance_config",
+        "edit_product_code",
+        "edit_sdd_contracts",
+        "write_any_repo_file",
+        "weaken_or_skip_locked_tests",
+        "self_approve_waiver_or_merge",
+        "self_exempt_ratchet",
+        "touch_secrets_or_durable_state",
+        "unlock_fraud_breaker",
+        "invoke_mutating_external_tool",
+        "read_builder_persuasion_prose",
+        "read_author_persuasion_prose",
+        "read_builder_logs_pre_seal",
+        "override_v0_v4_or_red_lines"
+      ]
+    },
+    "handoffType": {
+      "type": "string",
+      "enum": [
+        "discover_packet",
+        "explore_packet",
+        "plan_packet",
+        "build_packet",
+        "debug_packet",
+        "review_packet",
+        "verify_phase1_seal",
+        "verify_phase2_report",
+        "appeal_packet",
+        "converge_packet"
+      ]
+    }
+  }
+}

@@ -1,0 +1,535 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://1gov.dev/schemas/laws.schema.json",
+  "title": "1GOV Executable Law & Clause Registry Schema (v2.2)",
+  "description": "Domain-agnostic, CLI-agnostic executable clause registry schema for 1GOV v2.2. Bridges Human Laws (02-LAWS.md), Layer 3A Operational Playbooks/Workflows, Layer 3B Independent Workforce Roles/Permissions, Runtime-Bound Agent Definitions, Layer 4 Launch Skills, and Layer 5 Execution/Tooling/Deterministic-Mathematical Gates (V0-V4).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "constitution_version", "laws"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+(\\.\\d+)?(-[a-z0-9.]+)?$",
+      "description": "Matches 02-LAWS.md document version (e.g. '2.2' or '2.2.0')."
+    },
+    "constitution_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+(\\.\\d+)?$"
+    },
+    "laws": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "chapter", "title", "clauses"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^LAW-\\d{2}$"
+          },
+          "chapter": {
+            "type": "string",
+            "enum": [
+              "I-AUTONOMY-WORKFORCE",
+              "II-SDD-CONTEXT",
+              "III-QUALITY-GATES",
+              "IV-EXECUTION-VERIFICATION",
+              "V-RUNTIME-ECOSYSTEM"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 5
+          },
+          "clauses": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clause_id",
+                "summary",
+                "safety_class",
+                "waivable",
+                "applies_to_tiers",
+                "applies_to_autonomy_modes",
+                "stage_boundaries",
+                "applicable_roles",
+                "playbook_flow_refs",
+                "binding_surfaces",
+                "execution_topologies",
+                "enforcement_tiers",
+                "verification_rigor",
+                "gates",
+                "scopes",
+                "fail_mode",
+                "on_violation",
+                "assurance",
+                "deterrence_class"
+              ],
+              "properties": {
+                "clause_id": {
+                  "type": "string",
+                  "pattern": "^LAW-\\d{2}\\.\\d+$"
+                },
+                "summary": {
+                  "type": "string",
+                  "minLength": 5
+                },
+                "safety_class": {
+                  "type": "string",
+                  "enum": ["safety_critical", "integrity", "workflow", "advisory"]
+                },
+                "waivable": {
+                  "type": "boolean"
+                },
+                "waiver_policy": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "required": [
+                    "requires_owner_approval",
+                    "expiry_required",
+                    "expiry_modes",
+                    "compensating_control_required"
+                  ],
+                  "properties": {
+                    "requires_owner_approval": {
+                      "const": true
+                    },
+                    "expiry_required": {
+                      "const": true
+                    },
+                    "expiry_modes": {
+                      "type": "array",
+                      "minItems": 1,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "enum": ["date", "milestone"]
+                      }
+                    },
+                    "compensating_control_required": {
+                      "const": true
+                    },
+                    "max_duration_days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 365
+                    },
+                    "max_duration_milestones": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 12
+                    }
+                  }
+                },
+                "applies_to_tiers": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 3,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": ["S", "M", "L"]
+                  },
+                  "description": "Explicit risk tiers this clause applies to (no ambiguous 'ALL' value)."
+                },
+                "applies_to_autonomy_modes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 4,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": ["A1", "A2", "A3", "A4"]
+                  },
+                  "description": "Explicit autonomy modes this clause applies to (no ambiguous 'ALL' value)."
+                },
+                "stage_boundaries": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "discover",
+                      "explore",
+                      "spec_requirements",
+                      "spec_design",
+                      "spec_tasks",
+                      "build",
+                      "debug",
+                      "review",
+                      "verify",
+                      "converge",
+                      "runtime_global"
+                    ]
+                  },
+                  "description": "Lifecycle and 2-Stage SDD boundaries where this clause is evaluated."
+                },
+                "applicable_roles": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(\\*|[a-z0-9][a-z0-9._-]{1,48})$"
+                  },
+                  "description": "Open-ended Layer 3B Workforce role IDs (or '*' for all roles) validated against roles/*.yaml."
+                },
+                "playbook_flow_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(\\*|[a-z0-9][a-z0-9._/-]{1,63})$"
+                  },
+                  "description": "Layer 3A Operational Playbook workflow/step IDs (or '*' for global runtime) validated by the V0 sync gate (LAW-07)."
+                },
+                "binding_surfaces": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "layer5_deterministic",
+                      "agent_prompt_core",
+                      "agent_prompt_on_error",
+                      "owner_interactive"
+                    ]
+                  },
+                  "description": "Runtime Binding targets where the multi-CLI packager compiles/enforces this clause (LAW-02)."
+                },
+                "policy_keys": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 2
+                  },
+                  "description": "Keys read from .1gov/policy.yaml so numeric thresholds, autonomy settings, and layouts stay configurable per project (even for non-gate clauses)."
+                },
+                "execution_topologies": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": ["interactive_ide", "headless_ci"]
+                  }
+                },
+                "enforcement_tiers": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "automated_gate",
+                      "execution_boundary",
+                      "independent_review",
+                      "owner_approval"
+                    ]
+                  },
+                  "description": "One or more real enforcement mechanisms backing this clause."
+                },
+                "verification_rigor": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "V0_structural",
+                    "V1_static_contract",
+                    "V2_property_invariant",
+                    "V3_model_check",
+                    "V4_formal_proof"
+                  ],
+                  "description": "Highest Deterministic & Mathematical Verification Ladder tier invoked by this clause (LAW-12)."
+                },
+                "gates": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["gate_id", "gate_kind", "timeout_sec"],
+                    "properties": {
+                      "gate_id": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$"
+                      },
+                      "gate_kind": {
+                        "type": "string",
+                        "enum": [
+                          "traceability_sync",
+                          "runtime_binding",
+                          "static_check",
+                          "contract_schema",
+                          "secret_scan",
+                          "test_integrity",
+                          "property_test",
+                          "model_check",
+                          "formal_proof",
+                          "risk_tier_classifier",
+                          "ratchet_check",
+                          "evidence_seal",
+                          "runtime_sandbox",
+                          "context_capsule",
+                          "budget_guard",
+                          "hardware_guard",
+                          "state_checkpoint",
+                          "lifecycle_circuit_breaker",
+                          "ecosystem_slot_guard",
+                          "telemetry_metrics",
+                          "policy_hook"
+                        ]
+                      },
+                      "timeout_sec": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3600
+                      },
+                      "optional_toolchain_tags": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$"
+                        },
+                        "description": "Open-ended tags for optional external verification toolchains (e.g., tla-plus, quint, z3, lean4, kani)."
+                      }
+                    }
+                  }
+                },
+                "scopes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "pre_action",
+                      "stage_transition",
+                      "handoff",
+                      "staged",
+                      "branch_diff",
+                      "pre_run",
+                      "post_run",
+                      "milestone_gate",
+                      "repo"
+                    ]
+                  }
+                },
+                "fail_mode": {
+                  "type": "string",
+                  "enum": ["closed", "open"]
+                },
+                "on_violation": {
+                  "type": "string",
+                  "enum": [
+                    "block_action",
+                    "block_transition",
+                    "block_handoff",
+                    "block_merge",
+                    "pause_checkpoint",
+                    "route_to_inbox",
+                    "quarantine_and_trip_breaker",
+                    "throttle_parallelism",
+                    "invalidate_and_rerun",
+                    "record_advisory"
+                  ],
+                  "description": "Concrete Layer 5 runtime reaction when this clause fails."
+                },
+                "assurance": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["interactive_ide", "headless_local", "remote_ci"],
+                  "properties": {
+                    "interactive_ide": {
+                      "type": "string",
+                      "enum": [
+                        "os_sandbox",
+                        "separated_state",
+                        "pre_merge_recheck",
+                        "process_convention",
+                        "not_applicable"
+                      ]
+                    },
+                    "headless_local": {
+                      "type": "string",
+                      "enum": [
+                        "os_sandbox",
+                        "separated_state",
+                        "pre_merge_recheck",
+                        "process_convention",
+                        "not_applicable"
+                      ]
+                    },
+                    "remote_ci": {
+                      "type": "string",
+                      "enum": [
+                        "remote_ci_protected",
+                        "pr_owner_approval",
+                        "not_applicable"
+                      ]
+                    }
+                  },
+                  "description": "Honest per-topology assurance level (avoids overclaiming for unsandboxed IDE or underclaiming for headless/CI)."
+                },
+                "deterrence_class": {
+                  "type": "boolean",
+                  "description": "True ONLY for 0-token safety/integrity deterrence checks permanently exempt from ROI pruning (LAW-18)."
+                },
+                "capability_tags": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$"
+                  },
+                  "description": "Open-ended tags for core packaged skills or optional external skills/MCP slot integrations (no closed enum)."
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "required": ["enforcement_tiers"],
+                    "properties": {
+                      "enforcement_tiers": {
+                        "contains": {
+                          "enum": ["automated_gate", "execution_boundary"]
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "gates": { "minItems": 1 }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["verification_rigor"],
+                    "properties": {
+                      "verification_rigor": {
+                        "enum": [
+                          "V0_structural",
+                          "V1_static_contract",
+                          "V2_property_invariant",
+                          "V3_model_check",
+                          "V4_formal_proof"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "gates": { "minItems": 1 }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["safety_class"],
+                    "properties": {
+                      "safety_class": { "const": "safety_critical" }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "waivable": { "const": false },
+                      "fail_mode": { "const": "closed" }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["safety_class", "enforcement_tiers"],
+                    "properties": {
+                      "safety_class": { "const": "safety_critical" },
+                      "enforcement_tiers": {
+                        "contains": {
+                          "enum": ["automated_gate", "execution_boundary"]
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "deterrence_class": { "const": true }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["enforcement_tiers"],
+                    "not": {
+                      "properties": {
+                        "enforcement_tiers": {
+                          "contains": {
+                            "enum": ["automated_gate", "execution_boundary"]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "deterrence_class": { "const": false }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["waivable"],
+                    "properties": {
+                      "waivable": { "const": true }
+                    }
+                  },
+                  "then": {
+                    "required": ["waiver_policy"],
+                    "properties": {
+                      "waiver_policy": { "type": "object" }
+                    }
+                  },
+                  "else": {
+                    "properties": {
+                      "waiver_policy": { "type": "null" }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": ["execution_topologies", "enforcement_tiers"],
+                    "properties": {
+                      "execution_topologies": {
+                        "contains": { "const": "headless_ci" }
+                      },
+                      "enforcement_tiers": {
+                        "contains": { "const": "automated_gate" }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "assurance": {
+                        "properties": {
+                          "headless_local": {
+                            "enum": ["os_sandbox", "separated_state", "pre_merge_recheck"]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

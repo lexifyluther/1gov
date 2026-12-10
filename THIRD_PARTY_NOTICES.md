@@ -1,0 +1,18 @@
+# Third-Party Open-Source Acknowledgements & License Compliance
+
+> **Scope of Notice:** This file records upstream open-source attributions and SPDX license compliance for techniques and distilled assets integrated into `skills/1gov-*/`. Full verbatim upstream licenses are preserved under `licenses/`.
+
+## Upstream Attribution Matrix
+
+| 1GOV Bundled Component | Upstream Repository | SPDX License | Copyright Notice | Verbatim License File | Summary of Adapted Material |
+| --- | --- | --- | --- | --- | --- |
+| `skills/1gov-discover/` (`templates/vision-roadmap.md`, `rules/high-leverage-interview.md`) | `https://github.com/bmad-code-org/BMAD-METHOD` · `https://github.com/github/spec-kit` | `MIT` | Copyright (c) 2025 BMad Code, LLC · Copyright GitHub, Inc. | `licenses/BMAD-METHOD-MIT.txt`, `licenses/spec-kit-MIT.txt` | Altitude discipline, SC + counter-metric framing, structured discovery & clarification tags |
+| `skills/1gov-explore/` (`scripts/codemap-pack.py`, `_explore_io.py`, `_pack_extract.py`, `_pack_render.py`) | `https://github.com/yamadashy/repomix` · `https://github.com/Graphify-Labs/graphify` | `MIT` · `MIT OR Apache-2.0` *(elected: MIT)* | Copyright 2024 Kazuki Yamada · Copyright (c) 2026 Safi Shamsi | `licenses/repomix-MIT.txt`, `licenses/graphify-MIT.txt`, `licenses/graphify-Apache-2.0.txt` | Default ignores, binary/BOM detection, base64 truncation, skeleton packing, dynamic fences & directory ignore rules |
+| `skills/1gov-explore/` (`scripts/dep-graph.py`, `_graph_extract.py`, `_graph_analyze.py`) | `https://github.com/Graphify-Labs/graphify` | `MIT OR Apache-2.0` *(elected: MIT)* | Copyright (c) 2026 Safi Shamsi | `licenses/graphify-MIT.txt`, `licenses/graphify-Apache-2.0.txt` | Per-directory `.gitignore`, multi-language import extraction, hub detection, Tarjan SCC cycles & reachability graph |
+| `skills/1gov-plan/` (`templates/requirements.md`, `design.md`, `tasks-contracts.md`) | `https://github.com/github/spec-kit` · `https://github.com/bmad-code-org/BMAD-METHOD` | `MIT` | Copyright GitHub, Inc. · Copyright (c) 2025 BMad Code, LLC | `licenses/spec-kit-MIT.txt`, `licenses/BMAD-METHOD-MIT.txt` | Ambiguity scan, `[NEEDS CLARIFICATION]`, `Given/When/Then`, `[P]` parallel tags & contract fields |
+| `skills/1gov-plan/` (`scripts/sdd-trace-check.py`) | `https://kiro.dev` *(methodology reference only)* | `Concept-Only` | AWS Kiro *(methodology reference only)* | *(original 1GOV code)* | Sequential 3-step `REQ -> [V0] -> DES -> [V0] -> TASK & ACC -> [V0]` traceability verification |
+| `skills/1gov-build/` (`scripts/stack-worktree.py`) | `https://github.com/cursor/plugins` *(`pstack`)* | `MIT` | Copyright (c) 2026 Lauren Tan | `licenses/pstack-MIT.txt` | Idempotent worktree convergence, separate-before-serializing state, `patch-id` checks & safety-gated teardown |
+| `skills/1gov-build/` (`rules/terse-exec.md`) | `https://github.com/JuliusBrussee/caveman` | `Apache-2.0 OR MIT` *(elected: Apache-2.0)* | Copyright 2026 Julius Brussee | `licenses/caveman-Apache-2.0.txt`, `licenses/caveman-MIT.txt`, `licenses/caveman-NOTICE.txt` | Concise execution receipts, targeted reads & clarity exceptions |
+| `skills/1gov-plan` & `1gov-build` *(Optional `V3`/`V4` Hooks)* | `https://lean-lang.org` · `https://lamport.azurewebsites.net/tla/tla.html` | `Apache-2.0` / `MIT` *(external toolchains)* | Lean FRO / TLA+ Foundation | *(external toolchains — not bundled)* | Optional external command hooks for user-configured formal verification targets |
+
+> **Open Ecosystem Slots:** Independent specialist Skills and MCP servers installed on the user's host can be attached via `ecosystem_slots` and are not bundled with `1gov`.

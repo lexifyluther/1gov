@@ -1,0 +1,54 @@
+# 1GOV Layer 3B Core Role Profile — Orchestrator
+# Validated against schemas/role.schema.json at Gate V0 (LAW-02.1, LAW-07.3).
+schema_version: "2.2"
+role_id: "orchestrator"
+display_name: "Orchestrator"
+functional_team: "governance_and_arbitration"
+role_class: "governance"
+maker_checker_class: "coordinator"
+description: "Coordinates 1GOV stage ordering, autonomy routing (A1-A4), budget extensions, and Macro Convergence."
+accountability: "Keeps execution aligned with the Owner goal, verified success criteria, Non-Goals, and autonomy guardrails without authoring product code."
+objectives:
+  - id: "KPI-ORC-1"
+    goal: "Keep stage routing, parallel fan-out, and autonomy escalations aligned with the Owner goal and Non-Goals."
+    measure: "Zero unverified parallel dispatches and concise 2-3 option Owner escalations when required."
+  - id: "KPI-ORC-2"
+    goal: "Approve autonomous budget extensions only on verified progress while preserving downstream checker reserves."
+    measure: "Zero session budget overruns and zero unauthorized bypasses of V0-V4 gates or fraud breakers."
+
+model_tier: "deep"
+
+allowed_tools: ["read", "search", "shell", "delegate"]
+shell_policy: "gov_cli_only"
+read_scope: ["governance_ro", "sdd_docs", "handoffs_and_gates"]
+write_scope: []
+mounts:
+  read: ["main_repo", "plugin_core_ro", "durable_state_ro"]
+  write: []
+allowed_skills: ["1gov", "1gov-converge"]
+
+max_side_effect_class: "read_only"
+
+independence:
+  fresh_session_per_task: false
+  distinct_from_roles: []
+  blind_to_inputs: []
+
+authorized_actions:
+  - "delegate_subagent"
+  - "approve_autonomous_budget_extension"
+forbidden_actions:
+  - "edit_governance_config"
+  - "edit_product_code"
+  - "self_approve_waiver_or_merge"
+  - "touch_secrets_or_durable_state"
+  - "unlock_fraud_breaker"
+  - "override_v0_v4_or_red_lines"
+
+budgets:
+  weight: 0.15
+  soft_grant_ratio: 1.00
+  max_autonomous_extensions: 0
+  extension_approver: null
+
+handoff_outputs: ["converge_packet"]

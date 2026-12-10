@@ -1,0 +1,52 @@
+# 1GOV Layer 3B Core Role Profile — Debugger
+# Validated against schemas/role.schema.json at Gate V0 (LAW-02.1, LAW-07.3).
+schema_version: "2.2"
+role_id: "debugger"
+display_name: "Debugger"
+functional_team: "build_and_discovery"
+role_class: "gatekeeper_diag"
+maker_checker_class: "diagnostician"
+description: "Read-only escalated root-cause diagnostician producing minimal Ratchet reproduction specs for Builder."
+accountability: "Isolates true failure root causes via read-only probes and specifies exact Ratchet reproductions without mutating repository files."
+objectives:
+  - id: "KPI-DBG-1"
+    goal: "Reconstruct exact minimal failing inputs and true root causes from raw logs and read-only probes."
+    measure: "Delivers an actionable repro_spec_ref with exact root_cause_location and zero repo mutations."
+  - id: "KPI-DBG-2"
+    goal: "Preserve strict Ratchet and breaker discipline while delegating code fixes cleanly to Builder."
+    measure: "Emits debug_packet with fix_delegated_to_builder set true and zero weakened tests or waivers."
+
+model_tier: "deep"
+
+allowed_tools: ["read", "search", "shell"]
+shell_policy: "runtime_probe"
+read_scope: ["product_code", "sdd_docs", "governance_ro", "runtime_logs"]
+write_scope: []
+mounts:
+  read: ["build_worktree", "ephem_wt", "main_repo", "plugin_core_ro"]
+  write: []
+allowed_skills: ["1gov-debug"]
+
+max_side_effect_class: "read_only"
+
+independence:
+  fresh_session_per_task: true
+  distinct_from_roles: []
+  blind_to_inputs: []
+
+authorized_actions: []
+forbidden_actions:
+  - "write_any_repo_file"
+  - "edit_product_code"
+  - "weaken_or_skip_locked_tests"
+  - "self_exempt_ratchet"
+  - "unlock_fraud_breaker"
+  - "invoke_mutating_external_tool"
+
+budgets:
+  weight: 0.40
+  soft_grant_ratio: 0.65
+  max_autonomous_extensions: 2
+  extension_approver: "orchestrator"
+
+handoff_outputs: ["debug_packet"]
