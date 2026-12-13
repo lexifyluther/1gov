@@ -1,69 +1,146 @@
-"""1GOV Layer 5 Pre-Tool Guard (`1gov guard-tool`), Read/Write/Delegate/MCP Gate & Barrier B+."""
 from __future__ import annotations
 
 import json, os, re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from onegov.common import is_agent_session, resolve_effective_task_scope, resolve_repo_root, resolve_state_dir
-from onegov.ecosystem import check_slot_permission, validate_slot_descriptor
-from onegov.gates import check_destructive_command, load_project_policy
-from onegov.guard_cmd import check_read_target_policy
-from onegov.guard_role import _validate_extra_cwd, check_write_target_path, load_cap_safe
+from onegov.budget_telemetry import record_auto_step_telemetry
+from onegov.common import resolve_effective_task_scope, resolve_repo_root, resolve_state_dir
+from onegov.guard_cmd import check_destructive_command, check_read_target_policy
+from onegov.guard_lex import lex_and_split_segments
+from onegov.guard_lint_hook import evaluate_top_level_agent_tool, run_write_lint_hook
+from onegov.guard_role import check_write_target_path, load_cap_safe
+from onegov.guard_runners import load_anchored_policy_pep420
+from onegov.guard_tool_policy import (
+    COORD_TOOLS_LOWER, DELEGATE_TOOLS_LOWER, GLOB_SEARCH_TOOLS, READ_ONLY_SAFE_TOOLS, SHELL_TOOLS_LOWER, WRITE_TOOLS_LOWER,
+    capture_delegation_role_lease, check_manage_task_guard, extract_hook_envelope_meta, resolve_hook_cwds_safe, resolve_hook_session_role, resolve_mcp_tool_policy,
+)
 from onegov.integrity import verify_runtime_integrity
-from onegov.interactive_guard import check_interactive_owner
-from onegov.roles_data import RoleCapability, is_verifier_pre_seal_active, resolve_active_spike_workdir
-from onegov.roles_project import is_project_slot_trusted
-from onegov.schema_check import validate_against_schema
-from onegov.targets import extract_patch_targets, path_is_within, validate_repo_cwd
-from onegov.yamlish import load_yaml_file
+from onegov.interactive_guard import check_interactive_git_bypass, check_interactive_owner
+from onegov.roles_data import RoleCapability, is_verifier_pre_seal_active
+from onegov.roles_lease import resolve_active_spike_workdirs
+from onegov.roles_session import CORE_ROLE_IDS, FORBIDDEN_SUBAGENT_ROLES, SessionKind, detect_native_cli, normalize_role_id
+from onegov.session_attest import record_session_attestation, resolve_runtime_session_id
+from onegov.shared_consts import HOOK_CONTENT_KEY_EXEMPT, is_hook_path_key
+from onegov.targets import extract_patch_targets
 
-_WRITE_TOOLS_LOWER = {
-    "write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "write_to_file", "replace_file_content",
-    "multi_replace_file_content", "apply_patch", "create_file", "delete_file", "remove_file", "str_replace_editor",
-    "str_replace_based_edit_tool", "patch_file", "insert_file", "save_file", "mv_file", "rename_file",
-}
-_SHELL_TOOLS_LOWER = {"bash", "shell", "sh", "run_command", "run_shell_command", "send_command_input", "execute_bash", "terminal", "exec", "command"}
-_DELEGATE_TOOLS_LOWER = {"agent", "task", "invoke_subagent", "subagent", "spawn_agent"}
-_READ_ONLY_SAFE_TOOLS = {
-    "read", "read_file", "view_file", "view_file_outline", "view_code_item", "grep", "grep_search", "search_file_content",
-    "glob", "find_by_name", "ls", "list_dir", "list_directory", "search", "web_search", "search_web", "webfetch", "web_fetch", "read_resource", "list_resources",
-}
-_GLOB_SEARCH_TOOLS = {"glob", "find_by_name", "grep", "grep_search", "search_file_content", "ls", "list_dir", "list_directory", "search"}
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_ENVELOPE_META_KEYS = frozenset({
-    "transcript_path", "artifact_directory_path", "workspace_paths", "workspace_roots", "session_id", "hook_event_name",
-    "permission_mode", "tool_use_id", "call_id", "conversation_id", "invocation_id", "project_dir", "agent_name", "agent_type", "subagent_type", "onegov_role", "agent",
-})
+_ENVELOPE_META_KEYS = frozenset({"transcript_path", "artifact_directory_path", "workspace_paths", "workspace_roots", "session_id", "hook_event_name", "permission_mode", "tool_use_id", "call_id", "conversation_id", "invocation_id", "project_dir", "agent_name", "agent_type", "subagent_type", "onegov_role", "agent", "subagent", "role", "agent_role", "root_conversation_id", "parent_conversation_id", "root_session_id", "parent_session_id", "source_metadata", "metadata", "is_subagent", "task_id", "stage_id"})
 _MUTATING_TOOL_RE = re.compile(r"(?:write|edit|patch|create|delete|remove|rename|replace|save|insert|append|mkdir|touch|chmod|unlink|truncate|copy|put|(?:^|[_-])(?:mv|rm|cp)(?:$|[_-]))", re.I)
-_EXACT_PATH_KEYS = frozenset({"target", "targets", "src", "source", "sources", "from", "to", "output", "out", "glob"})
-_PATH_KEY_SUFFIX_RE = re.compile(r"(?:^|_)(?:path|paths|file|files|filepath|filepaths|filename|filenames|dir|dirs|directory|directories|folder|folders|uri|uris|worktree|notebook|dest|destination|destinations|targetfile|move_to|copy_to|rename_to|write_to|save_to)\Z", re.I)
-_CONTENT_KEY_EXEMPT = frozenset({
-    "content", "contents", "new_string", "old_string", "new_str", "old_str", "text", "body", "message", "summary", "description", "reason",
-    "prompt", "pattern", "query", "regex", "replacement", "replacement_content", "target_content", "code_content", "new_content", "old_content", "stdout", "stderr", "code", "source_code", "diff_summary",
-})
 _PATCH_KEYS = frozenset({"patch", "diff", "input", "patchtext", "patch_text", "unified_diff"})
 _CMD_KEYS = frozenset({"command", "cmd", "commandline", "command_line", "script", "shell_command"})
 _CWD_KEYS = frozenset({"cwd", "workdir", "working_dir", "working_directory", "workingdir", "work_dir"})
-
-
+_PROSE_SKIP_TOOLS = COORD_TOOLS_LOWER | DELEGATE_TOOLS_LOWER
+_SHELL_WRITE_RE = re.compile(r"(?:(?<![0-9&])>{1,2}\s*(?!/dev/null\b)(?!&)|\b(?:touch|mkdir|rm|mv|cp|tee|patch|chmod|install|dd)\b|\bsed\s+-[^\s]*i|\bgit\s+(?:add|commit|apply|checkout|switch|reset|merge|rebase|cherry-pick)\b)")
+_SAFE_CONV_ID_RE, _SENDER_RE, _TRANSCRIPT_TAIL_BYTES, _AG_TP_NAMES = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}\Z"), re.compile(r"\bsender=([A-Za-z0-9][A-Za-z0-9._:@-]{0,127})\b"), 524288, ("transcript.jsonl", "transcript_full.jsonl")
 def _norm_key(k: Any) -> str:
     return _CAMEL_RE.sub("_", str(k)).replace("-", "_").lower()
+def _safe_json(raw: Any) -> Any:
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except (ValueError, json.JSONDecodeError):
+        return None
+def _extract_delegate_role(tc: Dict[str, Any]) -> str:
+    if str(tc.get("name") or tc.get("tool_name") or "").strip().lower() not in DELEGATE_TOOLS_LOWER:
+        return ""
+    raw = _safe_json(tc.get("args") or tc.get("arguments") or tc.get("tool_input") or tc.get("input"))
+    nmap = {_norm_key(k): v for k, v in raw.items()} if isinstance(raw, dict) else {}
+    for rk in ("type_name", "subagent_type", "agent_name", "agent_type"):
+        if not isinstance((v := nmap.get(rk)), str) or not (s := v.strip()):
+            continue
+        if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+            dec = _safe_json(s)
+            s = dec.strip() if isinstance(dec, str) else s.strip('"').strip()
+        if (norm := normalize_role_id(s)) in CORE_ROLE_IDS and norm not in FORBIDDEN_SUBAGENT_ROLES:
+            return norm
+    return ""
 
+def _find_role_in_transcript_lines(lines: Sequence[str], cid: str) -> str:
+    cid_re = re.compile(r'"conversationId"\s*:\s*"' + re.escape(cid) + r'"')
+    pending: List[Dict[str, Any]] = []
+    by_id: Dict[str, Dict[str, Any]] = {}
+    call_pos = 0
+    for ln in lines:
+        if not ln.strip() or not isinstance((rec := _safe_json(ln)), dict):
+            continue
+        if (rec.get("name") or rec.get("tool_name")) and (res := rec.get("result") or rec.get("output")):
+            if cid_re.search(json.dumps(res) if isinstance(res, (dict, list)) else str(res)) and (role := _extract_delegate_role(rec)):
+                return role
+        if isinstance(rec.get("tool_calls"), list):
+            pending, call_pos = [tc for tc in rec["tool_calls"] if isinstance(tc, dict)], 0
+            by_id.update({tid: tc for tc in pending if (tid := str(tc.get("id") or tc.get("call_id") or "").strip())})
+            continue
+        ref_id = str(rec.get("tool_use_id") or rec.get("call_id") or "").strip()
+        mtc = by_id.get(ref_id) if (ref_id and ref_id in by_id) else None
+        if mtc is None and rec.get("source") == "MODEL" and rec.get("type") in ("GENERIC", "TOOL_RESULT") and call_pos < len(pending):
+            mtc, call_pos = pending[call_pos], call_pos + 1
+        if mtc is not None:
+            rc = rec.get("content") if rec.get("content") is not None else rec.get("result")
+            if (ctxt := json.dumps(rc) if isinstance(rc, (dict, list)) else (rc if isinstance(rc, str) else "")) and cid_re.search(ctxt):
+                if role := _extract_delegate_role(mtc):
+                    return role
+    return ""
 
-def _is_path_key(kl: str, tlow: str = "") -> bool:
-    if kl == "pattern" and tlow in ("glob", "find_by_name"):
-        return True
-    return kl not in _CONTENT_KEY_EXEMPT and (kl in _EXACT_PATH_KEYS or bool(_PATH_KEY_SUFFIX_RE.search(kl)))
-
-
-def _collect_input_paths(
-    obj: Any, out: List[Tuple[str, bool]], cmds: List[str], patch_errs: List[str], cwds: List[str],
-    depth: int = 0, tlow: str = "",
-) -> bool:
+def _resolve_ag_child_tp(ev: Dict[str, Any], cid: str) -> Optional[Path]:
+    raw_tp = next((v.strip() for k, v in ev.items() if _norm_key(k) == "transcript_path" and isinstance(v, str) and v.strip()), "")
+    raw_art = next((v.strip() for k, v in ev.items() if _norm_key(k) == "artifact_directory_path" and isinstance(v, str) and v.strip()), "")
+    if any("\x00" in s or not Path(s).is_absolute() or ".." in Path(s).parts for s in (raw_tp, raw_art) if s):
+        return None
+    cands = ([Path(raw_tp)] if raw_tp else []) + ([Path(raw_art) / ".system_generated" / "logs" / fn for fn in _AG_TP_NAMES] if raw_art else [])
+    if detect_native_cli() == "antigravity":
+        cands.extend(Path.home() / ".gemini" / "antigravity" / "brain" / cid / ".system_generated" / "logs" / fn for fn in _AG_TP_NAMES)
+    for tp in cands:
+        if len(tp.parts) < 5 or tp.name not in _AG_TP_NAMES or tp.parents[0].name != "logs" or tp.parents[1].name != ".system_generated" or tp.parents[2].name != cid:
+            continue
+        if any(p.is_symlink() for p in (tp, tp.parents[0], tp.parents[1], tp.parents[2], tp.parents[3])):
+            return None
+        if tp.is_file():
+            return tp
+    return None
+def _infer_antigravity_subagent_role_with_parent(payload: Any, state_dir: Path, conv_id: Optional[str], root_id: Optional[str]) -> Tuple[str, str]:
+    ev, cid, rid = ({} if payload is None else _safe_json(payload)), str(conv_id or "").strip(), str(root_id or "").strip()
+    if not isinstance(ev, dict) or not cid or not _SAFE_CONV_ID_RE.match(cid) or ".." in cid or (tp := _resolve_ag_child_tp(ev, cid)) is None:
+        return "", ""
+    brain_dir = tp.parents[3].resolve()
+    if brain_dir.is_symlink() or not brain_dir.is_dir():
+        return "", ""
+    parents: List[str] = [rid] if (rid and _SAFE_CONV_ID_RE.match(rid) and ".." not in rid and rid != cid) else []
+    if not rid:
+        try:
+            with tp.open("r", encoding="utf-8", errors="replace") as fh:
+                rec0 = _safe_json(fh.readline(65536))
+        except OSError:
+            rec0 = None
+        if isinstance(rec0, dict) and isinstance(rec0.get("content"), str) and (m := _SENDER_RE.search(rec0["content"])) and m.group(1) != cid and ".." not in m.group(1) and m.group(1).lower() != "system":
+            parents.append(m.group(1))
+    for pid in parents:
+        p_conv = brain_dir / pid
+        p_logs = p_conv / ".system_generated" / "logs"
+        if any(p.is_symlink() for p in (p_conv, p_conv / ".system_generated", p_logs)):
+            continue
+        p_tp = next((c for fn in _AG_TP_NAMES if (c := p_logs / fn).exists() or c.is_symlink()), None)
+        if p_tp is None or p_tp.is_symlink() or not p_tp.is_file():
+            continue
+        try:
+            with p_tp.open("rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                sz = fh.tell()
+                fh.seek(max(0, sz - _TRANSCRIPT_TAIL_BYTES))
+                fh.readline() if sz > _TRANSCRIPT_TAIL_BYTES else None
+                lines = fh.read(_TRANSCRIPT_TAIL_BYTES + 1).decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        if role := _find_role_in_transcript_lines(lines, cid):
+            return role, pid
+    return "", ""
+def _infer_antigravity_subagent_role(payload: Any, state_dir: Path, conv_id: Optional[str], root_id: Optional[str]) -> str:
+    return _infer_antigravity_subagent_role_with_parent(payload, state_dir, conv_id, root_id)[0]
+def _collect_input_paths(obj: Any, out: List[Tuple[str, bool]], cmds: List[str], patch_errs: List[str], cwds: List[str], depth: int = 0, tlow: str = "") -> bool:
     if depth > 6:
         return True
-    overflow = False
+    overflow, skip_extract = False, (tlow in _PROSE_SKIP_TOOLS)
     if isinstance(obj, dict):
         for k, v in obj.items():
             kl = _norm_key(k)
@@ -74,12 +151,16 @@ def _collect_input_paths(
                     overflow |= _collect_input_paths(v, out, cmds, patch_errs, cwds, depth + 1, tlow)
                 elif v is not None and v != "":
                     patch_errs.append(f"INVALID_HOOK_CWD_TYPE: non-string cwd '{k}' blocked")
-            elif kl in _CMD_KEYS and isinstance(v, str) and v.strip():
+            elif skip_extract:
+                overflow |= _collect_input_paths(v, out, cmds, patch_errs, cwds, depth + 1, tlow) if isinstance(v, (dict, list)) else False
+            elif tlow == "edit_file" and kl in ("target", "targets") and isinstance(v, str):
+                continue
+            elif (kl in _CMD_KEYS or (tlow == "send_command_input" and kl == "input")) and isinstance(v, str) and v.strip():
                 cmds.append(v.strip())
             elif kl in _PATCH_KEYS and isinstance(v, str) and v.strip():
                 ptgts, perr = extract_patch_targets(v)
                 patch_errs.append(perr) if perr else out.extend((pt, False) for pt in ptgts)
-            elif _is_path_key(kl, tlow):
+            elif is_hook_path_key(kl, tlow):
                 is_uri = "uri" in kl
                 if isinstance(v, str) and v.strip():
                     out.append((v.strip("\r\n"), is_uri))
@@ -88,29 +169,21 @@ def _collect_input_paths(
                         out.append((item.strip("\r\n"), is_uri)) if (isinstance(item, str) and item.strip()) else (overflow := overflow or _collect_input_paths(item, out, cmds, patch_errs, cwds, depth + 1, tlow))
                 else:
                     overflow |= _collect_input_paths(v, out, cmds, patch_errs, cwds, depth + 1, tlow)
-            elif isinstance(v, str) and kl not in _CONTENT_KEY_EXEMPT and v.strip().startswith(("{", "[")):
-                try:
-                    parsed = json.loads(v)
-                except (ValueError, json.JSONDecodeError):
-                    parsed = None
-                if isinstance(parsed, (dict, list)):
-                    overflow |= _collect_input_paths(parsed, out, cmds, patch_errs, cwds, depth + 1, tlow)
+            elif isinstance(v, str) and kl not in HOOK_CONTENT_KEY_EXEMPT and v.strip().startswith(("{", "[")):
+                overflow |= _collect_input_paths(parsed, out, cmds, patch_errs, cwds, depth + 1, tlow) if isinstance((parsed := _safe_json(v)), (dict, list)) else False
             else:
                 overflow |= _collect_input_paths(v, out, cmds, patch_errs, cwds, depth + 1, tlow)
     elif isinstance(obj, list):
         for item in obj:
             overflow |= _collect_input_paths(item, out, cmds, patch_errs, cwds, depth + 1, tlow)
     return overflow
-
-
 def _unwrap_tool_envelope(ev: Dict[str, Any], tool_name: str) -> Tuple[Optional[str], str, List[Any]]:
     tc = next((v for k, v in ev.items() if _norm_key(k) == "tool_call" and isinstance(v, dict)), None)
     tn_ev = str(next((v for k, v in ev.items() if _norm_key(k) in ("tool_name", "tool", "name") and str(v or "").strip()), "")).strip()
     tn_tc = str(next((v for k, v in tc.items() if _norm_key(k) in ("name", "tool_name", "tool") and str(v or "").strip()), "")).strip() if tc else ""
     if tn_ev and tn_tc and tn_ev != tn_tc:
         return "CONFLICTING_HOOK_TOOL_NAME_FAIL_CLOSED", tn_ev, []
-    tn = tool_name or tn_tc or tn_ev
-    roots: List[Any] = []
+    tn, roots = (tool_name or tn_tc or tn_ev), []
     containers: List[Tuple[str, Any]] = [(str(k), v) for k, v in ev.items() if _norm_key(k) in ("tool_input", "arguments")]
     if tc:
         containers.extend((f"toolCall.{k}", v) for k, v in tc.items() if _norm_key(k) in ("args", "arguments", "input", "tool_input", "parameters", "params"))
@@ -123,243 +196,169 @@ def _unwrap_tool_envelope(ev: Dict[str, Any], tool_name: str) -> Tuple[Optional[
         if isinstance(raw_p, (dict, list)):
             roots.append(raw_p)
     if tn.lower() == "call_mcp_tool":
-        resolved = ""
-        for r in roots:
-            if isinstance(r, dict):
-                nmap = {_norm_key(k): v for k, v in r.items()}
-                sn, mn = str(nmap.get("server_name") or "").strip(), str(nmap.get("tool_name") or "").strip()
-                if sn and mn:
-                    resolved = f"mcp__{sn}__{mn}"
-                    break
+        resolved = next((f"mcp__{sn}__{mn}" for r in roots if isinstance(r, dict) for nm in [{_norm_key(k): v for k, v in r.items()}] if (sn := str(nm.get("server_name") or "").strip()) and (mn := str(nm.get("tool_name") or "").strip())), "")
         if not resolved:
             return "MISSING_MCP_TARGET_FAIL_CLOSED: call_mcp_tool missing ServerName/ToolName", tn, []
         tn = resolved
-    skip_top = {"tool_input", "arguments", "tool_call"}
-    top_rest = {k: v for k, v in ev.items() if _norm_key(k) not in (skip_top | _CWD_KEYS | _ENVELOPE_META_KEYS)}
-    if top_rest:
+    if top_rest := {k: v for k, v in ev.items() if _norm_key(k) not in ({"tool_input", "arguments", "tool_call"} | _CWD_KEYS | _ENVELOPE_META_KEYS)}:
         roots.append(top_rest)
     return None, tn, roots
-
-
-def _parse_hook_payload(stdin_raw: str, tool_name: str) -> Tuple[Optional[str], List[str], List[str], str, List[str], List[Tuple[str, bool]]]:
-    try:
-        ev = json.loads(stdin_raw)
-        if not isinstance(ev, dict):
-            raise ValueError("not an object")
-    except (ValueError, json.JSONDecodeError):
-        return "UNREADABLE_HOOK_JSON_FAIL_CLOSED", [], [], tool_name, [], []
+def _parse_hook_payload(stdin_raw: str, tool_name: str) -> Tuple[Optional[str], List[str], List[str], str, List[str], List[Tuple[str, bool]], List[Any]]:
+    if not isinstance((ev := _safe_json(stdin_raw)), dict):
+        return "UNREADABLE_HOOK_JSON_FAIL_CLOSED", [], [], tool_name, [], [], []
     top_cwds: List[str] = []
     for k, v in ev.items():
         if _norm_key(k) in _CWD_KEYS:
             if isinstance(v, str) and v.strip():
                 top_cwds.append(v.strip("\r\n"))
             elif v is not None and v != "":
-                return f"INVALID_HOOK_CWD_TYPE: non-string top-level '{k}' blocked", [], [], tool_name, [], []
+                return f"INVALID_HOOK_CWD_TYPE: non-string top-level '{k}' blocked", [], [], tool_name, [], [], []
     uerr, tn, roots = _unwrap_tool_envelope(ev, tool_name)
     if uerr:
-        return uerr, top_cwds, [], tn, [], []
+        return uerr, top_cwds, [], tn, [], [], []
     tlow, fps, cmds, patch_errs, nested_cwds = tn.lower(), [], [], [], []
     for root in (roots or [ev]):
         if _collect_input_paths(root, fps, cmds, patch_errs, nested_cwds, tlow=tlow):
-            return "NESTING_DEPTH_EXCEEDED_FAIL_CLOSED: hook payload exceeded max depth", top_cwds, nested_cwds, tn, [], []
+            return "NESTING_DEPTH_EXCEEDED_FAIL_CLOSED: hook payload exceeded max depth", top_cwds, nested_cwds, tn, [], [], []
     if patch_errs:
-        return patch_errs[0], top_cwds, nested_cwds, tn, [], []
-    return None, list(dict.fromkeys(top_cwds)), list(dict.fromkeys(nested_cwds)), tn, list(dict.fromkeys(cmds)), list(dict.fromkeys(fps))
-
-
-def _resolve_hook_cwds(top_cwds: Sequence[str], nested_cwds: Sequence[str], repo: Path, *, extra_roots: Sequence[Path] = ()) -> Tuple[List[Path], Optional[str]]:
-    def _val_one(raw_c: str) -> Tuple[Optional[Path], Optional[str]]:
-        p, cerr = validate_repo_cwd(raw_c, repo, require_exists=False)
-        if (cerr or p is None) and extra_roots:
-            ep = _validate_extra_cwd(raw_c, extra_roots)
-            return (ep, None) if ep is not None else (None, cerr)
-        return p, cerr
-    top_reals: List[Path] = []
-    for raw_c in top_cwds:
-        p, cerr = _val_one(raw_c)
-        if cerr or p is None:
-            return [], cerr or f"OUT_OF_REPO_CWD_FORBIDDEN: '{raw_c}'"
-        if p not in top_reals:
-            top_reals.append(p)
-    if len(top_reals) > 1:
-        return [], "CONFLICTING_HOOK_CWDS_FAIL_CLOSED: multiple distinct top-level cwd values"
-    nest_reals, per_raw = [], []
-    for raw_c in nested_cwds:
-        cands = [raw_c] if (raw_c.lstrip().startswith("~") or Path(raw_c).is_absolute()) else [str(b / raw_c) for b in dict.fromkeys([*top_reals, repo])]
-        resolved_c: List[Path] = []
-        for cs in cands:
-            p, cerr = _val_one(cs)
-            if cerr or p is None:
-                return [], cerr or f"OUT_OF_REPO_CWD_FORBIDDEN: '{raw_c}'"
-            if p not in resolved_c:
-                resolved_c.append(p)
-            if p not in nest_reals:
-                nest_reals.append(p)
-        per_raw.append(resolved_c)
-    if len(per_raw) > 1 and len({tuple(r) for r in per_raw}) > 1:
-        return [], "CONFLICTING_HOOK_CWDS_FAIL_CLOSED: multiple distinct nested cwd values"
-    return list(dict.fromkeys([*top_reals, *nest_reals])), None
-
-
-def _resolve_mcp_slot(repo: Path, tool_name: str, tlow: str) -> Tuple[Optional[Path], Optional[str]]:
-    if any(c in tool_name for c in ("/", "\\", "..")):
-        return None, f"INVALID_MCP_TOOL_NAME: {tool_name}"
-    slots_dir = (repo / ".1gov" / "slots").resolve()
-    if not slots_dir.is_dir():
-        return None, f"UNMAPPED_EXTERNAL_MCP_TOOL: {tool_name}"
-    for nm in (tool_name, tlow):
-        for ext in (".yaml", ".yml", ".json"):
-            cand = slots_dir / f"{nm}{ext}"
-            if cand.is_file() and slots_dir in cand.resolve().parents:
-                return cand.resolve(), None
-    return None, f"UNMAPPED_EXTERNAL_MCP_TOOL: {tool_name}"
-
-
-def _resolve_effective_cap(repo: Path, state_dir: Path, eff_role: str, policy: Dict[str, Any], eff_tid: str) -> Tuple[Optional[RoleCapability], Optional[Path], Optional[str]]:
+        return patch_errs[0], top_cwds, nested_cwds, tn, [], [], []
+    return None, list(dict.fromkeys(top_cwds)), list(dict.fromkeys(nested_cwds)), tn, list(dict.fromkeys(cmds)), list(dict.fromkeys(fps)), (roots or [ev])
+def _resolve_effective_cap(repo: Path, state_dir: Path, eff_role: str, policy: Dict[str, Any], eff_tid: str) -> Tuple[Optional[RoleCapability], Tuple[Path, ...], Optional[str]]:
     cap, rerr = load_cap_safe(eff_role, repo_root=repo, state_dir=state_dir, policy=policy)
     if rerr or cap is None:
-        return None, None, rerr or "UNKNOWN_ROLE_FORBIDDEN"
-    spike_wd = resolve_active_spike_workdir(state_dir, eff_tid) if (cap.base_role_id == "architect" and eff_tid) else None
-    return cap, spike_wd, None
-
-
-def _evaluate_write_targets(
-    file_paths: Sequence[Tuple[str, bool]], eff_role: str, repo: Path, state_dir: Path,
-    t_scope: List[str], t_forb: List[str], ev_cwds: Sequence[Optional[Path]], *,
-    cap: RoleCapability, policy: Dict[str, Any], spike_work_dir: Optional[Path] = None,
-) -> Optional[Tuple[int, Dict[str, Any]]]:
+        return None, (), rerr or "UNKNOWN_ROLE_FORBIDDEN"
+    return cap, (resolve_active_spike_workdirs(state_dir, eff_tid, repo_root=repo) if cap.base_role_id in ("architect", "orchestrator") else ()), None
+def _evaluate_write_targets(file_paths: Sequence[Tuple[str, bool]], eff_role: str, repo: Path, state_dir: Path, t_scope: List[str], t_forb: List[str], ev_cwds: Sequence[Optional[Path]], *, cap: RoleCapability, policy: Dict[str, Any], spike_work_dir: Optional[Path] = None, spike_work_dirs: Sequence[Path] = ()) -> Optional[Tuple[int, Dict[str, Any]]]:
     for bcwd in (ev_cwds or [None]):
         for fp, f_uri in (file_paths or [("", False)]):
-            wres = check_write_target_path(
-                fp, eff_role, repo, state_dir, t_scope, task_forbidden=t_forb, base_cwd=bcwd,
-                force_uri=f_uri, cap_override=cap, policy=policy, spike_work_dir=spike_work_dir,
-            )
-            if not wres["passed"]:
+            if not (wres := check_write_target_path(fp, eff_role, repo, state_dir, t_scope, task_forbidden=t_forb, base_cwd=bcwd, force_uri=f_uri, cap_override=cap, policy=policy, spike_work_dir=spike_work_dir, spike_work_dirs=spike_work_dirs))["passed"]:
                 return 1, {"command": "guard-tool", "passed": False, "role": eff_role, **wres}
     return None
-
-
-def _evaluate_read_targets(
-    file_paths: Sequence[Tuple[str, bool]], tool_name: str, tlow: str, cap: RoleCapability, repo: Path,
-    state_dir: Path, policy: Dict[str, Any], pre_seal: bool, ev_cwds: Sequence[Optional[Path]],
-) -> Optional[Tuple[int, Dict[str, Any]]]:
+def _evaluate_read_targets(file_paths: Sequence[Tuple[str, bool]], tool_name: str, tlow: str, cap: RoleCapability, repo: Path, state_dir: Path, policy: Dict[str, Any], pre_seal: bool, ev_cwds: Sequence[Optional[Path]]) -> Optional[Tuple[int, Dict[str, Any]]]:
     repo_real, state_real = Path(os.path.realpath(str(repo))), Path(os.path.realpath(str(state_dir)))
     is_blind = cap.base_role_id in ("reviewer", "arbitrator") or (cap.base_role_id == "verifier" and pre_seal)
-    is_search = tlow in _GLOB_SEARCH_TOOLS
+    is_search, is_dir_list = (tlow in GLOB_SEARCH_TOOLS), (tlow in ("ls", "list_dir", "list_directory"))
     if is_blind and is_search and not file_paths:
         return 1, {"command": "guard-tool", "passed": False, "role": cap.role_id, "error": f"FORBIDDEN_BLIND_BROAD_SEARCH: blind role '{cap.role_id}' requires scoped target for '{tool_name}'"}
     for bcwd in (ev_cwds or [repo_real]):
-        base = bcwd if bcwd is not None else repo_real
         for fp, f_uri in file_paths:
-            if rerr := check_read_target_policy(fp, base, repo_real, state_real, cap, policy, pre_seal, force_uri=f_uri, is_search=is_search, scan_dir=is_search):
+            if rerr := check_read_target_policy(fp, bcwd if bcwd is not None else repo_real, repo_real, state_real, cap, policy, pre_seal, force_uri=f_uri, is_search=is_search, scan_dir=is_search, is_dir_list=is_dir_list):
                 return 1, {"command": "guard-tool", "passed": False, "role": cap.role_id, "error": rerr}
     return None
+def _evaluate_delegated_tool(*, eff_role: str, tool_name: str, tlow: str, is_shell: bool, is_mcp: bool, slot_ref: str, explicit_file: bool, top_cwds: Sequence[str], nested_cwds: Sequence[str], file_paths: Sequence[Tuple[str, bool]], cmds: Sequence[str], raw_roots: Sequence[Any], repo: Path, state_dir: Path, policy: Dict[str, Any], eff_tid: str, eff_sid: str, task_scope_csv: str, parent_session_id: str) -> Tuple[int, Dict[str, Any]]:
+    deny = lambda err, **kw: (1, {"command": "guard-tool", "passed": False, "role": eff_role, "error": err, **kw})
+    cap, spike_wds, cerr_cap = _resolve_effective_cap(repo, state_dir, eff_role, policy, eff_tid)
+    if cerr_cap or cap is None:
+        return deny(cerr_cap or "UNKNOWN_ROLE_FORBIDDEN")
+    ev_reals, cwd_err = resolve_hook_cwds_safe(top_cwds, nested_cwds, repo, extra_roots=spike_wds, state_dir=state_dir, file_paths=file_paths, cmds=cmds, tool_name=tool_name, is_mcp=is_mcp)
+    if cwd_err:
+        return 1, {"command": "guard-tool", "passed": False, "error": cwd_err}
+    eff_cwds: List[Optional[Path]] = list(ev_reals) if ev_reals else [None]
+    terr, t_scope, t_forb = resolve_effective_task_scope(state_dir, eff_tid, task_scope_csv, use_env=True)
+    if terr:
+        return deny(terr)
+    is_coord, is_delegate, is_ro_tool = (tlow in COORD_TOOLS_LOWER), (tlow in DELEGATE_TOOLS_LOWER), (tlow in READ_ONLY_SAFE_TOOLS)
+    pre_seal, cwd_hints = (is_verifier_pre_seal_active(state_dir, eff_sid) if cap.base_role_id == "verifier" else False), [*top_cwds, *nested_cwds]
+    if is_coord:
+        if tlow == "manage_task" and (merr := check_manage_task_guard(raw_roots, cap, repo=repo, state_dir=state_dir, policy=policy, eff_cwds=eff_cwds, task_scope=t_scope, task_forbidden=t_forb, spike_work_dirs=spike_wds, stage_id=eff_sid, pre_seal=pre_seal, top_level=False, git_bypass_fn=lambda c: next((g for bc in eff_cwds if (g := check_interactive_git_bypass(c, bc or repo, state_dir, cwd_hints=cwd_hints))), None))):
+            return deny(merr)
+    elif is_delegate:
+        if "delegate" not in cap.allowed_tools:
+            return deny(f"FORBIDDEN_DELEGATE_ROLE: role '{eff_role}' cannot delegate subagents via '{tool_name}' (LAW-02.4)")
+    else:
+        is_write = (tlow in WRITE_TOOLS_LOWER) or (explicit_file and not is_ro_tool) or (not is_mcp and not is_shell and not is_ro_tool and (bool(_MUTATING_TOOL_RE.search(tlow)) or bool(file_paths)))
+        if is_write and (wfail := _evaluate_write_targets(file_paths, eff_role, repo, state_dir, t_scope, t_forb, eff_cwds, cap=cap, policy=policy, spike_work_dirs=spike_wds)):
+            return wfail
+        if is_write and (lfail := run_write_lint_hook(tool_name, raw_roots, file_paths, repo, policy, eff_cwds, state_dir=state_dir)):
+            return lfail[0], {**lfail[1], "role": eff_role}
+        if is_ro_tool and (rfail := _evaluate_read_targets(file_paths, tool_name, tlow, cap, repo, state_dir, policy, pre_seal, eff_cwds)):
+            return rfail
+        if is_shell and not cmds:
+            return deny("MISSING_SHELL_COMMAND_FAIL_CLOSED: shell tool invoked without command")
+        if tool_name and not is_mcp and not is_shell and not is_write and not slot_ref and not is_ro_tool:
+            return deny(f"UNKNOWN_TOOL_{'READ_ONLY_' if cap.read_only else ''}DENIED{'_FAIL_CLOSED' if not cap.read_only else ''}: '{tool_name}' not in allowlist")
+        if (is_mcp or slot_ref) and (mfail := resolve_mcp_tool_policy(repo=repo, state_dir=state_dir, policy=policy, tool_name=tool_name, is_mcp=is_mcp, slot_ref=slot_ref, eff_role=eff_role, cap=cap, pre_seal=pre_seal, raw_roots=raw_roots, file_paths=file_paths, cmds=cmds, task_scope=t_scope, task_forbidden=t_forb, ev_cwds=eff_cwds, spike_work_dirs=spike_wds, top_level=False)):
+            return mfail
+    for bcwd in eff_cwds:
+        for c_txt in cmds:
+            if not (cres := check_destructive_command(c_txt, repo, state_dir, role=eff_role, task_scope=t_scope or None, task_forbidden=t_forb or None, init_cwd=bcwd, cap_override=cap, policy=policy, stage_id=eff_sid, pre_seal_active=pre_seal, spike_work_dirs=spike_wds))["passed"]:
+                return 1, {"command": "guard-tool", **cres}
+            if gerr := check_interactive_git_bypass(c_txt, bcwd or repo, state_dir, cwd_hints=cwd_hints):
+                return deny(gerr)
+    if not (ri := verify_runtime_integrity(repo, state_dir))["passed"]:
+        return deny(ri.get("error", "RUNTIME_INTEGRITY_TAMPER_DETECTED"), runtime_integrity=ri)
+    if is_delegate and (cap_res := capture_delegation_role_lease(state_dir, tool_name, raw_roots, parent_session_id=parent_session_id, task_id=eff_tid, stage_id=eff_sid)) is not None and not cap_res.get("passed", True):
+        return deny(cap_res.get("error") or "ROLE_LEASE_HMAC_INVALID")
+    return 0, {"command": "guard-tool", "passed": True, "role": eff_role, "tool": tool_name}
+def _is_write_tool_call(tlow: str, is_shell: bool, is_mcp: bool, explicit_file: bool, file_paths: Sequence[Tuple[str, bool]], cmds: Sequence[str], att_role: str) -> bool:
+    if tlow in READ_ONLY_SAFE_TOOLS or tlow in _PROSE_SKIP_TOOLS:
+        return False
+    if tlow in WRITE_TOOLS_LOWER or (explicit_file and not is_shell and not is_mcp) or (not is_mcp and not is_shell and (bool(_MUTATING_TOOL_RE.search(tlow)) or bool(file_paths))):
+        return True
+    return bool(is_shell and att_role not in ("reviewer", "verifier") and any(_is_shell_write_cmd(c) for c in cmds))
+def _is_shell_write_cmd(cmd: str) -> bool:
+    viols: List[str] = []
+    segs = lex_and_split_segments(cmd, ro_mode=False, violations=viols)
+    if viols:
+        return True
+    if len(segs) == 1 and not segs[0].redirs and segs[0].words and ((h := segs[0].words[0].text.replace("\\", "/")) == "1gov" or h.endswith("/bin/1gov")):
+        return False
+    return any(bool(s.redirs) for s in segs) or bool(_SHELL_WRITE_RE.search(cmd))
+def _record_tool_attestation(repo: Path, state_dir: Path, role_res: Dict[str, Any], env_meta: Dict[str, Any], out: Dict[str, Any], tool_name: str, tlow: str, is_shell: bool, is_mcp: bool, explicit_file: bool, file_paths: Sequence[Tuple[str, bool]], cmds: Sequence[str]) -> Optional[str]:
+    pol_p = repo / ".1gov" / "policy.yaml"
+    host_cli, conv_id = detect_native_cli(), str(role_res.get("conv_id") or env_meta.get("conv_id") or resolve_runtime_session_id() or "").strip()
+    if not pol_p.is_file() or pol_p.is_symlink() or not state_dir.is_dir() or not host_cli or not conv_id:
+        return None
+    att_role = normalize_role_id(str(out.get("role") or role_res.get("role_id") or ""))
+    try:
+        record_session_attestation(state_dir, host_cli=host_cli, session_id=conv_id, conversation_id=conv_id, role_id=att_role, pid=os.getppid(), is_write=_is_write_tool_call(tlow, is_shell, is_mcp, explicit_file, file_paths, cmds, att_role), tool_name=tool_name)
+    except ValueError as exc:
+        return str(exc)
+    return None
 
-
-def _evaluate_mcp_slot(
-    slot_path: Path, is_mcp: bool, tool_name: str, tlow: str, eff_role: str, cap: RoleCapability, repo: Path,
-    state_dir: Path, policy: Dict[str, Any], pre_seal: bool, file_paths: Sequence[Tuple[str, bool]],
-    cmds: Sequence[str], t_scope: List[str], t_forb: List[str], ev_cwds: Sequence[Optional[Path]],
-    spike_work_dir: Optional[Path] = None,
-) -> Optional[Tuple[int, Dict[str, Any]]]:
-    slots_root = repo / ".1gov" / "slots"
-    if path_is_within(slot_path, slots_root)[0] or path_is_within(slot_path, slots_root, follow_symlinks=False)[0]:
-        ok_tr, terr = is_project_slot_trusted(repo, state_dir, slot_path)
-        if not ok_tr:
-            return 1, {"command": "guard-tool", "passed": False, "role": eff_role, "error": terr or "UNTRUSTED_PROJECT_SLOT"}
-    slot = json.loads(slot_path.read_text(encoding="utf-8")) if slot_path.suffix.lower() == ".json" else load_yaml_file(slot_path)
-    if is_mcp:
-        sid = str(slot.get("slot_id") or "").strip().lower() if isinstance(slot, dict) else ""
-        inv_t = str((slot.get("invocation") or {}).get("target") or "").strip().lower() if isinstance(slot, dict) else ""
-        if sid != tlow and inv_t != tlow:
-            return 1, {"command": "guard-tool", "passed": False, "error": f"MCP_SLOT_IDENTITY_MISMATCH: slot does not match '{tool_name}'"}
-    blind_active = cap.base_role_id in ("reviewer", "arbitrator") or (cap.base_role_id == "verifier" and pre_seal)
-    perm = check_slot_permission(slot, cap.side_effect_class, policy, role_id=eff_role, base_role_id=cap.base_role_id, blind_active=blind_active)
-    errs = list(dict.fromkeys(validate_slot_descriptor(slot) + validate_against_schema(slot, "ecosystem-slot.schema.json")))
-    if not perm["allowed"] or errs:
-        return 1, {"command": "guard-tool", "passed": False, "validation_errors": errs, "permission": perm}
-    slot_cls = str(slot.get("side_effect_class") or "read_only") if isinstance(slot, dict) else "read_only"
-    if slot_cls == "read_only":
-        return _evaluate_read_targets(file_paths, tool_name, tlow, cap, repo, state_dir, policy, pre_seal, ev_cwds) if file_paths else None
-    if slot_cls == "workspace_write":
-        if not file_paths and not cmds:
-            return 1, {"command": "guard-tool", "passed": False, "role": eff_role, "error": f"MISSING_WRITE_TARGET_FAIL_CLOSED: mutating MCP tool '{tool_name}' requires validated path or command"}
-        return _evaluate_write_targets(file_paths, eff_role, repo, state_dir, t_scope, t_forb, ev_cwds, cap=cap, policy=policy, spike_work_dir=spike_work_dir) if file_paths else None
-    if cap.read_only and (file_paths or cmds):
-        return 1, {"command": "guard-tool", "passed": False, "role": eff_role, "error": f"READ_ONLY_ROLE_FORBIDDEN: read-only role '{eff_role}' cannot mutate repo files via external slot '{tool_name}'"}
-    return _evaluate_write_targets(file_paths, eff_role, repo, state_dir, t_scope, t_forb, ev_cwds, cap=cap, policy=policy, spike_work_dir=spike_work_dir) if file_paths else None
-
-
-def guard_tool_invocation(
-    *, cmd_text: str = "", slot_ref: str = "", file_path: str = "", tool_name: str = "",
-    role: str = "", task_scope_csv: str = "", task_id: str = "", stage_id: str = "",
-    repo_arg: str = ".", state_dir_override: Optional[str] = None, stdin_raw: Optional[str] = None,
-    interactive_owner: bool = False,
-) -> Tuple[int, Dict[str, Any]]:
-    """Unified fail-closed pre-tool guard executed by `1gov guard-tool`."""
+def guard_tool_invocation(*, cmd_text: str = "", slot_ref: str = "", file_path: str = "", tool_name: str = "", role: str = "", task_scope_csv: str = "", task_id: str = "", stage_id: str = "", repo_arg: str = ".", state_dir_override: Optional[str] = None, stdin_raw: Optional[str] = None, interactive_owner: bool = False) -> Tuple[int, Dict[str, Any]]:
     deny = lambda err, **kw: (1, {"command": "guard-tool", "passed": False, "error": err, **kw})
-    top_cwds, nested_cwds = [], []
-    explicit_file = bool(file_path.strip())
+    top_cwds, nested_cwds, raw_roots, explicit_file = [], [], [], bool(file_path.strip())
     file_paths: List[Tuple[str, bool]] = [(file_path.strip("\r\n"), False)] if explicit_file else []
     cmds: List[str] = [cmd_text.strip()] if cmd_text.strip() else []
     if not cmds and not slot_ref and not file_paths and stdin_raw is not None:
         if not stdin_raw.strip():
             return deny("EMPTY_HOOK_PAYLOAD_FAIL_CLOSED: empty stdin hook payload")
-        perr, top_cwds, nested_cwds, tool_name, cmds, file_paths = _parse_hook_payload(stdin_raw, tool_name)
+        perr, top_cwds, nested_cwds, tool_name, cmds, file_paths, raw_roots = _parse_hook_payload(stdin_raw, tool_name)
         if perr:
             return deny(perr)
-    if interactive_owner and not is_agent_session() and not (role or os.environ.get("ONEGOV_ROLE") or "").strip():
-        repo_i = resolve_repo_root(repo_arg)
-        return check_interactive_owner(cmds, tool_name, repo_i, resolve_state_dir(repo_i, state_dir_override), cwd_hints=[*top_cwds, *nested_cwds])
+    env_meta, repo = extract_hook_envelope_meta(stdin_raw), resolve_repo_root(repo_arg)
+    state_dir = resolve_state_dir(repo, state_dir_override)
+    e_cid, e_rid = env_meta.get("conv_id"), env_meta.get("root_conv_id")
+    if not interactive_owner and (env_meta.get("is_subagent") or (e_cid and e_rid and e_cid != e_rid)) and not env_meta.get("l1_role") and not role and not os.environ.get("ONEGOV_ROLE"):
+        inf_role, inf_pid = _infer_antigravity_subagent_role_with_parent(stdin_raw, state_dir, e_cid, e_rid)
+        if inf_role:
+            env_meta = {**env_meta, "l1_role": inf_role, **({"root_conv_id": inf_pid} if (not e_rid and inf_pid) else {})}
+    role_res = resolve_hook_session_role(explicit_role=role, env_meta=env_meta, state_dir=state_dir, interactive_owner=interactive_owner)
+    if not role_res["passed"]:
+        return deny(role_res.get("error") or "ROLE_LEASE_HMAC_INVALID")
+    if interactive_owner and role_res["session_kind"] == SessionKind.HUMAN_OWNER:
+        return check_interactive_owner(cmds, tool_name, repo, state_dir, cwd_hints=[*top_cwds, *nested_cwds])
     if not tool_name and not cmds and not slot_ref and not file_paths:
         return deny("MISSING_TOOL_CONTEXT_FAIL_CLOSED: hook payload missing tool_name/command/path")
-    repo, state_dir = resolve_repo_root(repo_arg), resolve_state_dir(resolve_repo_root(repo_arg), state_dir_override)
-    policy = load_project_policy(repo)
-    eff_role = (role or os.environ.get("ONEGOV_ROLE") or "").strip() or "scout"
-    eff_tid, eff_sid = (task_id or os.environ.get("ONEGOV_TASK_ID") or "").strip(), (stage_id or os.environ.get("ONEGOV_STAGE_ID") or "").strip()
-    cap, spike_wd, cerr_cap = _resolve_effective_cap(repo, state_dir, eff_role, policy, eff_tid)
-    if cerr_cap or cap is None:
-        return deny(cerr_cap or "UNKNOWN_ROLE_FORBIDDEN", role=eff_role)
-    ev_reals, cwd_err = _resolve_hook_cwds(top_cwds, nested_cwds, repo, extra_roots=((spike_wd,) if spike_wd else ()))
-    if cwd_err:
-        return deny(cwd_err)
-    eff_cwds: List[Optional[Path]] = list(ev_reals) if ev_reals else [None]
-    terr, t_scope, t_forb = resolve_effective_task_scope(state_dir, eff_tid, task_scope_csv, use_env=True)
-    if terr:
-        return deny(terr, role=eff_role)
+    policy = load_anchored_policy_pep420(repo)
+    eff_tid = (task_id or os.environ.get("ONEGOV_TASK_ID") or role_res.get("task_id") or env_meta.get("task_id") or "").strip()
+    eff_sid = (stage_id or os.environ.get("ONEGOV_STAGE_ID") or role_res.get("stage_id") or env_meta.get("stage_id") or "").strip()
     tlow = tool_name.lower()
-    is_shell = (tlow in _SHELL_TOOLS_LOWER) or tlow.startswith("bash(")
+    is_shell = (tlow in SHELL_TOOLS_LOWER) or tlow.startswith("bash(")
     is_mcp = bool(tool_name) and not is_shell and (tlow.startswith("mcp__") or ":" in tool_name)
-    is_delegate, is_ro_tool = (tlow in _DELEGATE_TOOLS_LOWER), (tlow in _READ_ONLY_SAFE_TOOLS)
-    if is_delegate and "delegate" not in cap.allowed_tools:
-        return deny(f"FORBIDDEN_DELEGATE_ROLE: role '{eff_role}' cannot delegate subagents via '{tool_name}' (LAW-02.4)", role=eff_role)
-    is_write = (tlow in _WRITE_TOOLS_LOWER) or (explicit_file and not is_ro_tool) or (not is_mcp and not is_shell and not is_ro_tool and not is_delegate and (bool(_MUTATING_TOOL_RE.search(tlow)) or bool(file_paths)))
-    if is_write and (wfail := _evaluate_write_targets(file_paths, eff_role, repo, state_dir, t_scope, t_forb, eff_cwds, cap=cap, policy=policy, spike_work_dir=spike_wd)):
-        return wfail
-    pre_seal = is_verifier_pre_seal_active(state_dir, eff_sid) if cap.base_role_id == "verifier" else False
-    if is_ro_tool and (rfail := _evaluate_read_targets(file_paths, tool_name, tlow, cap, repo, state_dir, policy, pre_seal, eff_cwds)):
-        return rfail
-    if is_shell and not cmds:
-        return deny("MISSING_SHELL_COMMAND_FAIL_CLOSED: shell tool invoked without command", role=eff_role)
-    if tool_name and not is_mcp and not is_shell and not is_write and not slot_ref and not is_ro_tool and not is_delegate:
-        if cap.read_only:
-            return deny(f"UNKNOWN_TOOL_READ_ONLY_DENIED: '{tool_name}' not in read-only allowlist (LAW-02.4)", role=eff_role)
-        return deny(f"UNKNOWN_TOOL_DENIED_FAIL_CLOSED: '{tool_name}' not in tool allowlist", role=eff_role)
-    slot_path: Optional[Path] = None
-    if is_mcp:
-        slot_path, merr = _resolve_mcp_slot(repo, tool_name, tlow)
-        if merr or slot_path is None:
-            return deny(merr or f"UNMAPPED_EXTERNAL_MCP_TOOL: {tool_name}")
-    elif slot_ref:
-        slot_path = Path(slot_ref).resolve()
-    for bcwd in eff_cwds:
-        for c_txt in cmds:
-            cres = check_destructive_command(c_txt, repo, state_dir, role=eff_role, task_scope=t_scope or None, task_forbidden=t_forb or None, init_cwd=bcwd, cap_override=cap, policy=policy, stage_id=eff_sid, pre_seal_active=pre_seal, spike_work_dir=spike_wd)
-            if not cres["passed"]:
-                return 1, {"command": "guard-tool", **cres}
-    if slot_path is not None and (mfail := _evaluate_mcp_slot(slot_path, is_mcp, tool_name, tlow, eff_role, cap, repo, state_dir, policy, pre_seal, file_paths, cmds, t_scope, t_forb, eff_cwds, spike_work_dir=spike_wd)):
-        return mfail
-    ri = verify_runtime_integrity(repo, state_dir)
-    if not ri["passed"]:
-        return 1, {"command": "guard-tool", "passed": False, "role": eff_role, "error": ri.get("error", "RUNTIME_INTEGRITY_TAMPER_DETECTED"), "runtime_integrity": ri}
-    return 0, {"command": "guard-tool", "passed": True, "role": eff_role, "tool": tool_name}
+    parent_sid = str(role_res.get("root_conv_id") or role_res.get("conv_id") or "")
+    if role_res["session_kind"] == SessionKind.NATIVE_CLI_TOP_LEVEL_AGENT and not slot_ref:
+        spike_wds = resolve_active_spike_workdirs(state_dir, eff_tid, repo_root=repo)
+        ev_reals, cwd_err = resolve_hook_cwds_safe(top_cwds, nested_cwds, repo, extra_roots=spike_wds, state_dir=state_dir, file_paths=file_paths, cmds=cmds, tool_name=tool_name, is_mcp=is_mcp)
+        if cwd_err:
+            return deny(cwd_err)
+        rc, out = evaluate_top_level_agent_tool(tool_name=tool_name, raw_roots=raw_roots, file_paths=file_paths, cmds=cmds, repo=repo, state_dir=state_dir, policy=policy, ev_cwds=list(ev_reals) if ev_reals else [None], explicit_file=explicit_file, cwd_hints=[*top_cwds, *nested_cwds], spike_work_dirs=spike_wds, parent_session_id=parent_sid, task_id=eff_tid, stage_id=eff_sid)
+    else:
+        eff_role = str(role_res.get("role_id") or normalize_role_id(role) or "scout")
+        rc, out = _evaluate_delegated_tool(eff_role=eff_role, tool_name=tool_name, tlow=tlow, is_shell=is_shell, is_mcp=is_mcp, slot_ref=slot_ref, explicit_file=explicit_file, top_cwds=top_cwds, nested_cwds=nested_cwds, file_paths=file_paths, cmds=cmds, raw_roots=raw_roots, repo=repo, state_dir=state_dir, policy=policy, eff_tid=eff_tid, eff_sid=eff_sid, task_scope_csv=task_scope_csv, parent_session_id=parent_sid)
+    if rc == 0:
+        if aerr := _record_tool_attestation(repo, state_dir, role_res, env_meta, out, tool_name, tlow, is_shell, is_mcp, explicit_file, file_paths, cmds):
+            return deny(aerr)
+        record_auto_step_telemetry(repo, state_dir, policy, source="guard_tool", command=tool_name, explicit_task_id=(eff_tid or None), stage_id=(eff_sid or None), raw_text=(stdin_raw or ""), payload_bytes=len((stdin_raw or "").encode("utf-8")))
+    return rc, out

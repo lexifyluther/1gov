@@ -1,27 +1,28 @@
-"""1GOV Layer 5 Built-In Zero-Dependency V3/V4 6-Layer Anti-Forgery Formal Engine & Safe V2 PYTHONPATH Guard."""
 from __future__ import annotations
 
-import argparse, ast, collections, importlib.util, inspect, io, itertools, json, os, re, secrets, shutil, subprocess, sys, tempfile, tokenize, types
+import argparse, ast, importlib.util, io, json, os, re, secrets, shutil, subprocess, sys, tempfile, tokenize
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
     if (_ENG_DIR := str(Path(__file__).resolve().parents[1])) not in sys.path:
         sys.path.insert(0, _ENG_DIR)
 
-from onegov.common import atomic_write_json, glob_match, is_protected_governance_rel, norm_rel, redact_secrets
-from onegov.roles_flow import compute_repo_snapshot_sha
+from onegov import PLUGIN_ROOT
+from onegov.common import atomic_write_json, glob_match, is_protected_governance_rel, norm_rel, redact_secrets, resolve_worktree_anchor
+from onegov.receipt_auth import compute_repo_snapshot_sha
+from onegov.formal_builtins import run_builtin_v3_bmc, run_builtin_v4_exhaustive
 from onegov.targets import has_git_dir_part, path_is_within
 
 _V3_TOOLS, _V4_TOOLS = ("tlc", "quint", "z3", "alloy"), ("lake", "lean", "coqchk", "kani")
 TOOLCHAIN_ALIASES: Dict[str, Tuple[str, ...]] = {"tla-plus": ("tlc",), "lean4": ("lake", "lean"), "kani": ("kani", "cargo-kani")}
 _SKIP_DIRS = frozenset({".git", ".hg", ".svn", "__pycache__", "node_modules", ".venv", "venv"})
-_EXPLICIT_SHADOW_STEMS = frozenset({
-    "site", "runpy", "sitecustomize", "usercustomize", "unittest", "pytest", "doctest", "onegov", "encodings", "pkgutil", "zipimport", "importlib",
-    "io", "codecs", "abc", "os", "sys", "builtins", "re", "json", "subprocess", "shutil", "tempfile", "pathlib", "hashlib", "hmac", "types", "typing",
-    "functools", "itertools", "collections", "inspect", "traceback", "warnings", "logging", "argparse", "struct", "stat", "glob", "fnmatch", "time", "datetime", "threading", "signal", "ast", "gc",
-})
+_SELF_RIGOR_TARGETS: Dict[str, FrozenSet[str]] = {
+    "V3": frozenset({"merge_gates", "review_dispatch", "roles_flow", "router", "router_receipts", "verify_gates"}),
+    "V4": frozenset({"budget", "budget_clock", "ecosystem", "handoff", "lint_rules", "public_hygiene", "public_hygiene_git", "receipt_auth", "roles_data", "roles_lease", "roles_session", "router_receipts", "session_attest"}),
+}
+_EXPLICIT_SHADOW_STEMS = frozenset({"site", "runpy", "sitecustomize", "usercustomize", "unittest", "pytest", "doctest", "onegov", "encodings", "pkgutil", "zipimport", "importlib", "io", "codecs", "abc", "os", "sys", "builtins", "re", "json", "subprocess", "shutil", "tempfile", "pathlib", "hashlib", "hmac", "types", "typing", "functools", "itertools", "collections", "inspect", "traceback", "warnings", "logging", "argparse", "struct", "stat", "glob", "fnmatch", "time", "datetime", "threading", "signal", "ast", "gc"})
 _FORBIDDEN_SHADOW_STEMS = frozenset(s.lower() for s in (_EXPLICIT_SHADOW_STEMS | frozenset(getattr(sys, "stdlib_module_names", frozenset()))))
 _NOT_IMPL_NAME = "NotImplemented" + "Error"
 _MARKER_COMMENT_RE = re.compile(r"\b(?:" + "TO" + "DO|" + "FIX" + r"ME)\b", re.I)
@@ -30,13 +31,7 @@ _ALL_STDLIB = _FORBIDDEN_SHADOW_STEMS | frozenset({"posix", "nt", "operator", "t
 _DISALLOWED_STDLIB, _BANNED_PKG_ROOTS = (_ALL_STDLIB - _SAFE_STDLIB), frozenset({"onegov", "mock", "pytest", "unittest"})
 _BANNED_CALLS = frozenset({"exec", "eval", "compile", "__import__", "open", "getattr", "setattr", "delattr", "vars", "globals", "locals", "dir", "breakpoint", "input", "memoryview", "exit", "quit", "MagicMock", "patch", "attrgetter", "methodcaller"})
 _BANNED_NAMES = _BANNED_CALLS | frozenset({"builtins", "__builtins__", "bltns", _NOT_IMPL_NAME})
-_BANNED_ATTRS = _BANNED_CALLS | frozenset({
-    "_exit", "_getframe", "f_locals", "f_globals", "f_back", "f_code", "gi_frame", "cr_frame", "ag_frame", "tb_frame",
-    "stack", "trace", "modules", "system", "popen", "write_text", "write_bytes", "unlink", "remove", "replace",
-    "currentframe", "get_objects", "get_referrers", "get_referents", "settrace", "setprofile", "bltns", "weakref",
-    "os", "sys", "_os", "_sys", "inspect", "gc", "builtins", "importlib", "subprocess", "shutil", "pathlib",
-    "io", "posix", "nt", "codecs", "traceback", "operator", "ctypes", "pickle", "marshal", "runpy", "types",
-})
+_BANNED_ATTRS = _BANNED_CALLS | frozenset({"_exit", "_getframe", "f_locals", "f_globals", "f_back", "f_code", "gi_frame", "cr_frame", "ag_frame", "tb_frame", "stack", "trace", "modules", "system", "popen", "write_text", "write_bytes", "unlink", "remove", "replace", "currentframe", "get_objects", "get_referrers", "get_referents", "settrace", "setprofile", "bltns", "weakref", "os", "sys", "_os", "_sys", "inspect", "gc", "builtins", "importlib", "subprocess", "shutil", "pathlib", "io", "posix", "nt", "codecs", "traceback", "operator", "ctypes", "pickle", "marshal", "runpy", "types"})
 
 def expand_formal_toolchains(rigor: str, policy: Dict[str, Any]) -> Tuple[List[str], Dict[str, str]]:
     lvl = rigor.strip().upper()
@@ -58,13 +53,21 @@ def resolve_formal_target_files(repo_root: Path, mods: Sequence[str]) -> Tuple[L
         else:
             miss.append(pat)
     return res_f, miss
-
-def _validate_one_v2_dir(repo_real: Path, raw_d: str) -> Tuple[Optional[str], Optional[str]]:
-    d, ns = str(raw_d or "").strip(), str(raw_d or "").strip().replace("\\", "/")
-    if not d or "\x00" in d:
-        return None, "FORBIDDEN_V2_PYTHONPATH_INVALID: empty or NUL directory entry"
-    if Path(d).is_absolute() or ns.startswith(("/", "~")) or (len(ns) >= 2 and ns[1] == ":"):
-        return None, f"FORBIDDEN_V2_PYTHONPATH_ABSOLUTE: '{d}' must be repo-relative"
+def _resolve_v2_dir_phys(repo_real: Path, d: str, ns: str, runner_roots: Sequence[Path]) -> Tuple[Optional[Path], Optional[str]]:
+    if Path(d).is_absolute() or ns.startswith("/") or (len(ns) >= 2 and ns[1] == ":"):
+        if not runner_roots:
+            return None, f"FORBIDDEN_V2_PYTHONPATH_ABSOLUTE: '{d}' must be repo-relative"
+        cand = Path(d)
+        if ".." in cand.parts:
+            return None, f"FORBIDDEN_V2_PYTHONPATH_TRAVERSAL: '..' forbidden in '{d}'"
+        if any(p.is_symlink() and str(p) not in ("/var", "/tmp", "/etc") for p in (cand, *cand.parents) if p != p.parent):
+            return None, f"FORBIDDEN_V2_PYTHONPATH_SYMLINK: '{d}' traverses symlink"
+        if not cand.is_dir():
+            return None, f"FORBIDDEN_V2_PYTHONPATH_NOT_DIR: '{d}' is not an existing directory"
+        phys = Path(os.path.realpath(str(cand)))
+        if not any(path_is_within(phys, Path(os.path.realpath(str(rr))), strict_allow=True)[0] for rr in runner_roots):
+            return None, f"FORBIDDEN_V2_PYTHONPATH_ABSOLUTE: '{d}' must be repo-relative or inside external harness"
+        return (None, f"FORBIDDEN_V2_PYTHONPATH_PROTECTED: '{d}' touches protected governance path") if has_git_dir_part(phys) else (phys, None)
     if ".." in (parts := [p for p in ns.split("/") if p and p != "."]):
         return None, f"FORBIDDEN_V2_PYTHONPATH_TRAVERSAL: '..' forbidden in '{d}'"
     cur = repo_real
@@ -77,13 +80,21 @@ def _validate_one_v2_dir(repo_real: Path, raw_d: str) -> Tuple[Optional[str], Op
     in_p, rel = path_is_within(phys, repo_real, strict_allow=True)
     if not in_p or not path_is_within(cur, repo_real, strict_allow=True, follow_symlinks=False)[0] or rel is None:
         return None, f"FORBIDDEN_V2_PYTHONPATH_ESCAPE: '{d}' escapes repository root"
-    if has_git_dir_part(phys) or (rel and is_protected_governance_rel(rel)):
-        return None, f"FORBIDDEN_V2_PYTHONPATH_PROTECTED: '{d}' touches protected governance path"
+    return (None, f"FORBIDDEN_V2_PYTHONPATH_PROTECTED: '{d}' touches protected governance path") if (has_git_dir_part(phys) or (rel and is_protected_governance_rel(rel))) else (phys, None)
+def _validate_one_v2_dir(repo_real: Path, raw_d: str, runner_roots: Sequence[Path] = ()) -> Tuple[Optional[str], Optional[str]]:
+    d, ns = str(raw_d or "").strip(), str(raw_d or "").strip().replace("\\", "/")
+    if not d or "\x00" in d:
+        return None, "FORBIDDEN_V2_PYTHONPATH_INVALID: empty or NUL directory entry"
+    if ns.startswith("~"):
+        return None, f"FORBIDDEN_V2_PYTHONPATH_ABSOLUTE: '{d}' must be repo-relative"
+    phys, rerr = _resolve_v2_dir_phys(repo_real, d, ns, runner_roots)
+    if rerr or phys is None:
+        return None, rerr
     try:
         for ent in sorted(phys.iterdir(), key=lambda x: x.name):
+            nm = ent.name.lower()
             if ent.is_symlink():
                 return None, f"FORBIDDEN_PYTHONPATH_SYMLINK_ENTRY: symlink '{ent.name}' forbidden inside '{d}'"
-            nm = ent.name.lower()
             if nm.endswith(".pth"):
                 return None, f"FORBIDDEN_V2_PYTHONPATH_PTH: '{ent.name}' forbidden in '{d}'"
             if (ent.is_dir() or nm.endswith((".py", ".pyc", ".pyo", ".so", ".pyd"))) and nm.split(".", 1)[0] in _FORBIDDEN_SHADOW_STEMS:
@@ -91,8 +102,7 @@ def _validate_one_v2_dir(repo_real: Path, raw_d: str) -> Tuple[Optional[str], Op
     except OSError as exc:
         return None, f"FORBIDDEN_V2_PYTHONPATH_UNREADABLE: {exc}"
     return str(phys), None
-def validate_v2_pythonpaths(repo_root: Path, raw_dirs: Sequence[str], *, auto_src: bool = False) -> Tuple[List[str], Optional[str]]:
-    """Validate repo-relative V2 PYTHONPATH dirs against traversal, symlinks, startup hooks & shadowing."""
+def validate_v2_pythonpaths(repo_root: Path, raw_dirs: Sequence[str], *, auto_src: bool = False, runner_extra_roots: Sequence[Path] = ()) -> Tuple[List[str], Optional[str]]:
     repo_real, items = Path(os.path.realpath(str(repo_root))), (raw_dirs.split(",") if isinstance(raw_dirs, str) else list(raw_dirs))
     if not items:
         if auto_src and (repo_real / "src").is_dir() and not (repo_real / "src").is_symlink():
@@ -101,18 +111,39 @@ def validate_v2_pythonpaths(repo_root: Path, raw_dirs: Sequence[str], *, auto_sr
         return [], None
     out: List[str] = []
     for raw in items:
-        abs_p, err = _validate_one_v2_dir(repo_real, raw)
+        abs_p, err = _validate_one_v2_dir(repo_real, raw, runner_roots=runner_extra_roots)
         if err or abs_p is None:
             return [], err or "FORBIDDEN_V2_PYTHONPATH_INVALID"
         out.append(abs_p) if abs_p not in out else None
     return out, None
-
+def _is_authentic_1gov_source_repo(repo_real: Path) -> bool:
+    p_real, r_real = Path(os.path.realpath(str(PLUGIN_ROOT))), Path(os.path.realpath(str(repo_real)))
+    if (r_real / "engine").is_symlink() or (r_real / "engine" / "onegov").is_symlink() or not (r_real / "engine" / "onegov" / "cli.py").is_file():
+        return False
+    if r_real == p_real:
+        return True
+    (p_anc, p_cg), (r_anc, r_cg) = resolve_worktree_anchor(p_real), resolve_worktree_anchor(r_real)
+    return bool(p_cg is not None and r_cg is not None and p_cg == r_cg and p_anc == r_anc)
+def _resolve_self_hosting_targets(repo_real: Path, target_reals: Iterable[str], lvl: str) -> Tuple[Set[str], FrozenSet[str]]:
+    tset = {os.path.realpath(str(t)) for t in target_reals}
+    if not tset or not _is_authentic_1gov_source_repo(repo_real):
+        return tset, frozenset()
+    eng_pkg = Path(os.path.realpath(str(repo_real / "engine" / "onegov")))
+    if not eng_pkg.is_dir() or any(Path(t).parent != eng_pkg or Path(t).suffix != ".py" for t in tset):
+        return tset, frozenset()
+    stems, own, other = {Path(t).stem for t in tset}, _SELF_RIGOR_TARGETS.get(lvl, frozenset()), _SELF_RIGOR_TARGETS["V4" if lvl == "V3" else "V3"]
+    if stems <= (_SELF_RIGOR_TARGETS["V3"] | _SELF_RIGOR_TARGETS["V4"]) and (stems & own) and (stems & other):
+        tset = {t for t in tset if Path(t).stem in own}
+    return tset, (frozenset(Path(t).stem for t in tset) | own) - {"formal_engine", "formal_builtins", "__init__"}
 def _is_pass_ellip(stmt: ast.AST) -> bool:
     return isinstance(stmt, ast.Pass) or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis)
 def _banned_import_root(root: str) -> bool:
     return root.startswith("_") or root.lower() in _BANNED_PKG_ROOTS or root.lower() in _DISALLOWED_STDLIB
-def audit_formal_proof_ast(path: Path) -> List[str]:
-    """Layer 3 pre-import AST static audit blocking escape hatches, wildcards, dunders, mocks & stubs."""
+def _is_allowed_self_mod(mod: str, allowed_self: FrozenSet[str]) -> bool:
+    parts = mod.split(".")
+    return bool(allowed_self) and len(parts) == 2 and parts[0] == "onegov" and parts[1] in allowed_self
+def audit_formal_proof_ast(path: Path, *, allowed_self_targets: Sequence[str] = ()) -> List[str]:
+    allowed_self = frozenset(str(x).strip() for x in allowed_self_targets if str(x).strip()) - {"formal_engine", "formal_builtins", "__init__"}
     try:
         src = Path(path).read_text(encoding="utf-8")
         viols = [f"FORMAL_AST_FORBIDDEN: unfinished marker comment at line {t.start[0]}" for t in tokenize.generate_tokens(io.StringIO(src).readline) if t.type == tokenize.COMMENT and _MARKER_COMMENT_RE.search(t.string)]
@@ -122,7 +153,7 @@ def audit_formal_proof_ast(path: Path) -> List[str]:
     for node in ast.walk(tree):
         ln = getattr(node, "lineno", 0)
         if isinstance(node, ast.Import):
-            viols.extend(f"FORMAL_AST_FORBIDDEN: banned import '{a.name}' (line {ln})" for a in node.names if _banned_import_root(a.name.split(".")[0]))
+            viols.extend(f"FORMAL_AST_FORBIDDEN: banned import '{a.name}' (line {ln})" for a in node.names if _banned_import_root(a.name.split(".")[0]) and not _is_allowed_self_mod(a.name, allowed_self))
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             if any(a.name == "*" for a in node.names):
@@ -130,7 +161,7 @@ def audit_formal_proof_ast(path: Path) -> List[str]:
             if mod == "__future__":
                 viols.extend(f"FORMAL_AST_FORBIDDEN: banned __future__ import '{a.name}' (line {ln})" for a in node.names if a.name != "annotations")
             else:
-                if mod and _banned_import_root(mod.split(".")[0]):
+                if mod and _banned_import_root(mod.split(".")[0]) and not (node.level == 0 and _is_allowed_self_mod(mod, allowed_self)):
                     viols.append(f"FORMAL_AST_FORBIDDEN: banned import-from '{mod}' (line {ln})")
                 viols.extend(f"FORMAL_AST_FORBIDDEN: banned imported member '{a.name}' from '{mod}' (line {ln})" for a in node.names if a.name != "*" and (a.name.startswith("_") or a.name in _BANNED_NAMES or a.name in _BANNED_ATTRS or a.name in _DISALLOWED_STDLIB or a.name.lower() in _BANNED_PKG_ROOTS))
         elif isinstance(node, ast.Name) and node.id in _BANNED_NAMES:
@@ -148,120 +179,6 @@ def audit_formal_proof_ast(path: Path) -> List[str]:
             if len(body) == 1 and (_is_pass_ellip(body[0]) or (isinstance(body[0], ast.Raise) and body[0].exc is not None and _NOT_IMPL_NAME in ast.dump(body[0].exc))):
                 viols.append(f"FORMAL_AST_FORBIDDEN: stub function body '{node.name}()' (line {ln})")
     return list(dict.fromkeys(viols))
-
-def _freeze_state(val: Any) -> Any:
-    if isinstance(val, (bool, int, float, str, bytes, type(None))):
-        return (type(val).__name__, val)
-    if isinstance(val, (tuple, list)):
-        return (type(val).__name__, tuple(_freeze_state(x) for x in val))
-    if isinstance(val, (set, frozenset)):
-        return ("set", tuple(sorted((_freeze_state(x) for x in val), key=repr)))
-    return ("dict", tuple(sorted(((_freeze_state(k), _freeze_state(v)) for k, v in val.items()), key=repr))) if isinstance(val, dict) else (type(val).__name__, repr(val))
-def _unpack_next_states(res: Any, init_is_seq: bool) -> List[Any]:
-    return [] if res is None else (list(res) if (isinstance(res, types.GeneratorType) or (isinstance(res, (list, set)) and not init_is_seq)) else [res])
-
-def run_builtin_v3_bmc(model: Dict[str, Any]) -> Dict[str, Any]:
-    """Layers 1-2: engine-owned BFS bounded model checker with mandatory negative witnesses & state-change floor."""
-    if not isinstance(model, dict):
-        return {"passed": False, "name": "", "error": "FORMAL_V3_INVALID_MODEL: model must be a dict"}
-    name = str(model.get("name") or "").strip() or "unnamed_v3_model"
-    fail = lambda err, **kw: {"passed": False, "name": name, "error": err, **kw}
-    inits, acts, invs, bads = model.get("initial_states"), model.get("actions"), model.get("invariants"), model.get("invalid_states")
-    max_s, max_d, allow_dl = int(model.get("max_states", 5000)), int(model.get("max_depth", 32)), bool(model.get("allow_deadlocks", False))
-    if not isinstance(inits, (list, tuple)) or not inits or not isinstance(acts, dict) or not acts or not all(callable(v) for v in acts.values()) or not isinstance(invs, dict) or not invs or not all(callable(v) for v in invs.values()):
-        return fail(f"FORMAL_V3_INVALID_MODEL: '{name}' requires non-empty initial_states, actions, and invariants")
-    if not isinstance(bads, (list, tuple)) or not bads:
-        return fail(f"FORMAL_V3_VACUOUS_INVARIANT: '{name}' requires non-empty invalid_states witnesses")
-    for inv_name, inv_fn in invs.items():
-        if not any(not bool(inv_fn(bs)) for bs in bads):
-            return fail(f"FORMAL_V3_VACUOUS_INVARIANT: invariant '{inv_name}' never returned False on invalid_states")
-    init_is_seq, queue, visited = isinstance(inits[0], (list, set)), collections.deque(), set()
-    for s0 in inits:
-        if (k0 := _freeze_state(s0)) not in visited:
-            visited.add(k0)
-            queue.append((s0, 0, []))
-    explored = verified = changed = deadlocks = 0
-    truncated = False
-    while queue:
-        cur_s, depth, trace = queue.popleft()
-        cur_k, explored = _freeze_state(cur_s), explored + 1
-        for inv_name, inv_fn in invs.items():
-            if not bool(inv_fn(cur_s)):
-                return fail(f"FORMAL_V3_INVARIANT_VIOLATED: '{inv_name}' failed at depth {depth}", counterexample={"state": repr(cur_s), "trace": trace, "invariant": inv_name}, states_explored=explored, transitions_verified=verified, changed_transitions=changed)
-        if depth >= max_d:
-            continue
-        enabled = 0
-        for act_name, act_fn in acts.items():
-            for nxt in _unpack_next_states(act_fn(cur_s), init_is_seq):
-                enabled, verified, nxt_k = enabled + 1, verified + 1, _freeze_state(nxt)
-                changed += int(nxt_k != cur_k)
-                if nxt_k not in visited:
-                    if len(visited) >= max_s:
-                        truncated = True
-                    else:
-                        visited.add(nxt_k)
-                        queue.append((nxt, depth + 1, [*trace, act_name]))
-        if enabled == 0:
-            deadlocks += 1
-            if not allow_dl:
-                return fail(f"FORMAL_V3_DEADLOCK: deadlock at depth {depth}", counterexample={"state": repr(cur_s), "trace": trace}, states_explored=explored, transitions_verified=verified, changed_transitions=changed)
-    if explored < 2 or changed < 1:
-        return fail(f"FORMAL_TRIVIAL_SEARCH_SPACE: V3 model '{name}' requires states_explored>=2 and changed_transitions>=1 (got states={explored}, changed={changed})", states_explored=explored, transitions_verified=verified, changed_transitions=changed)
-    return {"passed": True, "name": name, "states_explored": explored, "transitions_verified": verified, "changed_transitions": changed, "invariants_checked": len(invs), "invalid_witnesses_checked": len(bads), "deadlocks": deadlocks, "truncated": truncated}
-
-def _invoke_point(func: Any, pt: Any) -> Any:
-    try:
-        params = list(inspect.signature(func).parameters.values())
-    except (ValueError, TypeError):
-        return func(pt)
-    pos = [p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
-    var_pos, var_kw = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params), any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
-    if isinstance(pt, dict):
-        return func(**pt) if ((set(pt) <= {p.name for p in params} and pt) or (var_kw and not pos)) else func(pt)
-    return (func(pt) if (len(pos) == 1 and not var_pos and len(pt) != 1) else (func(*pt) if (len(pos) == len(pt) or var_pos) else func(pt))) if isinstance(pt, tuple) else func(pt)
-def _expand_v4_domain(domain: Any, bads: Sequence[Any]) -> Iterable[Any]:
-    if isinstance(domain, dict):
-        keys = list(domain.keys())
-        return ({k: v for k, v in zip(keys, combo)} for combo in itertools.product(*(domain[k] for k in keys)))
-    seq = list(domain)
-    if not seq:
-        return ()
-    if all(isinstance(ax, (list, set, frozenset, range)) for ax in seq):
-        return itertools.product(*seq)
-    w0 = bads[0] if bads else None
-    return itertools.product(*seq) if (all(isinstance(ax, tuple) for ax in seq) and len(seq) >= 2 and (len(seq) < 4 or (isinstance(w0, tuple) and len(w0) == len(seq) and len(seq) != len(seq[0])))) else seq
-
-def run_builtin_v4_exhaustive(proof: Dict[str, Any]) -> Dict[str, Any]:
-    """Layers 1-2: engine-owned finite-domain exhaustive/algebraic prover with negative witnesses & image floor."""
-    if not isinstance(proof, dict):
-        return {"passed": False, "name": "", "error": "FORMAL_V4_INVALID_PROOF: proof must be a dict"}
-    name, kind = str(proof.get("name") or "").strip() or "unnamed_v4_proof", str(proof.get("kind") or "exhaustive").strip().lower()
-    fail = lambda err, **kw: {"passed": False, "name": name, "error": err, **kw}
-    if kind not in ("exhaustive", "algebraic", "inductive"):
-        return fail(f"FORMAL_V4_INVALID_PROOF: invalid kind '{kind}'")
-    props = {**({"property_fn": proof["property_fn"]} if callable(proof.get("property_fn")) else {}), **({str(k): v for k, v in proof["axioms"].items() if callable(v)} if isinstance(proof.get("axioms"), dict) else {})}
-    dom, bads, fn, max_pts = proof.get("domain"), proof.get("falsifying_inputs"), proof.get("fn"), int(proof.get("max_points", 50000))
-    if not props or not isinstance(dom, (list, tuple, dict)) or not dom or (fn is not None and not callable(fn)):
-        return fail(f"FORMAL_V4_INVALID_PROOF: '{name}' requires non-empty domain and callable property_fn/axioms")
-    if not isinstance(bads, (list, tuple)) or not bads:
-        return fail(f"FORMAL_V4_VACUOUS_PROPERTY: '{name}' requires non-empty falsifying_inputs witnesses")
-    for pname, pfn in props.items():
-        if not any(not bool(_invoke_point(pfn, bp)) for bp in bads):
-            return fail(f"FORMAL_V4_VACUOUS_PROPERTY: property '{pname}' never returned False on falsifying_inputs")
-    checked, outputs = 0, set()
-    for pt in _expand_v4_domain(dom, bads):
-        if (checked := checked + 1) > max_pts:
-            return fail(f"FORMAL_V4_DOMAIN_LIMIT_EXCEEDED: exceeded max_points={max_pts}", domain_points_checked=checked)
-        outputs.add(_freeze_state(_invoke_point(fn, pt))) if fn is not None else None
-        for pname, pfn in props.items():
-            if not bool(_invoke_point(pfn, pt)):
-                return fail(f"FORMAL_V4_COUNTEREXAMPLE: property '{pname}' failed on point {pt!r}", counterexample={"point": repr(pt), "property": pname}, domain_points_checked=checked)
-    if checked < 4:
-        return fail(f"FORMAL_TRIVIAL_SEARCH_SPACE: V4 proof '{name}' requires domain_points_checked>=4 (got {checked})", domain_points_checked=checked)
-    if fn is not None and len(outputs) < 2:
-        return fail(f"FORMAL_V4_CONSTANT_IMAGE: V4 proof '{name}' fn produced <2 distinct outputs ({len(outputs)})", domain_points_checked=checked, distinct_outputs=len(outputs))
-    return {"passed": True, "name": name, "kind": kind, "domain_points_checked": checked, "distinct_outputs": len(outputs) if fn is not None else None, "properties_checked": len(props), "falsifying_witnesses_checked": len(bads)}
-
 def discover_builtin_proof_files(repo_root: Path, rigor: str, resolved_files: Sequence[str], *, formal_spec: Optional[str] = None) -> List[Path]:
     pref, repo_real, cands = ("v3_" if rigor.strip().upper() == "V3" else "v4_"), Path(os.path.realpath(str(repo_root))), []
     if formal_spec and str(formal_spec).strip():
@@ -276,19 +193,18 @@ def discover_builtin_proof_files(repo_root: Path, rigor: str, resolved_files: Se
             cands.extend(sorted(d.glob(f"{pref}*.py"))) if (d.is_dir() and not d.is_symlink()) else None
         cands.extend(fp for rf in resolved_files if (fp := Path(os.path.realpath(str(repo_real / rf)))).is_file() and fp.suffix == ".py" and fp.name.startswith(pref))
     return [Path(rp) for rp in dict.fromkeys(os.path.realpath(str(p)) for p in cands) if Path(rp).is_file() and path_is_within(Path(rp), repo_real, strict_allow=True)[0]]
-
 def execute_formal_in_isolation(rigor: str, proof_files: Sequence[Path], target_files: Sequence[Path], repo_root: Path, *, phase: str = "impl", timeout: int = 120) -> Dict[str, Any]:
-    """Layers 3-5: AST-audit, snapshot repo, run isolated python3 -I worker & read private parent-owned report."""
     lvl, eff_phase = rigor.strip().upper(), (phase or "impl").strip().lower()
     backend, repo_real = ("builtin_python_bmc" if lvl == "V3" else "builtin_python_exhaustive"), Path(os.path.realpath(str(repo_root)))
     fail = lambda err, **kw: {"passed": False, "skipped": False, "rigor": lvl, "phase": eff_phase, "backend": backend, "error": err, **kw}
     p_paths, t_paths = [Path(os.path.realpath(str(p))) for p in proof_files], [Path(os.path.realpath(str(t))) for t in target_files]
     if not p_paths:
         return fail(f"FORMAL_PROOF_FILES_MISSING_{lvl}: no proof files provided")
+    _, allowed_self = _resolve_self_hosting_targets(repo_real, (str(t) for t in t_paths), lvl)
     for pf in p_paths:
         if not pf.is_file():
             return fail(f"FORMAL_PROOF_FILE_NOT_FOUND: {pf}")
-        if ast_viols := audit_formal_proof_ast(pf):
+        if ast_viols := audit_formal_proof_ast(pf, allowed_self_targets=allowed_self):
             return fail(ast_viols[0] if ast_viols[0].startswith("FORMAL_AST_") else f"FORMAL_AST_FORBIDDEN: {ast_viols[0]}", ast_violations=ast_viols)
     pre_sha, nonce = compute_repo_snapshot_sha(repo_real), secrets.token_hex(8)
     with tempfile.TemporaryDirectory(prefix="1gov-formal-") as tmp_dir:
@@ -312,8 +228,7 @@ def execute_formal_in_isolation(rigor: str, proof_files: Sequence[Path], target_
     if rep.get("passed") is True and proc.returncode != 0:
         return fail(f"FORMAL_WORKER_NONZERO_EXIT: worker exited {proc.returncode}", exit_code=proc.returncode)
     return {k: v for k, v in rep.items() if k != "nonce"} | {"skipped": False, "repo_snapshot_sha": post_sha}
-
-def _worker_run_proofs(lvl: str, eff_phase: str, proof_paths: Sequence[Path], target_reals: Set[str]) -> Tuple[bool, Optional[str], List[Dict[str, Any]], Dict[str, int]]:
+def _worker_run_proofs(lvl: str, eff_phase: str, proof_paths: Sequence[Path], target_reals: Set[str], allowed_self: FrozenSet[str] = frozenset()) -> Tuple[bool, Optional[str], List[Dict[str, Any]], Dict[str, int]]:
     attr_name, runner = ("V3_MODELS", run_builtin_v3_bmc) if lvl == "V3" else ("V4_PROOFS", run_builtin_v4_exhaustive)
     traced, pcache, results = {t: 0 for t in target_reals}, {}, []
     def _line_tr(frame: Any, event: str, _arg: Any) -> Any:
@@ -327,7 +242,7 @@ def _worker_run_proofs(lvl: str, eff_phase: str, proof_paths: Sequence[Path], ta
         rp = pcache[fn] if fn in pcache else pcache.setdefault(fn, "" if (not fn or fn.startswith("<")) else os.path.realpath(fn))
         return _line_tr if rp in traced else None
     for idx, pf in enumerate(proof_paths):
-        if ast_viols := audit_formal_proof_ast(pf):
+        if ast_viols := audit_formal_proof_ast(pf, allowed_self_targets=allowed_self):
             return False, (ast_viols[0] if ast_viols[0].startswith("FORMAL_AST_") else f"FORMAL_AST_FORBIDDEN: {ast_viols[0]}"), results, traced
         spec = importlib.util.spec_from_file_location(f"_onegov_proof_{idx}", str(pf))
         if spec is None or spec.loader is None:
@@ -360,16 +275,22 @@ def _worker_main(argv: Optional[Sequence[str]] = None) -> int:
     proof_paths, target_reals = [Path(os.path.realpath(x)) for x in args.proofs], {os.path.realpath(x) for x in args.targets}
     del p, args
     sys.argv[1:] = []
-    for d in reversed([str(repo_real), *validate_v2_pythonpaths(repo_real, (), auto_src=True)[0]]):
+    eff_targets, allowed_self = _resolve_self_hosting_targets(repo_real, target_reals, lvl)
+    extra_sys = ([str(repo_real / "engine")] if allowed_self else [])
+    for d in reversed([*extra_sys, str(repo_real), *validate_v2_pythonpaths(repo_real, (), auto_src=True)[0]]):
         sys.path.insert(0, d) if d not in sys.path else None
+    if allowed_self and (eng_pkg := os.path.realpath(str(repo_real / "engine" / "onegov"))) != os.path.realpath(str(PLUGIN_ROOT / "engine" / "onegov")):
+        if "onegov" in sys.modules:
+            sys.modules["onegov"].__path__, sys.modules["onegov"].PLUGIN_ROOT = [eng_pkg], repo_real
+        for mk in [k for k in sys.modules if k.startswith("onegov.") and k not in ("onegov.formal_engine", "onegov.formal_builtins")]:
+            sys.modules.pop(mk, None)
     backend = "builtin_python_bmc" if lvl == "V3" else "builtin_python_exhaustive"
     try:
-        ok, err, results, traced = _worker_run_proofs(lvl, eff_phase, proof_paths, target_reals)
+        ok, err, results, traced = _worker_run_proofs(lvl, eff_phase, proof_paths, eff_targets, allowed_self)
     except Exception as exc:
-        ok, err, results, traced = False, f"FORMAL_PROOF_EXEC_ERROR: {type(exc).__name__}: {exc}", [], {t: 0 for t in target_reals}
+        ok, err, results, traced = False, f"FORMAL_PROOF_EXEC_ERROR: {type(exc).__name__}: {exc}", [], {t: 0 for t in eff_targets}
     metrics = ({"models_verified": len(results), "states_explored": sum(int(r.get("states_explored", 0)) for r in results), "transitions_verified": sum(int(r.get("transitions_verified", 0)) for r in results), "changed_transitions": sum(int(r.get("changed_transitions", 0)) for r in results), "targets_traced": sum(1 for c in traced.values() if c >= 1), "traced_lines_total": sum(traced.values())} if lvl == "V3" else {"proofs_verified": len(results), "domain_points_checked": sum(int(r.get("domain_points_checked", 0)) for r in results), "targets_traced": sum(1 for c in traced.values() if c >= 1), "traced_lines_total": sum(traced.values())})
-    atomic_write_json(rep_out, {"passed": ok, "rigor": lvl, "phase": eff_phase, "backend": backend, "nonce": nonce, "metrics": metrics, "results": results, "proof_files": [str(x) for x in proof_paths], "target_files": sorted(target_reals), **({"error": err} if err else {})}, secret_policy="redact")
+    atomic_write_json(rep_out, {"passed": ok, "rigor": lvl, "phase": eff_phase, "backend": backend, "nonce": nonce, "metrics": metrics, "results": results, "proof_files": [str(x) for x in proof_paths], "target_files": sorted(eff_targets), **({"error": err} if err else {})}, secret_policy="redact")
     return 0 if ok else 1
-
 if __name__ == "__main__":
     raise SystemExit(_worker_main())

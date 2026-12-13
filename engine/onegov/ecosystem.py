@@ -1,11 +1,10 @@
-"""Open Ecosystem Slot validation, permission guard & safe probes (LAW-01, LAW-02, LAW-03, LAW-17)."""
 from __future__ import annotations
 
 import re, shlex, shutil, subprocess
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
-from onegov.common import is_agent_session, is_int, redact_secrets
+from onegov.common import is_agent_session, is_int, normalize_role_id, redact_secrets
 from onegov.schema_check import validate_against_schema
 
 SIDE_EFFECT_RANK: Dict[str, int] = {"read_only": 0, "workspace_write": 1, "external_side_effect": 2}
@@ -57,7 +56,6 @@ def _is_red_line_slot(slot: Any) -> bool:
 
 
 def validate_slot_descriptor(slot: Dict[str, Any]) -> List[str]:
-    """Validate an ecosystem slot descriptor directly against schemas/ecosystem-slot.schema.json."""
     if not isinstance(slot, dict):
         return ["slot: must be an object"]
     errors = validate_against_schema(slot, "ecosystem-slot.schema.json")
@@ -70,7 +68,6 @@ def check_slot_permission(
     slot: Dict[str, Any], role_max_side_effect: str, policy: Dict[str, Any], owner_approved: bool = False,
     *, role_id: str = "", base_role_id: str = "", blind_active: bool = False,
 ) -> Dict[str, Any]:
-    """Enforce Red Line guard & Boolean Subset-Product Lattice at pre_action (LAW-01/02/17)."""
     slot_id, slot_cls = (str(slot.get("slot_id") or ""), str(slot.get("side_effect_class") or "")) if isinstance(slot, dict) else ("", "")
     base = {"slot_id": slot_id, "side_effect_class": slot_cls, "role_max_side_effect": role_max_side_effect}
     if _is_red_line_slot(slot):
@@ -103,7 +100,6 @@ def check_slot_permission(
 
 
 def probe_slot_availability(slot: Dict[str, Any], policy: Dict[str, Any]) -> Dict[str, Any]:
-    """Run availability_probe safely with blocked-exe guard & read-only probe args (LAW-17.3)."""
     slot_id = str(slot.get("slot_id", "unknown")) if isinstance(slot, dict) else "unknown"
     eco = policy.get("ecosystem", {}) if isinstance(policy, dict) else {}
     default_fb = str(eco.get("missing_slot_default_behavior", "degrade_to_core"))
@@ -148,4 +144,153 @@ def probe_slot_availability(slot: Dict[str, Any], policy: Dict[str, Any]) -> Dic
         return _res(False, f"{type(exc).__name__}:{exc}")
 
 
-__all__ = ["SIDE_EFFECT_RANK", "RED_LINE_ACTIONS", "validate_slot_descriptor", "check_slot_permission", "probe_slot_availability", "redact_secrets"]
+_CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_MCP_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:-]*\Z")
+_MCP_TOKEN_SPLIT_RE = re.compile(r"[_:\-.]+")
+_MCP_SECRET_TOKENS: FrozenSet[str] = frozenset({
+    "secret", "secrets", "credential", "credentials", "cred", "creds",
+    "token", "tokens", "env", "dotenv", "apikey", "secretkey", "privatekey",
+    "accesskey", "password", "passwords", "passwd", "passphrase",
+    "private", "privkey", "keychain", "vault", "kms", "hsm", "ssm",
+    "keymanager", "secretsmanager", "awssecrets",
+    "cookie", "cookies", "ssh", "kubeconfig", "pem", "oauth", "bearer", "jwt",
+})
+_MCP_SECRET_COMPOUNDS: FrozenSet[str] = frozenset({
+    "key_manager", "secret_manager", "secrets_manager", "aws_secrets",
+    "api_key", "api_keys", "access_key", "access_keys", "secret_key", "secret_keys",
+    "private_key", "private_keys", "ssh_key", "ssh_keys",
+    "auth_token", "session_token", "env_var", "env_vars", "client_secret",
+    "signing_key", "encryption_key", "master_key", "kms_key", "service_account",
+})
+_MCP_MUTATING_TOKENS: FrozenSet[str] = frozenset({
+    "write", "edit", "update", "create", "delete", "del", "remove", "rm", "drop",
+    "put", "post", "patch", "set", "unset", "add", "append", "insert", "upsert",
+    "save", "store", "commit", "push", "publish", "unpublish", "deploy", "apply",
+    "exec", "execute", "run", "eval", "shell", "cmd", "command", "spawn",
+    "start", "stop", "kill", "restart", "cancel", "close", "open",
+    "install", "uninstall", "rotate", "revoke", "mint", "send", "notify", "email", "sms",
+    "upload", "import", "migrate", "reset", "clear", "purge", "truncate",
+    "chmod", "chown", "rename", "move", "mv", "copy", "cp", "archive", "restore", "rollback",
+    "approve", "reject", "resolve", "assign", "unassign", "trigger", "invoke", "call",
+    "mutate", "modify", "change", "generate", "build", "render", "export", "download", "pull",
+    "fork", "branch", "merge", "tag", "comment", "reply", "sign", "unlock", "lock",
+    "enable", "disable", "switch", "use", "login", "logout", "auth", "connect", "bind", "unbind",
+    "record", "log", "pay", "charge", "refund", "transfer", "buy", "purchase",
+})
+_MCP_RO_EXACT: FrozenSet[str] = frozenset({
+    "whoami", "ping", "health", "healthcheck", "status", "version", "info",
+    "metadata", "schema", "capabilities", "help",
+    "search", "query", "fetch", "inspect", "list", "read", "get",
+})
+_MCP_RO_PREFIXES: Tuple[str, ...] = (
+    "get_", "list_", "read_", "search_", "find_", "query_", "fetch_", "lookup_",
+    "inspect_", "describe_", "show_", "view_", "check_", "count_", "preview_",
+    "analyze_", "audit_", "compare_", "trace_", "observe_", "discover_",
+    "verify_", "validate_", "stat_", "status_",
+)
+_MCP_BLIND_CONTAM_TOKENS: FrozenSet[str] = frozenset({
+    "comment", "comments", "pr", "prs", "review", "reviews", "reviewer",
+    "discussion", "discussions", "thread", "threads", "note", "notes",
+    "narrative", "persuasion", "rationale", "handoff", "handoffs",
+    "logs", "logfile", "transcript", "transcripts", "chat", "chats",
+    "message", "messages", "conversation", "conversations", "feedback",
+})
+_MCP_BLIND_CONTAM_COMPOUNDS: FrozenSet[str] = frozenset({
+    "pull_request", "pull_requests", "merge_request", "merge_requests",
+    "code_review", "build_log", "test_log", "audit_log", "change_log",
+})
+
+
+def _parse_mcp_server_method(tool_name: str) -> Optional[Tuple[str, str]]:
+    if not isinstance(tool_name, str) or not tool_name or ".." in tool_name or not _MCP_NAME_RE.match(tool_name):
+        return None
+    if tool_name.lower().startswith("mcp__"):
+        parts = tool_name.split("__")
+        if len(parts) < 3 or any(not p for p in parts):
+            return None
+        server, method = parts[1], "_".join(parts[2:])
+    elif ":" in tool_name:
+        server, method = tool_name.split(":", 1)
+        if not server or not method or ":" in method:
+            return None
+    else:
+        return None
+    if not (server[0].isalnum() and method[0].isalnum()):
+        return None
+    return server, method
+
+
+def _split_mcp_tokens(text: str) -> Tuple[str, Tuple[str, ...]]:
+    split_camel = _CAMEL_RE.sub("_", text)
+    tokens = tuple(t for t in _MCP_TOKEN_SPLIT_RE.split(split_camel.lower()) if t)
+    return "_".join(tokens), tokens
+
+
+def _has_token_compound(tokens: Tuple[str, ...], targets: FrozenSet[str]) -> bool:
+    return any("_".join(tokens[i : i + w]) in targets for w in (2, 3) for i in range(len(tokens) - w + 1))
+
+
+def _matches_mcp_secret(tokens: Tuple[str, ...]) -> bool:
+    return any(t in _MCP_SECRET_TOKENS for t in tokens) or _has_token_compound(tokens, _MCP_SECRET_COMPOUNDS)
+
+
+def _matches_mcp_blind_contam(tokens: Tuple[str, ...]) -> bool:
+    return any(t in _MCP_BLIND_CONTAM_TOKENS for t in tokens) or _has_token_compound(tokens, _MCP_BLIND_CONTAM_COMPOUNDS)
+
+
+def _has_mcp_mutating_token(tokens: Tuple[str, ...]) -> bool:
+    for idx, tok in enumerate(tokens):
+        if tok in _MCP_MUTATING_TOKENS:
+            if tok in ("pull", "merge") and idx + 1 < len(tokens) and tokens[idx + 1] in ("request", "requests"):
+                continue
+            return True
+    return False
+
+
+def classify_auto_discovered_mcp_tool(
+    tool_name: str,
+    policy: Optional[Dict[str, Any]],
+    *,
+    role_id: str = "",
+    base_role_id: str = "",
+    blind_active: bool = False,
+) -> Tuple[bool, str]:
+    eco = policy.get("ecosystem") if isinstance(policy, dict) else None
+    if isinstance(eco, dict) and "auto_discover_read_only_slots" in eco and eco.get("auto_discover_read_only_slots") is not True:
+        return False, "AUTO_DISCOVER_READ_ONLY_DISABLED"
+    parsed = _parse_mcp_server_method(tool_name)
+    if parsed is None:
+        return False, "INVALID_MCP_TOOL_NAME"
+    server_raw, method_raw = parsed
+    server_norm, server_tokens = _split_mcp_tokens(server_raw)
+    method_norm, method_tokens = _split_mcp_tokens(method_raw)
+    if not server_tokens or not method_tokens:
+        return False, "INVALID_MCP_TOOL_NAME"
+    if (
+        _matches_red_line_text(tool_name)
+        or _matches_red_line_text(server_norm)
+        or _matches_red_line_text(method_norm)
+        or _has_token_compound(server_tokens, RED_LINE_ACTIONS)
+        or _has_token_compound(method_tokens, RED_LINE_ACTIONS)
+    ):
+        return False, "PHYSICAL_RED_LINE_FORBIDDEN"
+    if _matches_mcp_secret(server_tokens) or _matches_mcp_secret(method_tokens):
+        return False, "FORBIDDEN_MCP_SECRET_READ"
+    if _has_mcp_mutating_token(method_tokens):
+        return False, "UNMAPPED_EXTERNAL_MCP_TOOL"
+    if not (method_norm in _MCP_RO_EXACT or method_norm.startswith(_MCP_RO_PREFIXES)):
+        return False, "UNMAPPED_EXTERNAL_MCP_TOOL"
+    eff_role = normalize_role_id(role_id) if role_id else ""
+    core_role = normalize_role_id(base_role_id) if base_role_id else eff_role
+    if core_role == "arbitrator":
+        return False, "FORBIDDEN_ARBITRATOR_MCP_READ"
+    is_blind = (core_role == "reviewer") or (blind_active and (core_role in _BLIND_CHECKER_ROLES or not core_role))
+    if is_blind and (_matches_mcp_blind_contam(server_tokens) or _matches_mcp_blind_contam(method_tokens)):
+        return False, "FORBIDDEN_BLIND_MCP_CONTAMINATION"
+    return True, "AUTO_DISCOVERED_READ_ONLY"
+
+
+__all__ = [
+    "SIDE_EFFECT_RANK", "RED_LINE_ACTIONS", "validate_slot_descriptor",
+    "check_slot_permission", "probe_slot_availability", "classify_auto_discovered_mcp_tool", "redact_secrets",
+]

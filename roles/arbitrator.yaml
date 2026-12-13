@@ -1,6 +1,4 @@
-# 1GOV Layer 3B Core Role Profile — Arbitrator
-# Validated against schemas/role.schema.json at Gate V0 (LAW-02.1, LAW-07.3).
-schema_version: "2.2"
+schema_version: "2.3"
 role_id: "arbitrator"
 display_name: "Arbitrator"
 functional_team: "governance_and_arbitration"

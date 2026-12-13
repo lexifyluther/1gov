@@ -1,6 +1,4 @@
 #!/bin/sh
-# 1GOV Single-Shot Multi-CLI Installer & Uninstaller (Global-First + Optional Project Scope)
-# Usage: ./install.sh [--scope global|project] [--cli all|claude-code|antigravity|gemini-cli|cursor|codex|opencode] [--target <dir>] [--with-git-hook] [--install-bin <dir>] [--state-dir <dir>] [--dry-run] [--uninstall] [--remove-bin] [--purge-state]
 set -eu
 
 SCRIPT_SOURCE="$0"
@@ -33,9 +31,9 @@ Usage: ./install.sh [options]
   --scope <mode>        global (default: install once for your user CLIs) | project (bind inside --target repo)
   --cli <name>          all | claude-code | antigravity | gemini-cli | cursor | codex | opencode (default: all)
   --target <dir>        Project root (implies --scope project unless --scope is explicitly set)
-  --with-git-hook       Opt-in: wire .git/hooks/pre-commit (V1 staged check) in --scope project
+  --with-git-hook       Opt-in: wire both .git/hooks/pre-commit (V1 staged) and .git/hooks/pre-push (V1 public-release-check) in --scope project
   --install-bin <dir>   Directory for '1gov' CLI symlink (default: ~/.local/bin; pass 'none' to skip)
-  --state-dir <dir>     Optional external state directory for Barrier B+ runtime manifest
+  --state-dir <dir>     Optional external state directory for runtime integrity manifest (LAW-13.1)
   --dry-run             Preview planned changes without writing files
   --uninstall           Cleanly remove 1GOV bindings (project uninstall preserves ~/.local/bin/1gov unless --remove-bin)
   --remove-bin          With --uninstall --scope project, also remove the global '1gov' symlink
@@ -162,7 +160,7 @@ fi
 echo "[1gov-install] Verifying bound agent YAML frontmatter via yamlish.py..."
 PYTHONPATH="${PLUGIN_ROOT}/engine" python3 - "$SCOPE" "$TARGET_ABS" "$CLI" <<'PY'
 import pathlib, sys
-from onegov.binder import CLI_ADAPTERS, ROLE_ORDER, _resolve_cli_list
+from onegov.binder import CLI_ADAPTERS, ROLE_ORDER, _SHARED_ENGINE_FILES, _resolve_cli_list
 from onegov.binder_specs import global_cli_adapters
 from onegov.yamlish import loads_yaml
 
@@ -171,6 +169,10 @@ adapters = global_cli_adapters() if scope == "global" else {cn: {k: target / v f
 checked = 0
 for cli_name in clis:
     agents_dir = adapters[cli_name]["agents_dir"]
+    shared_eng = adapters[cli_name]["skills_dir"] / "_shared" / "onegov"
+    for fn in _SHARED_ENGINE_FILES:
+        if not (shared_eng / fn).is_file():
+            raise SystemExit(f"[1gov-install] FAIL-CLOSED: missing shared engine file {shared_eng / fn}")
     for role_id in ROLE_ORDER:
         fp = agents_dir / f"1gov-{role_id}.md"
         if not fp.is_file():
@@ -183,7 +185,7 @@ for cli_name in clis:
         if not isinstance(fm, dict) or fm.get("name") != f"1gov-{role_id}" or not isinstance(fm.get("tools"), list):
             raise SystemExit(f"[1gov-install] FAIL-CLOSED: invalid YAML frontmatter in {fp}")
         checked += 1
-print(f"[1gov-install] Verified YAML frontmatter of {checked} bound agent file(s).")
+print(f"[1gov-install] Verified YAML frontmatter of {checked} bound agent file(s) and {len(_SHARED_ENGINE_FILES)} shared engine files across {len(clis)} CLI(s).")
 PY
 
 echo "[1gov-install] Running immediate post-install smoke check (1gov skill-smoke all)..."

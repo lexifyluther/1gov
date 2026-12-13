@@ -1,7 +1,7 @@
-# ĐẶC TẢ BẤT BIẾN HÌNH THỨC & CHỨNG MINH TOÁN HỌC (`1GOV v2.2`)
+# ĐẶC TẢ BẤT BIẾN HÌNH THỨC & CHỨNG MINH TOÁN HỌC (`1GOV v2.3`)
 
-- **Phiên bản:** `2.2`
-- **Vị trí trong kiến trúc 1GOV:** Tài liệu kiểm chứng hình thức đồng hành cùng [Hạ tầng Thực thi Lớp 5](04-RUNTIME-INFRASTRUCTURE.md) & [Bộ Luật 1GOV v2.2](02-LAWS.md).
+- **Phiên bản:** `2.3`
+- **Vị trí trong kiến trúc 1GOV:** Tài liệu kiểm chứng hình thức đồng hành cùng [Hạ tầng Thực thi Lớp 5](04-RUNTIME-INFRASTRUCTURE.md) & [Bộ Luật 1GOV v2.3](02-LAWS.md).
 
 ---
 
@@ -97,16 +97,16 @@
 ---
 
 ### `I12` — Song Ánh Đồng Bộ Quản Trị V0 Liên Tầng (`LAW-07.3`)
-- **Định nghĩa hình thức:** Song ánh 1:1 giữa `18 luật / 51 khoản` $\leftrightarrow$ `71 khóa lá chính sách` $\leftrightarrow$ `39 cổng` $\leftrightarrow$ `8 workflows` $\leftrightarrow$ `21 tệp ruột` $\leftrightarrow$ `9 skills` $\leftrightarrow$ `8 core prompts` $\leftrightarrow$ `8 hồ sơ vai trò` $\leftrightarrow$ `5 cuốn sách v2.2` $\leftrightarrow$ tập lệnh Lớp 5 `layer5_command` trong `workflows/*.yaml` và `docs/03-PLAYBOOK-OVERVIEW.md` (`PLAYBOOK_WORKFLOW_CMD_DRIFT`), và không chứa tên mô hình cứng (`HARDCODED_MODEL_NAME`).
+- **Định nghĩa hình thức:** Song ánh 1:1 giữa `18 luật / 51 khoản` $\leftrightarrow$ `102 khóa lá chính sách` $\leftrightarrow$ `42 cổng` $\leftrightarrow$ `8 workflows` $\leftrightarrow$ `21 tệp ruột` $\leftrightarrow$ `9 skills` $\leftrightarrow$ `8 core prompts` $\leftrightarrow$ `8 hồ sơ vai trò` $\leftrightarrow$ `5 cuốn sách v2.3` $\leftrightarrow$ tập lệnh Lớp 5 `layer5_command` trong `workflows/*.yaml` và `docs/03-PLAYBOOK-OVERVIEW.md` (`PLAYBOOK_WORKFLOW_CMD_DRIFT`), và không chứa tên mô hình cứng (`HARDCODED_MODEL_NAME`).
 - **Cơ chế bảo đảm:** Cưỡng chế tự động 0-token qua `gates.py:run_v0_sync_governance`.
 
 ---
 
 ### `I13` — Kiến Trúc Phòng Thủ 3 Tầng Khép Kín: Allowlist Chỉ-Đọc, Chặn Indirection Cấu Trúc & Khóa Quản Trị Tầng Git (`LAW-02.4`, `LAW-03.2`, `LAW-13.1`)
 - **Định nghĩa hình thức (3 bất biến con phân định rõ ranh giới Định lý Rice — Defense-in-Depth):**
-  1. **`I13.1` — Allowlist Mặc Định Chặn (Default-Deny) Cho 6 Vai Chỉ-Đọc (`guard_cmd.py`, `guard_flags.py`, `guard_lex.py`):** Mọi vai `read_only` (`scout`, `reviewer`, `verifier`, `debugger`, `orchestrator`, `arbitrator`) bị khóa cứng qua hồ sơ `RoleCapability` thống nhất trong bộ lọc từ vựng ngữ pháp đóng EBNF: từ chối tuyệt đối lệnh nhiều dòng `\n`/`\r` (kể cả trong ngoặc), lọc chú thích `#` chuẩn POSIX, cấm mọi cú pháp chuyển hướng/thay thế lệnh/biến môi trường/ANSI-C `$'...'` (`>`, `<`, `$(`, `` ` ``, `$`, `( )`, `{ }`, `&` lẻ, trừ `2>/dev/null`), theo dõi miền CWD logic+vật lý `(cur, alt)` bảo toàn qua `&&`/`||`/`;` cùng kiểm tồn tại & `os.X_OK` (cấm `cd` trong pipeline `|`), chỉ cho phép 24 lệnh đọc thuần túy, `file`/`rg`/`git` chỉ-đọc với `FlagSpec` dataclass bất biến, `cd` trong repo và 7 lệnh `1gov` chỉ-đọc với danh sách trắng cờ dương tính.
-  2. **`I13.2` — Allowlist Dương Tính Toàn Diện, Ngữ Pháp Shell Đóng EBNF & Barrier B+ (`targets.py`, `guard_flags.py`, `guard_lex.py`, `guard_cmd.py`, `guard_role.py`, `guard_tool.py`, `integrity.py`):** Đối với vai có `write_scope` (`builder`, `architect`), bộ từ vựng duy nhất `lex_and_split_segments` lọc `#...`/`\\\n` và chặn tuyệt đối `$(...)`, `` `...` ``, `<(`, `>(`, `=(`, `<<`/`<<<`, `( )`, `{ }`, `|&`, `\n`, `\r`, C0, `$'...'`, `!`/từ khóa điều khiển, và `${...}` phức hợp/nhạy cảm; kiểm tra nhị phân chỉ định đường dẫn hậu-CWD (`is_trusted_exe_path`), khóa đường dẫn mọi đối số runner hậu-CWD (`unittest`, `pytest::nodeid`, `mypy`, `ruff`, `flake8`, formal runners), chặn `cd` trong pipeline, mở rộng đích thư mục `cp`/`mv` & chặn xóa thư mục cha của `task_forbidden`, thực thi lệnh đã duyệt qua `exec_guarded_command` lai `shell=False`; `guard-tool` kiểm toàn vẹn 2 tầng **Barrier B+** (`integrity.py`), giải mã URI RFC 8089 đúng 1 lần, bóc bản vá cấm `mode 120000`/`160000`, chuyển tiếp `ev_cwd`, kiểm khe MCP ghi & fail-closed khi vượt độ sâu 6.
-  3. **`I13.3` — Khóa Tuyệt Đối Tầng Trạng Thái Git & Toàn Vẹn Hạ Tầng Hai Hàng Rào (`integrity.py`, `gates_v1.py`, `cli_ops.py`, `cli_flow.py`):** Do vai `builder` được chạy tệp kiểm thử/mã dựng (ngôn ngữ Turing-complete), phân tích chuỗi tĩnh ở `I13.2` là lớp chặn sớm (*early-stop guard*); **tính bất khả xâm phạm đối với tệp quản trị (`PROTECTED_FILES ∪ PROTECTED_PREFIXES`), `write_scope`, và hạ tầng hook/config (`B1`/`B2`)** được bảo đảm bởi cổng hậu kỳ trên trạng thái Git thật cô lập `G1` (`run_git` gỡ `GIT_DIR`/`GIT_COMMON_DIR`/`GIT_WORK_TREE` và khóa `-c core.hooksPath=/dev/null -c diff.external=`) cùng kiểm tra **Barrier B+** tại đủ 5 điểm (`guard-tool`, `preflight`, `V1`/`pre-commit`, `verify finalize`, `merge`).
+  1. **Tầng 1 — Allowlist Mặc Định Chặn (Default-Deny) Cho 6 Vai Chỉ-Đọc (`guard_cmd.py`, `guard_flags.py`, `guard_lex.py`):** Mọi vai `read_only` (`scout`, `reviewer`, `verifier`, `debugger`, `orchestrator`, `arbitrator`) bị khóa cứng qua hồ sơ `RoleCapability` thống nhất trong bộ lọc từ vựng ngữ pháp đóng EBNF: từ chối tuyệt đối lệnh nhiều dòng `\n`/`\r` (kể cả trong ngoặc), lọc chú thích `#` chuẩn POSIX, cấm mọi cú pháp chuyển hướng/thay thế lệnh/biến môi trường/ANSI-C `$'...'` (`>`, `<`, `$(`, `` ` ``, `$`, `( )`, `{ }`, `&` lẻ, trừ `2>/dev/null`), theo dõi miền CWD logic+vật lý `(cur, alt)` bảo toàn qua `&&`/`||`/`;` cùng kiểm tồn tại & `os.X_OK` (cấm `cd` trong pipeline `|`), chỉ cho phép 24 lệnh đọc thuần túy, `file`/`rg`/`git` chỉ-đọc với `FlagSpec` dataclass bất biến, `cd` trong repo và 7 lệnh `1gov` chỉ-đọc với danh sách trắng cờ dương tính.
+  2. **Tầng 2 — Allowlist Dương Tính Toàn Diện, Ngữ Pháp Shell Đóng EBNF & Toàn Vẹn Hạ Tầng (`v1-runtime-integrity`) (`targets.py`, `guard_flags.py`, `guard_lex.py`, `guard_cmd.py`, `guard_role.py`, `guard_tool.py`, `integrity.py`):** Đối với vai có `write_scope` (`builder`, `architect`), bộ từ vựng duy nhất `lex_and_split_segments` lọc `#...`/`\\\n` và chặn tuyệt đối `$(...)`, `` `...` ``, `<(`, `>(`, `=(`, `<<`/`<<<`, `( )`, `{ }`, `|&`, `\n`, `\r`, C0, `$'...'`, `!`/từ khóa điều khiển, và `${...}` phức hợp/nhạy cảm; kiểm tra nhị phân chỉ định đường dẫn hậu-CWD (`is_trusted_exe_path`), khóa đường dẫn mọi đối số runner hậu-CWD (`unittest`, `pytest::nodeid`, `mypy`, `ruff`, `flake8`, formal runners), chặn `cd` trong pipeline, mở rộng đích thư mục `cp`/`mv` & chặn xóa thư mục cha của `task_forbidden`, thực thi lệnh đã duyệt qua `exec_guarded_command` lai `shell=False`; `guard-tool` kiểm toàn vẹn hạ tầng 2 tầng **`v1-runtime-integrity`** (`integrity.py`), giải mã URI RFC 8089 đúng 1 lần, bóc bản vá cấm `mode 120000`/`160000`, chuyển tiếp `ev_cwd`, kiểm khe MCP ghi & fail-closed khi vượt độ sâu 6.
+  3. **Tầng 3 — Khóa Tuyệt Đối Tầng Trạng Thái Git & Toàn Vẹn Hạ Tầng Hai Hàng Rào (`integrity.py`, `gates_v1.py`, `cli_ops.py`, `cli_flow.py`):** Do vai `builder` được chạy tệp kiểm thử/mã dựng (ngôn ngữ Turing-complete), phân tích chuỗi tĩnh ở Tầng 2 là lớp chặn sớm (*early-stop guard*); **tính bất khả xâm phạm đối với tệp quản trị (`PROTECTED_FILES ∪ PROTECTED_PREFIXES`), `write_scope`, và hạ tầng hook/config (Tầng A/Tầng B)** được bảo đảm bởi cổng hậu kỳ trên trạng thái Git thật cô lập an toàn (`run_git` gỡ `GIT_DIR`/`GIT_COMMON_DIR`/`GIT_WORK_TREE` và khóa `-c core.hooksPath=/dev/null -c diff.external=`) cùng kiểm tra **`v1-runtime-integrity`** tại đủ 5 điểm (`guard-tool`, `preflight`, `V1`/`pre-commit`, `verify finalize`, `merge`).
 
 ---
 
@@ -134,3 +134,20 @@
   2. *(Kế thừa chính sách CLI):* `1gov capsule build` và `1gov codemap refresh` khi bỏ trống `--max-tokens` kế thừa đúng `size_caps.context_capsule_max_tokens` từ `.1gov/policy.yaml`.
   3. *(Định danh Checkpoint hữu hạn):* Với mọi tiền tố $p \in \{\text{spike}, \text{budget-pause}, \text{handoff}, \text{verify}\}$ và mọi mã hợp lệ $id \in L(\text{SAFE\_ID\_RE})$ (độ dài $1\dots 64$):
      $$|\text{bounded\_checkpoint\_id}(p, id)| \le 64 \;\land\; \text{bounded\_checkpoint\_id}(p, id) \in L(\text{SAFE\_ID\_RE}).$$
+
+---
+
+## 3. Bộ Kiểm Chứng Hình Thức Tích Hợp Sẵn (`formal/` — `7` Mô Hình `V3` & `23` Chứng Minh `V4`)
+
+Toàn bộ bộ chứng minh thực thi trong hộp cát cô lập 6 lớp chống giả mạo (`engine/onegov/formal_engine.py`, `formal_builtins.py`, 0 gói ngoài):
+
+| Mô-đun (`formal/`) | Bậc | Số lượng | Phạm vi bất biến đã kiểm chứng |
+| --- | --- | ---: | --- |
+| `formal/v3_stage_fsm.py` | `V3` | `3` mô hình | Định tuyến luồng & cầu dao gian lận, trình tự cổng hợp nhất đa chặng, trần bão hòa rà soát |
+| `formal/v3_receipt_verify_fsm.py` | `V3` | `4` mô hình | Lùi bước sửa lại & chống nhảy cóc, tái sử dụng/hủy dấu 5-Whys, biên lai gắn trạng thái, tiền điều kiện tái nghiệm thu đa vòng Ratchet |
+| `formal/v4_governance_math.py` | `V4` | `9` chứng minh | Bảo toàn ngân sách, đồng hồ hoạt động, chữ ký HMAC, phân hoạch phiên 4 chiều, lũy đẳng `normalize_role_id`, RBAC Chủ nhân, phân loại lỗi tồn dư, phân hoạch MCP, đồ thị 6 tầng |
+| `formal/v4_hygiene_proofs.py` | `V4` | `4` chứng minh | Đường dẫn cá nhân, 14 mẫu mã nội bộ, danh tính tác giả/committer & 18 miền email cá nhân, phân tích `--rev-range` fail-closed |
+| `formal/v4_receipt_mc_proofs.py` | `V4` | `5` chứng minh | Độ tươi biên lai, phạm vi & 5-Whys, thứ tự tách vai `MC-1`–`MC-3`, chống giả mạo tách vai & vai ghi |
+| `formal/v4_prevention_lint_invariants.py` | `V4` | `5` chứng minh | Phòng ngừa 4 tầng không bỏ qua v2.2 & đóng lỗ hổng `tier4_prose_only`, tách phạm vi ghi `sdd_docs`, đồ thị `76` mô-đun & bao đóng chia sẻ `27` tệp `L0`–`L2`, tính đúng đắn bộ lint dấu chấm phẩy nội dòng `;` |
+
+**Tổng kiểm chứng thực thi tích hợp sẵn:** **`7` mô hình `V3`** và **`23` chứng minh `V4`** chạy tự động qua `1gov gate run --rigor V3,V4` (trên bản sao sạch chưa có `.1gov/policy.yaml`, người đóng góp chạy kèm `--use-default-policy --modules`, ví dụ: `./bin/1gov gate run --rigor V3,V4 --impl-phase --use-default-policy --modules engine/onegov/router.py,engine/onegov/review_dispatch.py,engine/onegov/handoff.py,engine/onegov/lint_rules.py,engine/onegov/roles_data.py,engine/onegov/public_hygiene.py,engine/onegov/public_hygiene_git.py --json`).

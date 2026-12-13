@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""1GOV Stage 2.5 — Progress Table Sync, Zero-Tax ROI Telemetry & Safe Temp GC (LAW-16.2, LAW-18)."""
 from __future__ import annotations
 
 import argparse, contextlib, json, os, shutil, sys
@@ -9,7 +8,8 @@ from typing import Any, Dict, List, Set, Tuple
 _PS = Path(__file__).resolve().parents
 for _p in ((*([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared"] if len(_PS) > 2 else []), Path(os.environ.get("ONEGOV_PLUGIN_ROOT", "")) / "engine")):
     if (_p / "onegov" / "common.py").is_file():
-        sys.path.insert(0, str(_p)); break
+        sys.path.insert(0, str(_p))
+        break
 
 from onegov.common import (
     atomic_write_text, check_agent_out_path, collect_state_holds, is_inside_any_git_repo, redact_obj,
@@ -92,7 +92,10 @@ def _classify_roi(reg_path: Path, tel_path: Path, win_n: int, max_oh: float) -> 
         for c in ms.get("controls", []):
             k = (str(c.get("clause_id") or "").strip(), str(c.get("gate_id") or "").strip())
             r = stats.setdefault(k, {"clause_id": k[0], "gate_id": k[1], "kind": str(c.get("kind") or "cognitive"), "runs": 0, "catches": 0, "overhead_tokens": 0, "milestones": set()})
-            r["runs"] += int(c.get("runs", 1) or 0); r["catches"] += int(c.get("catches", 0) or 0); r["overhead_tokens"] += int(c.get("overhead_tokens", 0) or 0); r["milestones"].add(mid)
+            r["runs"] += int(c.get("runs", 1) or 0)
+            r["catches"] += int(c.get("catches", 0) or 0)
+            r["overhead_tokens"] += int(c.get("overhead_tokens", 0) or 0)
+            r["milestones"].add(mid)
     cands, locked = [], []
     for (_, _), rec in sorted(stats.items()):
         cid, gid = rec["clause_id"], rec["gate_id"]
@@ -100,9 +103,11 @@ def _classify_roi(reg_path: Path, tel_path: Path, win_n: int, max_oh: float) -> 
         is_det = cid in det_cl or gid in det_gt or any(c in det_cl for c in linked)
         entry = {"clause_id": cid or (sorted(linked)[0] if linked else "UNMAPPED"), "gate_id": gid or "-", "kind": rec["kind"], "runs": rec["runs"], "catches": rec["catches"], "overhead_tokens": rec["overhead_tokens"], "milestones_observed": len(rec["milestones"])}
         if is_det:
-            entry["lock_reason"] = "LOCKED_BY_LAW_18_DETERRENCE_CLASS"; locked.append(entry)
+            entry["lock_reason"] = "LOCKED_BY_LAW_18_DETERRENCE_CLASS"
+            locked.append(entry)
         elif clauses.get(cid, {}).get("safety_class") != "safety_critical" and rec["catches"] == 0 and (rec["kind"] == "cognitive" or rec["overhead_tokens"] > 0) and (entry["milestones_observed"] >= max(1, win_n) or rec["runs"] >= 2):
-            entry["proposal"] = "simplify_or_defer_cognitive_step"; cands.append(entry)
+            entry["proposal"] = "simplify_or_defer_cognitive_step"
+            cands.append(entry)
     if any(c["clause_id"] in det_cl or c["gate_id"] in det_gt for c in cands):
         raise RuntimeError("LAW-18 VIOLATION: deterrence_class control leaked into pruning_candidates")
     return metrics, cands, locked
@@ -172,7 +177,8 @@ def cmd_safe_gc(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     for ch in sorted(sd.iterdir()):
         rel = ch.relative_to(sd).as_posix()
         if ch.is_symlink() or not ch.is_dir() or ch.name not in TEMP_CONTAINERS:
-            skipped.append({"path": rel, "reason": "symlink" if ch.is_symlink() else (f"protected_zone:{ch.name}" if ch.name in PROTECTED_TOP_DIRS else f"protected_non_temp:{ch.name}")}); continue
+            skipped.append({"path": rel, "reason": "symlink" if ch.is_symlink() else (f"protected_zone:{ch.name}" if ch.name in PROTECTED_TOP_DIRS else f"protected_non_temp:{ch.name}")})
+            continue
         for sub in sorted(ch.iterdir()):
             srel, rsn = sub.relative_to(sd).as_posix(), _protected_reason(sub, sd, active_ids, holds)
             skipped.append({"path": srel, "reason": rsn}) if rsn else cands.append({"path": sub, "rel": srel, "size": _dir_size(sub), "mtime": sub.stat().st_mtime})
@@ -184,10 +190,12 @@ def cmd_safe_gc(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         t: Path = c["path"]
         rp = t.relative_to(sd).parts
         if t.is_symlink() or sd not in t.resolve().parents or len(rp) < 2 or rp[0] not in TEMP_CONTAINERS or _protected_reason(t, sd, active_ids, holds):
-            skipped.append({"path": c["rel"], "reason": "protected_recheck"}); continue
+            skipped.append({"path": c["rel"], "reason": "protected_recheck"})
+            continue
         if not args.dry_run:
             shutil.rmtree(t) if t.is_dir() else t.unlink()
-        proj = max(0, proj - c["size"]); selected.append({"path": c["rel"], "size_bytes": c["size"]})
+        proj = max(0, proj - c["size"])
+        selected.append({"path": c["rel"], "size_bytes": c["size"]})
     tot_after = proj if args.dry_run else _dir_size(sd)
     return 0, {"state_dir": str(sd), "dry_run": args.dry_run, "max_bytes": max_b, "total_before_bytes": tot_before, "total_after_bytes": tot_after, "reclaimed_bytes": sum(x["size_bytes"] for x in selected), "would_delete" if args.dry_run else "deleted": selected, "protected_skipped": skipped, "ceiling_exceeded_by_protected": tot_after > max_b}
 

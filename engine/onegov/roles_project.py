@@ -1,4 +1,3 @@
-"""1GOV Optional Zero-Prose Project Specialists & Repo Slots 3-State Trust Machine."""
 from __future__ import annotations
 
 import hmac, json, os, re
@@ -8,7 +7,8 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 from onegov import PLUGIN_ROOT
 from onegov.common import (
     atomic_write_json, atomic_write_text, file_sha256, glob_is_subset, hmac_sha256_hex,
-    is_agent_session, is_num, load_signing_key, paths_overlap, read_json, utc_now_iso,
+    is_agent_session, is_num, load_signing_key, normalize_role_id, paths_overlap, read_json,
+    resolve_worktree_anchor, utc_now_iso,
 )
 from onegov.roles_data import (
     EXTENDABLE_ROLES, ROLE_ORDER, TIER_ORDER, RoleCapability,
@@ -21,7 +21,8 @@ from onegov.targets import (
 )
 from onegov.yamlish import load_yaml_file
 
-TRUST_MANIFEST_NAME, SCHEMA_VERSION = "trusted-roles.json", "2.2"
+TRUST_MANIFEST_NAME, SCHEMA_VERSION = "trusted-roles.json", "2.3"
+SUPPORTED_TRUST_SCHEMA_VERSIONS: FrozenSet[str] = frozenset({"2.2", "2.3"})
 SLOT_EXTS: Tuple[str, ...] = (".yaml", ".yml", ".json")
 PROJECT_ROLES_START, PROJECT_ROLES_END = "<!-- 1GOV:PROJECT-ROLES:START -->", "<!-- 1GOV:PROJECT-ROLES:END -->"
 _TRUST_ENV: Tuple[str, ...] = ("ONEGOV_WAIVER_SIGNING_KEY", "ONEGOV_SEAL_SIGNING_KEY")
@@ -43,6 +44,11 @@ def _find_symlinks(target_dir: Path, dot1gov: Path) -> List[str]:
         if p.is_symlink()
     ]
 
+def _anchor_repo(repo_root: Path) -> Path:
+    rr = Path(os.path.realpath(str(repo_root)))
+    anc, _ = resolve_worktree_anchor(rr)
+    return anc if ((anc / ".1gov").exists() or (anc / ".1gov").is_symlink()) else rr
+
 def _load_and_verify_trust_manifest(state_dir: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     tp = Path(os.path.realpath(str(state_dir))) / TRUST_MANIFEST_NAME
     if tp.is_symlink() or not tp.is_file():
@@ -51,7 +57,7 @@ def _load_and_verify_trust_manifest(state_dir: Path) -> Tuple[Optional[Dict[str,
         doc = read_json(tp, default=None)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         return None, f"trusted-roles.json unreadable: {exc}"
-    if not isinstance(doc, dict) or not isinstance(doc.get("roles"), dict) or (doc.get("slots") is not None and not isinstance(doc.get("slots"), dict)) or (doc.get("schema_version") is not None and doc.get("schema_version") != SCHEMA_VERSION):
+    if not isinstance(doc, dict) or not isinstance(doc.get("roles"), dict) or (doc.get("slots") is not None and not isinstance(doc.get("slots"), dict)) or (doc.get("schema_version") is not None and doc.get("schema_version") not in SUPPORTED_TRUST_SCHEMA_VERSIONS):
         return None, "trusted-roles.json malformed"
     raw_sig = doc.get("manifest_hmac")
     if raw_sig is not None and not isinstance(raw_sig, str):
@@ -76,7 +82,6 @@ def _validate_write_prefix(raw_p: Any, parent_ws: Tuple[str, ...], parent_ef: Tu
     return f"PREFIX_OVERLAPS_PARENT_FORBIDDEN: '{p}' overlaps '{parent_id}' forbidden zone" if any(paths_overlap(p.lower(), ef.lower()) for ef in parent_ef) else None
 
 def validate_specialist_profile(sp: Dict[str, Any], filename_stem: str, plugin_root: Path = PLUGIN_ROOT, *, policy: Optional[Dict[str, Any]] = None, repo_root: Optional[Path] = None) -> List[str]:
-    """Validate a project specialist against role.schema.json Branch A and T04 3-class non-weakening laws."""
     if not isinstance(sp, dict):
         return ["INVALID_SPECIALIST_TYPE: specialist profile must be a mapping"]
     proot = Path(plugin_root) if plugin_root is not None else PLUGIN_ROOT
@@ -146,8 +151,7 @@ def _inspect_result(passed: bool, state: str, *, warn_only: bool = False, active
     return {"passed": passed, "state": state, "warning_only": warn_only, "active_specialists": active or {}, "warnings": warnings or [], "errors": errors or []}
 
 def inspect_project_roles(repo_root: Path, state_dir: Path, plugin_root: Path = PLUGIN_ROOT, *, policy: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Evaluate 3-state external SHA-256 trust machine for .1gov/roles/*.yaml."""
-    proot, repo_real = (Path(plugin_root) if plugin_root is not None else PLUGIN_ROOT), Path(os.path.realpath(str(repo_root)))
+    proot, repo_real = (Path(plugin_root) if plugin_root is not None else PLUGIN_ROOT), _anchor_repo(repo_root)
     dot1gov = repo_real / ".1gov"
     rdir, sdir = dot1gov / "roles", dot1gov / "slots"
     if sym_errs := list(dict.fromkeys(_find_symlinks(rdir, dot1gov) + _find_symlinks(sdir, dot1gov))):
@@ -207,10 +211,9 @@ def _sync_overview_roster(repo_real: Path, policy: Optional[Dict[str, Any]], spe
     return True
 
 def trust_project_roles(repo_root: Path, state_dir: Path, policy: Optional[Dict[str, Any]] = None, plugin_root: Path = PLUGIN_ROOT) -> Dict[str, Any]:
-    """Owner-only SHA-256 (+ optional HMAC) pinning for .1gov/roles/*.yaml & .1gov/slots/*.{yaml,yml,json}."""
     if is_agent_session():
         return {"passed": False, "error": "OWNER_ONLY_ACTION: '1gov roles trust' is restricted to Owner (LAW-13.1)"}
-    proot, repo_real = (Path(plugin_root) if plugin_root is not None else PLUGIN_ROOT), Path(os.path.realpath(str(repo_root)))
+    proot, repo_real = (Path(plugin_root) if plugin_root is not None else PLUGIN_ROOT), _anchor_repo(repo_root)
     dot1gov = repo_real / ".1gov"
     rdir, sdir = dot1gov / "roles", dot1gov / "slots"
     sym_errs = list(dict.fromkeys(_find_symlinks(rdir, dot1gov) + _find_symlinks(sdir, dot1gov) + (["INVALID_ROLES_DIR: '.1gov/roles' is not a directory"] if rdir.exists() and not rdir.is_dir() else []) + (["INVALID_SLOTS_DIR: '.1gov/slots' is not a directory"] if sdir.exists() and not sdir.is_dir() else [])))
@@ -232,8 +235,7 @@ def trust_project_roles(repo_root: Path, state_dir: Path, policy: Optional[Dict[
     return {"passed": True, "trusted_roles": sorted(roles_h), "trusted_slots": sorted(slots_h), "trust_manifest": str(tp), "hmac_signed": bool(key), "overview_synced": _sync_overview_roster(repo_real, policy, specs)}
 
 def resolve_effective_role(repo_root: Optional[Path], state_dir: Optional[Path], role_id: str, plugin_root: Optional[Path] = None, *, policy: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Resolve immutable core profile or merged trusted specialist profile (human_label stripped)."""
-    rid = (role_id or "").strip()
+    rid = normalize_role_id(role_id)
     if rid in ROLE_ORDER:
         return {**load_role_profile(rid, plugin_root), "base_role_id": rid, "is_specialist": False}
     if not rid or repo_root is None or state_dir is None:
@@ -244,9 +246,8 @@ def resolve_effective_role(repo_root: Optional[Path], state_dir: Optional[Path],
     return {k: v for k, v in insp["active_specialists"][rid].items() if k != "human_label"}
 
 def build_capability_from_profile(profile: Dict[str, Any], policy: Optional[Dict[str, Any]] = None, repo_root: Optional[Path] = None) -> RoleCapability:
-    """Build an immutable RoleCapability directly from any resolved core or merged specialist profile."""
-    rid = str(profile.get("role_id") or "").strip()
-    base_id = str(profile.get("base_role_id") or profile.get("extends") or rid).strip() or rid
+    rid = normalize_role_id(str(profile.get("role_id") or ""))
+    base_id = normalize_role_id(str(profile.get("base_role_id") or profile.get("extends") or rid)) or rid
     ws, ef = resolve_write_globs(profile.get("write_scope") or [], policy, repo_root=repo_root)
     if profile.get("is_specialist") or base_id != rid:
         pws = profile.get("parent_write_scope")
@@ -257,8 +258,7 @@ def build_capability_from_profile(profile: Dict[str, Any], policy: Optional[Dict
     return RoleCapability(role_id=rid, base_role_id=base_id, role_class=str(profile.get("role_class") or "scout"), side_effect_class=sec, read_only=(sec == "read_only" or not ws), write_scope=ws, extra_forbidden=ef, read_scope=tup(profile.get("read_scope")), allowed_tools=tup(profile.get("allowed_tools")), shell_policy=str(profile.get("shell_policy") or "none").strip() or "none", allowed_skills=tup(profile.get("allowed_skills")), blind_to_inputs=tup(ind.get("blind_to_inputs")), mounts_write=tup(mnt.get("write")))
 
 def is_project_slot_trusted(repo_root: Path, state_dir: Path, slot_path: Path) -> Tuple[bool, Optional[str]]:
-    """Enforce external SHA-256 (+ HMAC) trust pinning on repo-local .1gov/slots/*.{yaml,yml,json}."""
-    repo_real = Path(os.path.realpath(str(repo_root)))
+    repo_real = _anchor_repo(repo_root)
     dot1gov, sp_raw = repo_real / ".1gov", Path(slot_path)
     sdir = dot1gov / "slots"
     if dot1gov.is_symlink() or sdir.is_symlink() or not sdir.is_dir() or _find_symlinks(sdir, dot1gov) or sp_raw.is_symlink():
@@ -276,7 +276,6 @@ def is_project_slot_trusted(repo_root: Path, state_dir: Path, slot_path: Path) -
     return (True, None) if (isinstance(expected, str) and expected and hmac.compare_digest(expected, file_sha256(phys_p))) else (False, f"UNTRUSTED_PROJECT_SLOT: '{phys_p.name}' untrusted or SHA-256 drifted; run '1gov roles trust'")
 
 def check_specialist_admissibility(role_profile: Dict[str, Any], task_scope: Sequence[str], *, policy: Optional[Dict[str, Any]] = None, repo_root: Optional[Path] = None) -> Dict[str, Any]:
-    """Check whether task_scope globs fit within a write specialist's narrowed write_scope."""
     if not isinstance(role_profile, dict):
         return {"admissible": False, "action": "split_or_fallback_core", "outside_globs": [str(g) for g in task_scope]}
     is_spec, rclass = bool(role_profile.get("is_specialist") or role_profile.get("extends")), str(role_profile.get("role_class") or "")

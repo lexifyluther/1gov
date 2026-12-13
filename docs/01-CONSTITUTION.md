@@ -1,6 +1,6 @@
 # HIẾN PHÁP 1GOV — TRIẾT LÝ & KIẾN TRÚC QUẢN TRỊ ĐỘI NGŨ AGENT TỰ TRỊ
 
-- **Phiên bản:** `2.2`
+- **Phiên bản:** `2.3`
 - **Vị trí trong kiến trúc 1GOV:** **Khối A · Lớp 1 — Hiến pháp** *(Văn bản nền tảng viết trọn vẹn cho Chủ nhân và Con người đọc liền mạch từ đầu đến cuối; được cụ thể hóa thành Bộ Luật ở Lớp 2, hai trụ độc lập Playbook Vận hành và Quản trị Nhân sự ở Lớp 3, Bộ Skill Khởi chạy & Hệ sinh thái Mở ở Lớp 4, và được cưỡng chế – thực thi bằng Hạ tầng 0-token ở Khối B · Lớp 5).*
 - **Phạm vi áp dụng:** Mọi dự án phần mềm và hệ thống lớn, khó, phức tạp thuộc bất kỳ lĩnh vực nào (Web/Desktop/Mobile, Backend/Hệ thống phân tán, dự án có sẵn mã nguồn cũ, Dữ liệu & AI/ML, công cụ CLI, hạ tầng, giao thức/bảo mật, lõi thuật toán–toán học), hoàn toàn độc lập với công cụ Code CLI và nhà cung cấp mô hình AI.
 

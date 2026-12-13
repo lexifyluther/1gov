@@ -1,5 +1,4 @@
 <!-- Distilled from upstream caveman (Apache-2.0 / MIT, Copyright 2026 Julius Brussee); see THIRD_PARTY_NOTICES.md -->
-<!-- Mandatory low-token execution & communication rule compiled into 1gov-build (builder) during stage2/build. -->
 
 # Terse Execution & Low-Token Discipline (`1gov-build`)
 

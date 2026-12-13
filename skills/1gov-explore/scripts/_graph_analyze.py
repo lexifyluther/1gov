@@ -17,13 +17,20 @@ def tarjan_scc(nodes: Sequence[str], adj: Dict[str, Set[str]]) -> List[List[str]
         if root in idx:
             continue
         cs = [(root, sorted(adj.get(root, set())), 0)]
-        idx[root] = low[root] = ctr; ctr += 1; st.append(root); on.add(root)
+        idx[root] = low[root] = ctr
+        ctr += 1
+        st.append(root)
+        on.add(root)
         while cs:
             v, nbrs, i = cs[-1]
             if i < len(nbrs):
-                cs[-1] = (v, nbrs, i + 1); w = nbrs[i]
+                cs[-1] = (v, nbrs, i + 1)
+                w = nbrs[i]
                 if w not in idx:
-                    idx[w] = low[w] = ctr; ctr += 1; st.append(w); on.add(w)
+                    idx[w] = low[w] = ctr
+                    ctr += 1
+                    st.append(w)
+                    on.add(w)
                     cs.append((w, sorted(adj.get(w, set())), 0))
                 elif w in on:
                     low[v] = min(low[v], idx[w])
@@ -34,7 +41,9 @@ def tarjan_scc(nodes: Sequence[str], adj: Dict[str, Set[str]]) -> List[List[str]
                 if low[v] == idx[v]:
                     comp = []
                     while True:
-                        w = st.pop(); on.remove(w); comp.append(w)
+                        w = st.pop()
+                        on.remove(w)
+                        comp.append(w)
                         if w == v:
                             break
                     sccs.append(sorted(comp))
@@ -46,7 +55,8 @@ def find_runtime_cycles(nodes: Sequence[str], rt_adj: Dict[str, Set[str]], max_l
     def _rec(path: List[str]) -> None:
         t = tuple(path)
         if t not in seen:
-            seen.add(t); raw.append(path)
+            seen.add(t)
+            raw.append(path)
     for u in sorted(nodes):
         if u in rt_adj.get(u, set()):
             _rec([u])
@@ -80,7 +90,8 @@ def compute_blast_radius(node: str, rev: Dict[str, Set[str]]) -> int:
     while q:
         for p in rev.get(q.popleft(), set()):
             if p not in vis:
-                vis.add(p); q.append(p)
+                vis.add(p)
+                q.append(p)
     return len(vis) - 1
 
 
@@ -88,12 +99,14 @@ def compute_reachability(eps: Sequence[str], adj: Dict[str, Set[str]]) -> Tuple[
     dist, orig, q = {}, {}, deque()
     for ep in sorted(eps):
         if ep not in dist:
-            dist[ep], orig[ep] = 0, ep; q.append(ep)
+            dist[ep], orig[ep] = 0, ep
+            q.append(ep)
     while q:
         cur = q.popleft()
         for nxt in sorted(adj.get(cur, set())):
             if nxt not in dist:
-                dist[nxt], orig[nxt] = dist[cur] + 1, orig[cur]; q.append(nxt)
+                dist[nxt], orig[nxt] = dist[cur] + 1, orig[cur]
+                q.append(nxt)
     return dist, orig
 
 
@@ -102,7 +115,8 @@ def compute_module_communities(nodes: Sequence[str], edges: Sequence[Dict[str, A
     for n in sorted(nodes):
         ps = n.split("/")
         g = "(root)" if len(ps) == 1 else (f"{ps[0]}/{ps[1]}" if ps[0] in ("src", "lib", "packages", "apps", "skills", "services") and len(ps) >= 3 else ps[0])
-        groups.setdefault(g, []).append(n); ngrp[n] = g
+        groups.setdefault(g, []).append(n)
+        ngrp[n] = g
     ic, cc = {g: 0 for g in groups}, {g: 0 for g in groups}
     for e in edges:
         gs, gt = ngrp.get(e["source"]), ngrp.get(e["target"])
@@ -110,7 +124,8 @@ def compute_module_communities(nodes: Sequence[str], edges: Sequence[Dict[str, A
             if gs == gt:
                 ic[gs] += 1
             else:
-                cc[gs] += 1; cc[gt] += 1
+                cc[gs] += 1
+                cc[gt] += 1
     out = [{"module": g, "file_count": len(groups[g]), "internal_edges": ic[g], "cross_module_edges": cc[g], "cohesion": round(ic[g] / (ic[g] + cc[g]), 3) if (ic[g] + cc[g]) else 1.0, "files": groups[g]} for g in sorted(groups)]
     return sorted(out, key=lambda x: (-x["file_count"], x["module"]))
 
@@ -119,7 +134,8 @@ def classify_orphans_and_untested(facts_map: Dict[str, Dict[str, Any]], adj: Dic
     lset, orphans, tests = set(live), [], []
     for rel, f in sorted(facts_map.items()):
         if f["is_test"]:
-            tests.append(rel); continue
+            tests.append(rel)
+            continue
         if rel not in lset and not f["is_empty_init"]:
             ind, outd = len(rev[rel]), len(adj[rel])
             orphans.append({"path": rel, "language": f["language"], "lines": f["lines"], "in_degree": ind, "out_degree": outd, "reason": "isolated_zero_edges" if (ind == 0 and outd == 0) else "unreachable_from_entrypoints"})

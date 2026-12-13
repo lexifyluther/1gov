@@ -1,11 +1,11 @@
-"""1GOV Out-of-Git Owner Communication Profile & 0-Token Stage Status Dashboard."""
 from __future__ import annotations
 
-import json, os
+import json, os, plistlib, shutil, sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from onegov.common import atomic_write_json, is_agent_session, normalize_spec_key, read_json, redact_secrets, state_lock, utc_now_iso, validate_state_dir
+from onegov.budget import release_task_budget
+from onegov.common import atomic_write_json, collect_state_holds, is_agent_session, normalize_spec_key, read_json, redact_secrets, run_git, state_lock, utc_now, utc_now_iso, validate_safe_id, validate_state_dir, worktree_is_held
 from onegov.roles_data import load_policy_docs_safe
 from onegov.roles_flow import load_stage1_spec_approval
 from onegov.router import load_workflow_state
@@ -23,8 +23,8 @@ _STAGE_IDX = {sid: idx for idx, (sid, _, _, _) in enumerate(STAGES)}
 _WF_TO_STAGE = {wf: sid for sid, _, _, wf in STAGES}
 _PERSONA_IDX = {p: i for i, p in enumerate(VALID_PERSONAS)}
 _TIER_S_SKIPPED = frozenset({"discover", "explore", "plan", "review", "verify"})
+_POSIX_GENERIC_LOCALES = frozenset({"", "c", "c.utf-8", "c.utf8", "posix"})
 
-# Per-stage explanation tuples: (dev, pm_po, vibecoder, term_note)
 _STAGE_TEXT: Dict[str, Dict[str, Tuple[str, str, str, str]]] = {
     "en": {
         "discover": ("Shaping Vision, measurable SC-*/INV-*/NG-*/INT-* contracts, and milestone roadmap.", "Aligning business goals, measurable success criteria, non-goals, and must-have scope.", "Clarifying your idea, what must be built, and what to leave out before coding.", "Term note: Success criteria (SC) define measurable goals; Non-Goals (NG) lock what stays out of scope."),
@@ -71,19 +71,13 @@ def _apply_profile_doc(dst: Dict[str, Any], src: Dict[str, Any]) -> bool:
 
 def load_owner_profile(state_dir: Optional[Path] = None, *, home: Optional[Path] = None) -> Dict[str, Any]:
     g_path = global_profile_path(home=home)
-    profile: Dict[str, Any] = {
-        "schema_version": "2.2", "persona": "dev", "language": "auto", "explain_terms": False,
-        "configured": False, "source": "default", "updated_at_utc": None, "profile_path": str(g_path),
-    }
+    profile: Dict[str, Any] = {"schema_version": "2.3", "persona": "dev", "language": "auto", "explain_terms": False, "configured": False, "source": "default", "updated_at_utc": None, "profile_path": str(g_path)}
     for src_name, path in (("global", g_path), *( (("repo", Path(state_dir) / "owner_profile.json"),) if state_dir is not None else () )):
         if (doc := _safe_read_dict(path)) is not None and _apply_profile_doc(profile, doc):
             profile.update({"configured": True, "source": src_name, "profile_path": str(path)})
     return profile
 
-def save_owner_profile(
-    persona: str, language: str = "auto", explain_terms: Optional[bool] = None,
-    *, scope: str = "global", state_dir: Optional[Path] = None, home: Optional[Path] = None,
-) -> Tuple[Path, Dict[str, Any]]:
+def save_owner_profile(persona: str, language: str = "auto", explain_terms: Optional[bool] = None, *, scope: str = "global", state_dir: Optional[Path] = None, home: Optional[Path] = None) -> Tuple[Path, Dict[str, Any]]:
     if is_agent_session():
         raise PermissionError("AGENT_SESSION_FORBIDDEN: agents cannot modify Owner communication profile (LAW-13.1)")
     p_val, l_val, s_val = str(persona or "").strip(), str(language or "").strip(), str(scope or "").strip()
@@ -93,30 +87,67 @@ def save_owner_profile(
     if explain_terms is not None and not isinstance(explain_terms, bool):
         raise ValueError("INVALID_EXPLAIN_TERMS: expected boolean or None")
     if s_val == "repo":
-        if state_dir is None:
-            raise ValueError("MISSING_STATE_DIR: scope='repo' requires state_dir")
-        if verr := validate_state_dir(Path(state_dir)):
-            raise ValueError(verr)
+        if state_dir is None or (verr := validate_state_dir(Path(state_dir))):
+            raise ValueError("MISSING_STATE_DIR: scope='repo' requires state_dir" if state_dir is None else verr)
         target = Path(state_dir) / "owner_profile.json"
     else:
         target = global_profile_path(home=home)
-    doc = {"schema_version": "2.2", "persona": p_val, "language": l_val, "explain_terms": bool((p_val != "dev") if explain_terms is None else explain_terms), "updated_at_utc": utc_now_iso()}
+    doc = {"schema_version": "2.3", "persona": p_val, "language": l_val, "explain_terms": bool((p_val != "dev") if explain_terms is None else explain_terms), "updated_at_utc": utc_now_iso()}
     with state_lock(target.parent, "owner_profile"):
         atomic_write_json(target, doc, secret_policy="reject")
     return target, doc
 
-def _resolve_language(lang: str) -> str:
-    return lang if lang in ("en", "vi") else ("vi" if (os.environ.get("LC_ALL") or os.environ.get("LANG") or "").strip().lower().startswith("vi") else "en")
+def _resolve_language(lang: str, *, _plist_path: Optional[Path] = None) -> str:
+    if lang in ("en", "vi"):
+        return lang
+    for key in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
+        if raw := (os.environ.get(key) or "").strip().lower():
+            head = raw.split(":", 1)[0] if key == "LANGUAGE" else raw
+            if head.startswith("vi"):
+                return "vi"
+            if head not in _POSIX_GENERIC_LOCALES:
+                return "en"
+    pp = _plist_path if _plist_path is not None else (Path.home() / "Library" / "Preferences" / ".GlobalPreferences.plist")
+    if sys.platform != "darwin" or not pp.is_file() or pp.is_symlink():
+        return "en"
+    try:
+        with pp.open("rb") as fh:
+            prefs = plistlib.load(fh)
+        langs = prefs.get("AppleLanguages") if isinstance(prefs, dict) else None
+        return "vi" if (isinstance(langs, list) and langs and str(langs[0]).strip().lower().startswith("vi")) else "en"
+    except (OSError, plistlib.InvalidFileException, ValueError, TypeError):
+        return "en"
 
-def _collect_tasks(state_dir: Path) -> Tuple[List[Dict[str, Any]], Optional[str]]:
-    tdir = Path(state_dir) / "tasks"
-    tasks = [
-        {"task_id": str(d.get("task_id") or fp.stem), "tier": str(d.get("tier") or "").upper() or None, "branch": d.get("branch"), "role": d.get("role"), "updated_at_utc": d.get("updated_at_utc") or d.get("created_at_utc") or ""}
-        for fp in (sorted(tdir.glob("*.json")) if tdir.is_dir() else ()) if (d := _safe_read_dict(fp)) is not None
-    ]
-    ordered = sorted(tasks, key=lambda item: (str(item.get("updated_at_utc") or ""), item["task_id"]))
-    tiers = [t["tier"] for t in ordered if t.get("tier") in ("S", "M", "L")]
-    return tasks, (tiers[-1] if tiers else None)
+def _live_worktree_paths(repo: Path) -> Tuple[bool, Set[str], str]:
+    proc, r_real = run_git(Path(repo), ["worktree", "list", "--porcelain"]), os.path.realpath(str(repo))
+    paths = [os.path.realpath(ln[9:].rstrip("\r\n")) for ln in (proc.stdout or "").splitlines() if ln.startswith("worktree ")] if proc.returncode == 0 else []
+    return (proc.returncode == 0), set(paths), (paths[0] if paths else r_real)
+def _cleared_task_ids(state_dir: Path) -> Set[str]:
+    doc = _safe_read_dict(Path(state_dir) / "telemetry" / "merge_clearances.json")
+    return {str(c.get("task_id") or "").strip() for c in (doc.get("clearances") or ()) if isinstance(c, dict) and str(c.get("task_id") or "").strip()} if isinstance(doc, dict) else set()
+def _is_branch_merged(repo: Path, branch: str) -> bool:
+    br = (branch or "").strip()
+    return bool(br and br not in ("HEAD", "(detached)")) and run_git(repo, ["show-ref", "--verify", "--quiet", f"refs/heads/{br}"]).returncode == 0 and run_git(repo, ["merge-base", "--is-ancestor", f"refs/heads/{br}", "HEAD"]).returncode == 0
+def _task_wt_live(d: Dict[str, Any], wt_ok: bool, wt_paths: Set[str], main_real: str) -> bool:
+    wt_raw = str(d.get("worktree_path") or "").rstrip("\r\n")
+    return bool(wt_raw) and (wt_real := os.path.realpath(wt_raw)) != main_real and Path(wt_real).is_dir() and (not wt_ok or wt_real in wt_paths)
+
+def _collect_tasks(state_dir: Path, repo: Optional[Path] = None, app: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    sd_p, tdir, tasks = Path(state_dir), Path(state_dir) / "tasks", []
+    cleared = _cleared_task_ids(sd_p)
+    wt_ok, wt_paths, main_real = _live_worktree_paths(repo) if repo is not None else (False, set(), "")
+    for fp in sorted(tdir.glob("*.json")) if tdir.is_dir() else ():
+        if (d := _safe_read_dict(fp)) is None:
+            continue
+        tid, mode = str(d.get("task_id") or fp.stem).strip(), str(d.get("mode") or "").strip()
+        if str(d.get("status") or "").strip().lower() == "archived" or tid in cleared:
+            continue
+        if repo is not None and mode in ("isolated_worktree", "integrated_wave") and not _task_wt_live(d, wt_ok, wt_paths, main_real) and _is_branch_merged(repo, str(d.get("branch") or "")):
+            continue
+        tasks.append({"task_id": tid, "tier": str(d.get("tier") or "").upper() or None, "branch": d.get("branch"), "role": d.get("role") or d.get("target_role"), "updated_at_utc": d.get("updated_at_utc") or d.get("created_at_utc") or ""})
+    tiers = [t["tier"] for t in sorted(tasks, key=lambda x: (str(x.get("updated_at_utc") or ""), x["task_id"])) if t.get("tier") in ("S", "M", "L")]
+    app_tier = str((app or {}).get("tier") or "").strip().upper() if isinstance(app, dict) else ""
+    return tasks, (tiers[-1] if tiers else (app_tier if app_tier in ("S", "M", "L") else None))
 
 def _summarize_gates(state_dir: Path) -> Dict[str, Dict[str, Any]]:
     try:
@@ -175,10 +206,58 @@ def _resolve_roadmap(wf: Dict[str, Any], app: Optional[Dict[str, Any]], tier: Op
     ]
     return stages, active_idx, completed, debug_active
 
+def _breaker_retry_sum(d: Dict[str, Any]) -> int:
+    return sum(v for k in ("infra_retries", "tech_retries", "review_rounds_total", "logic_retries") if isinstance(v := d.get(k, 0), int) and not isinstance(v, bool) and v > 0)
 def _collect_breakers(state_dir: Path) -> Dict[str, Any]:
     fraud_locks, bdir = has_active_fraud_locks(state_dir), Path(state_dir) / "breakers"
-    active = sum(1 for fp in (sorted(bdir.glob("*.json")) if bdir.is_dir() else ()) if (d := _safe_read_dict(fp)) is None or d.get("fraud_locked") is True or any(int(d.get(k, 0) or 0) > 0 for k in ("infra_retries", "tech_retries", "logic_retries")))
+    active = sum(1 for fp in (sorted(bdir.glob("*.json")) if bdir.is_dir() else ()) if (d := _safe_read_dict(fp)) is None or d.get("fraud_locked") is True or (d.get("resolved") is not True and _breaker_retry_sum(d) > 0))
     return {"active_count": active, "fraud_lock_count": len(fraud_locks), "fraud_locks": fraud_locks}
+def collect_stage_runtime_summary(state_dir: Path, repo: Path) -> Dict[str, Any]:
+    sd_p, repo_p = Path(state_dir), Path(repo)
+    tasks, breakers = _collect_tasks(sd_p, repo_p, app=load_stage1_spec_approval(sd_p))[0], _collect_breakers(sd_p)
+    return {"active_task_count": len(tasks), "active_breaker_count": breakers["active_count"], "fraud_lock_count": breakers["fraud_lock_count"]}
+
+def _is_task_archivable(d: Dict[str, Any], fp: Path, tid: str, repo_p: Path, cleared: Set[str], holds: Dict[str, Any], wt_ok: bool, wt_paths: Set[str], main_real: str) -> bool:
+    wt_raw, br, mode = str(d.get("worktree_path") or "").rstrip("\r\n"), str(d.get("branch") or "").strip(), str(d.get("mode") or "").strip()
+    hold_tgt = str(fp) if (mode == "current_branch" or not wt_raw or os.path.realpath(wt_raw) == main_real) else wt_raw
+    if worktree_is_held(holds, hold_tgt, branch=br or None, task_id=tid) or _task_wt_live(d, wt_ok, wt_paths, main_real):
+        return False
+    if tid in cleared or str(d.get("status") or "").strip().lower() == "archived" or mode in ("isolated_worktree", "integrated_wave"):
+        return True
+    return mode != "current_branch" and ((bool(wt_raw) and not Path(os.path.realpath(wt_raw)).is_dir()) or _is_branch_merged(repo_p, br))
+
+def archive_closed_stage_state(state_dir: Path, repo: Path, *, stage_id: Optional[str] = None) -> Dict[str, Any]:
+    sd_p, repo_p = Path(state_dir), Path(repo)
+    tdir, bdir = sd_p / "tasks", sd_p / "breakers"
+    empty = lambda: {"archived": False, "archive_dir": None, "archived_tasks": [], "archived_breakers": [], "released_budgets": [], "preserved_fraud_locks": len(has_active_fraud_locks(sd_p))}
+    if not tdir.is_dir() and not bdir.is_dir():
+        return empty()
+    cleared, holds, (wt_ok, wt_paths, main_real) = _cleared_task_ids(sd_p), collect_state_holds(sd_p), _live_worktree_paths(repo_p)
+    elig_t = [(fp, str(d.get("task_id") or fp.stem).strip()) for fp in (sorted(tdir.glob("*.json")) if tdir.is_dir() else ()) if (d := _safe_read_dict(fp)) is not None and _is_task_archivable(d, fp, str(d.get("task_id") or fp.stem).strip(), repo_p, cleared, holds, wt_ok, wt_paths, main_real)]
+    arch_tids = {tid for _, tid in elig_t}
+    elig_b = [(fp, str(d.get("task_id") or fp.stem).strip()) for fp in (sorted(bdir.glob("*.json")) if bdir.is_dir() else ()) if (d := _safe_read_dict(fp)) is not None and d.get("fraud_locked") is False and (d.get("resolved") is True or _breaker_retry_sum(d) == 0 or str(d.get("task_id") or fp.stem).strip() in arch_tids)]
+    if not elig_t and not elig_b:
+        return empty()
+    raw_sid = (stage_id or "").strip() or str((load_stage1_spec_approval(sd_p) or {}).get("stage_id") or "").strip()
+    safe_sid = validate_safe_id("".join(c if c.isalnum() or c in "._-" else "-" for c in raw_sid).strip(".-")[:40] or "stage", "stage_id")
+    ts, n = utc_now().strftime("%Y%m%dT%H%M%SZ"), 1
+    dest = sd_p / "archive" / f"{safe_sid}-{ts}"
+    while dest.exists():
+        dest, n = sd_p / "archive" / f"{safe_sid}-{ts}-{n}", n + 1
+    released: List[str] = []
+    for sub_n, items in (("tasks", elig_t), ("breakers", elig_b)):
+        if not items:
+            continue
+        (dest / sub_n).mkdir(parents=True, exist_ok=True)
+        for fp, item_id in items:
+            shutil.move(str(fp), str(dest / sub_n / fp.name))
+            if sub_n == "tasks":
+                try:
+                    if release_task_budget(sd_p, validate_safe_id(item_id, "task_id")).get("released"):
+                        released.append(item_id)
+                except ValueError:
+                    continue
+    return {"archived": True, "archive_dir": str(dest), "archived_tasks": [t for _, t in elig_t], "archived_breakers": [b for _, b in elig_b], "released_budgets": released, "preserved_fraud_locks": len(has_active_fraud_locks(sd_p))}
 
 def build_status_report(repo: Path, policy: Dict[str, Any], state_dir: Path, *, home: Optional[Path] = None) -> Dict[str, Any]:
     repo_p, sd_p = Path(repo), Path(state_dir)
@@ -186,7 +265,7 @@ def build_status_report(repo: Path, policy: Dict[str, Any], state_dir: Path, *, 
     eff_lang, persona = _resolve_language(profile["language"]), profile["persona"]
     wf = load_workflow_state(sd_p) if (sd_p / "workflow_state.json").is_file() else {}
     app = load_stage1_spec_approval(sd_p)
-    tasks, tier = _collect_tasks(sd_p)
+    tasks, tier = _collect_tasks(sd_p, repo_p, app=app)
     stages, active_idx, completed, debug_active = _resolve_roadmap(wf, app, tier)
     prev_st = next((s for s in reversed(stages[:active_idx]) if s["status"] != "SKIPPED/S"), None)
     next_st = None if completed else next((s for s in stages[active_idx + 1 :] if s["status"] != "SKIPPED/S"), None)
@@ -200,13 +279,9 @@ def build_status_report(repo: Path, policy: Dict[str, Any], state_dir: Path, *, 
     except (OSError, json.JSONDecodeError, ValueError):
         pending_inbox = []
     breakers, app_d = _collect_breakers(sd_p), (app if isinstance(app, dict) else {})
-    spec_app = {
-        "status": str(app_d.get("status") or "not_started"), "stage_id": app_d.get("stage_id"),
-        "approved_files_count": len(app_d.get("spec_files_sha256") or {}), "pending_files_count": len(app_d.get("pending_spec_files") or []),
-        "has_visual_acc": bool(app_d.get("has_visual_acc", False)), "visual_acc_ids": list(app_d.get("visual_acc_ids") or []),
-    }
+    spec_app = {"status": str(app_d.get("status") or "not_started"), "stage_id": app_d.get("stage_id"), "approved_files_count": len(app_d.get("spec_files_sha256") or {}), "pending_files_count": len(app_d.get("pending_spec_files") or []), "has_visual_acc": bool(app_d.get("has_visual_acc", False)), "visual_acc_ids": list(app_d.get("visual_acc_ids") or [])}
     return {
-        "schema_version": "2.2", "repo": str(repo_p), "repo_name": repo_p.name, "state_dir": str(sd_p),
+        "schema_version": "2.3", "repo": str(repo_p), "repo_name": repo_p.name, "state_dir": str(sd_p),
         "autonomy_mode": str((policy.get("autonomy") or {}).get("mode") or "A2").strip().upper(),
         "tier": tier or "M", "completed": completed, "debug_active": debug_active,
         "profile": profile, "effective_language": eff_lang, "stages": stages,
@@ -233,11 +308,10 @@ def render_status_markdown(report: Dict[str, Any]) -> str:
         *([f"  - *{cur['glossary_note']}*"] if cur.get("glossary_note") else []),
         "", "## Gates (`V0`-`V4`)", "| Gate | Status | Phase / Backend | Commit |", "| --- | --- | --- | --- |",
     ]
-    for rigor in RIGOR_ORDER:
-        g = (report.get("gates_v0_v4") or {}).get(rigor) or {}
-        pb = " / ".join(x for x in (g.get("phase"), g.get("backend")) if x) or "-"
-        sha = str(g.get("commit_sha") or "-")
-        lines.append(f"| `{rigor}` | `{g.get('status', 'NOT_RUN')}` | `{pb}` | `{sha if sha in ('-', 'UNBORN') else sha[:8]}` |")
+    lines.extend(
+        f"| `{rigor}` | `{g.get('status', 'NOT_RUN')}` | `{' / '.join(x for x in (g.get('phase'), g.get('backend')) if x) or '-'}` | `{sha if (sha := str(g.get('commit_sha') or '-')) in ('-', 'UNBORN') else sha[:8]}` |"
+        for rigor in RIGOR_ORDER for g in ((report.get("gates_v0_v4") or {}).get(rigor) or {},)
+    )
     lines.extend([
         "", "## Runtime Signals",
         f"- **Active Tasks:** `{report.get('active_task_count', 0)}` | **Pending Inbox:** `{report.get('pending_inbox_count', 0)}` | **Active Breakers:** `{report.get('active_breaker_count', 0)}` | **Fraud Locks:** `{report.get('fraud_lock_count', 0)}`",

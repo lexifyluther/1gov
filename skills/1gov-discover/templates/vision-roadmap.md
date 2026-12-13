@@ -1,7 +1,4 @@
 <!-- Distilled from bmad-code-org/BMAD-METHOD (MIT); see THIRD_PARTY_NOTICES.md -->
-<!-- Anti-BDUF Vision & Milestone Roadmap template for docs/PROJECT-OVERVIEW.md (stage1/discover).
-     Altitude rule: Capture ONLY cross-milestone outcomes, invariants, Non-Goals, high-uncertainty unknowns,
-     and vertical milestones (MS-*). Do NOT author REQ-*, DES-*, TASK-*, schemas, or file lists here. -->
 
 # Project Overview & Roadmap: <Project / Initiative Name>
 
@@ -9,6 +6,8 @@
 - **Project Mode:** `greenfield` | `brownfield`
 - **Stakes:** `personal` | `internal` | `public_launch` | `regulated`
 - **Autonomy Mode (`.1gov/policy.yaml`):** `A1` | `A2` | `A3` | `A4`
+- **Prevention Tier (`prevention_tier`, `LAW-09.1`):** `tier1_api_type` | `tier2_zero_token_lint` | `tier3_automated_test` | `tier4_prose_only` *(mandatory order: `tier1_api_type > tier2_zero_token_lint > tier3_automated_test > tier4_prose_only`; `tier4_prose_only` forbidden whenever code/spec/verification logic is affected)*
+- **Pure-Doc Deliverable (`pure_doc_deliverable` / `tier4_justification`):** `false` *(set `true` + `<10..160 char non-boilerplate rationale>` ONLY for pure-doc deliverables with zero code/spec/verification logic)*
 
 ## 1. Problem, Users & Vision
 
@@ -19,26 +18,23 @@
 
 ## 2. Measurable Success Criteria (`SC-*`) & Counter-Metrics
 
-<!-- Every SC-* MUST be technology-agnostic and objectively measurable. Pair each with a Counter-Metric
-     that prevents gaming the primary metric (e.g., speed gained by dropping accuracy or skipping safety). -->
-
 | ID | Measurable Outcome | Baseline | Passable Floor | Target | Verification Signal | Counter-Metric |
 | --- | --- | --- | --- | --- | --- | --- |
 | SC-001 | <Observable user or system outcome with numeric bound> | <Current or N/A> | <Minimum to ship> | <Goal> | <How & where measured> | <Guardrail metric> |
 
 ## 2b. Owner Must-Have Intent (`INT-*`)
 
-<!-- Capture every explicit Owner requirement, workflow, or visual modality VERBATIM so downstream SDD specs
-     and builds cannot silently drop or downgrade it (enforced by Gate V0 and convergence intent audit). -->
-
 | ID | Owner Verbatim Intent | Target Milestone | Required Modality / Form | Non-Negotiable? |
 | --- | --- | --- | --- | --- |
 | INT-001 | <Exact Owner-stated must-have behavior, workflow, or visual interaction form> | MS-01 | <e.g., interactive visual canvas / CLI flag / API webhook> | `yes` |
 
-## 3. Non-Negotiable Invariants (`INV-*`)
+## 2c. Source-Clause Coverage Ledger *(optional — include when decomposing an audit, defect log, or multi-clause spec)*
 
-<!-- Binary pass/fail rules inherited by EVERY milestone (auth/isolation, data integrity, legal, safety).
-     Omit generic boilerplate NFRs. A graded quality belongs in SC-*, not INV-*. -->
+| Source Clause | Status / Kind | Mapped Intent | Target Milestone | Primary Prevention Tier | Closure Criterion |
+| --- | --- | --- | --- | --- | --- |
+| `<CL-01>` | `OPEN` | `INT-001` | `MS-01` | `tier2_zero_token_lint` | <Atomic verifiable closure condition; omit table for simple `INT-*`-only projects> |
+
+## 3. Non-Negotiable Invariants (`INV-*`)
 
 - **INV-001 — <Short Handle>:** <Exact always-true or never-violated rule.>
 
@@ -53,19 +49,11 @@
 
 ## 5. Assumptions & High-Uncertainty Unknowns (`UNK-*`)
 
-<!-- Unconfirmed reversible defaults carry [ASSUMPTION]. High-uncertainty technical/domain unknowns
-     carry [SPIKE-REQUIRED] and route to a time-boxed throwaway Spike in stage1/explore before design lock. -->
-
 | ID | Assumption or Unknown | Tag | Blocks Milestone | Time-Boxed Spike / Resolution Criterion |
 | --- | --- | --- | --- | --- |
 | UNK-001 | <Concrete unverified claim or technical unknown> | `[ASSUMPTION]` \| `[SPIKE-REQUIRED]` | MS-01 | <Pass/fail question answered before Stage 1.3 design lock> |
 
 ## 6. High-Level Milestone Roadmap (`MS-*`) — Anti-BDUF
-
-<!-- Rolling-wave discipline: Each MS-* is ONE cohesive vertical capability verifiable on its own.
-     If describing a milestone needs "and" joining two independent capabilities, split it.
-     Never create standalone setup, migration, or rollout milestones — fold them into the first MS-* needing them.
-     Only the active milestone is expanded into REQ/DES/TASK in stage1/plan. -->
 
 | Milestone | Cohesive Vertical Capability (1 Outcome) | Moves `SC-*` | Depends On | End-of-Milestone Verification Signal |
 | --- | --- | --- | --- | --- |
@@ -75,10 +63,3 @@
 - **First Milestone Selected:** `MS-01` — <1-line sequencing rationale>.
 - **Saved Stage Notes** *(park single-milestone details verbatim here without expanding prematurely)*:
   - `MS-01`: <Detail saved for Stage 1.3 planning>
-
-<!-- Discovery Done-When Check (verify via `1gov gate run --rigor V0 --phase discover` before sealing discover_packet):
-     1. >=1 measurable SC-* (with Baseline, Passable Floor, Target, Verification Signal & Counter-Metric), >=1 INV-*, >=1 NG-*, >=1 MS-*.
-     2. >=1 verbatim INT-* entry in the Owner Must-Have Intent table locking required visual/interaction modality.
-     3. Every high-uncertainty technical unknown flagged [SPIKE-REQUIRED] before architecture lock.
-     4. Milestone roadmap stays strictly high-level (zero REQ-*, DES-*, TASK-*, schemas, or file trees).
-     5. All Red-Line / regulated calls explicitly ratified (never silently guessed). -->

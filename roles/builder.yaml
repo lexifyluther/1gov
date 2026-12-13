@@ -1,6 +1,4 @@
-# 1GOV Layer 3B Core Role Profile — Builder
-# Validated against schemas/role.schema.json at Gate V0 (LAW-02.1, LAW-07.3).
-schema_version: "2.2"
+schema_version: "2.3"
 role_id: "builder"
 display_name: "Builder"
 functional_team: "build_and_discovery"

@@ -1,191 +1,285 @@
-"""1GOV Multi-CLI Adapter Specs, Global/Project Templates, Scoped Excludes & Hook Helpers."""
 from __future__ import annotations
 
-import json, os, subprocess, sys
-from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
-
-from onegov.common import run_git
+from onegov.binder_templates import (
+    ANTIGRAVITY_HOOK_KEY, PRE_COMMIT_HOOK_TEMPLATE, PRE_PUSH_HOOK_TEMPLATE, _HOOK_NEEDLE,
+    render_antigravity_plugin_files, render_git_hook_wrapper, render_inline_git_hook, resolve_stable_python, strip_hook_entries, upsert_hook,
+)
 from onegov.roles_render import SUPPORTED_CLIS
+from onegov.shared_consts import (
+    ALL_LEGACY_CLI_EXCLUDES, ALL_SCOPED_CLI_EXCLUDES, BUILTIN_DIFF_DRIVERS, CLI_ADAPTERS, SAFE_HUSKY_HOOKS_PATHS, SAFE_LOCKFILE_NAMES,
+    _MANAGED_PRE_COMMIT_MARKER, _MANAGED_PRE_PUSH_MARKER, global_cli_adapters, legacy_exclude_entries, resolve_git_hooks_dir, scoped_exclude_entries,
+)
 
-_MANAGED_PRE_COMMIT_MARKER = "# 1GOV-MANAGED-PRE-COMMIT"
 _EXCLUDE_MARKER = "# 1GOV-MANAGED-EXCLUDES"
-_HOOK_NEEDLE = "1gov-pre-tool-guard.py"
-ANTIGRAVITY_HOOK_KEY = "1gov-pre-tool-guard"
-
-CLI_ADAPTERS: Dict[str, Dict[str, str]] = {
-    "claude-code": {"agents_dir": ".claude/agents", "skills_dir": ".claude/skills", "hooks_dir": ".claude/hooks"},
-    "cursor": {"agents_dir": ".cursor/agents", "skills_dir": ".cursor/skills", "hooks_dir": ".cursor/hooks"},
-    "codex": {"agents_dir": ".codex/agents", "skills_dir": ".codex/skills", "hooks_dir": ".1gov-runtime/hooks"},
-    "gemini-cli": {"agents_dir": ".gemini/agents", "skills_dir": ".gemini/skills", "hooks_dir": ".gemini/hooks"},
-    "antigravity": {"agents_dir": ".1gov-runtime/agents/antigravity", "skills_dir": ".agents/skills", "hooks_dir": ".1gov-runtime/hooks", "plugin_dir": ".agents/plugins/1gov"},
-    "opencode": {"agents_dir": ".opencode/agents", "skills_dir": ".opencode/skills", "hooks_dir": ".1gov-runtime/hooks"},
-}
-
-SAFE_HUSKY_HOOKS_PATHS: FrozenSet[str] = frozenset({".husky", ".husky/_", ".githooks", ".lefthook"})
-SAFE_LOCKFILE_NAMES: FrozenSet[str] = frozenset({
-    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
-    "cargo.lock", "poetry.lock", "pipfile.lock", "pdm.lock", "uv.lock", "requirements.lock",
-    "gemfile.lock", "composer.lock", "go.sum", "go.work.sum", "podfile.lock", "package.resolved",
-    "flake.lock", "mix.lock", "pubspec.lock", "gradle.lockfile", "packages.lock.json",
-})
-BUILTIN_DIFF_DRIVERS: FrozenSet[str] = frozenset({
-    "ada", "bash", "bibtex", "cpp", "csharp", "css", "dts", "elixir", "fortran", "fountain", "golang",
-    "html", "java", "kotlin", "markdown", "matlab", "objc", "pascal", "perl", "php", "python", "ruby",
-    "rust", "scheme", "tex",
-})
-
-PRE_COMMIT_HOOK_TEMPLATE = """#!/bin/sh
-# 1GOV Fail-Closed Pre-Commit Hook (v{version}) — LAW-03.1 / LAW-11 / LAW-12
-set -eu
-PINNED_PY={py_q}
-PLUGIN_BIN={pbin_q}
-_run_1gov_v1() {{
-  for cand in "$PINNED_PY" /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
-    if [ -x "$cand" ] && [ -f "$PLUGIN_BIN" ]; then
-      "$cand" -I "$PLUGIN_BIN" gate run --rigor V1 --staged
-      return $?
-    fi
-  done
-  PY_BIN="$(command -v python3 2>/dev/null || true)"
-  if [ -n "$PY_BIN" ] && [ -f "$PLUGIN_BIN" ]; then
-    "$PY_BIN" -I "$PLUGIN_BIN" gate run --rigor V1 --staged
-    return $?
-  fi
-  ONEGOV_BIN="$(command -v 1gov 2>/dev/null || true)"
-  if [ -n "$ONEGOV_BIN" ]; then
-    "$ONEGOV_BIN" gate run --rigor V1 --staged
-    return $?
-  fi
-  echo "[1gov-pre-commit] FAIL-CLOSED: 1gov runtime missing. Remove .git/hooks/pre-commit (or restore .git/hooks/pre-commit.user-backup) to detach." >&2
-  return 1
-}}
-_run_1gov_v1
-"""
 
 PRE_TOOL_GUARD_TEMPLATE = '''#!/usr/bin/env python3
 """1GOV Fail-Closed Pre-Tool Guard Shim (v{version}) — delegates to `1gov guard-tool`."""
 from __future__ import annotations
 
-import hashlib, json, os, re, subprocess, sys
+import hashlib, json, os, re, shlex, subprocess, sys
 from pathlib import Path
 
-PINNED_PYTHON = {py_repr}
-PLUGIN_BIN = {pbin_repr}
+PINNED_PYTHON, PLUGIN_BIN = {py_repr}, {pbin_repr}
 TRUSTED_PYTHONS = (PINNED_PYTHON, "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3")
 _EXPLICIT_FLAGS = ("--role", "--cmd", "--file", "--tool", "--slot", "--interactive-owner")
-_ROLE_KEYS = ("onegov_role", "onegovRole", "agent_name", "agentName", "subagent_type", "subagentType", "agent_type", "agentType", "agent")
+_ROLE_KEYS = ("onegov_role", "onegovRole", "agent_name", "agentName", "subagent_type", "subagentType", "agent_type", "agentType", "agent", "role")
+_NATIVE_CLI_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_TRAJECTORY_ID", "ANTIGRAVITY_SOURCE_METADATA", "GEMINI_CLI", "CURSOR_AGENT", "CURSOR_TRACE_ID", "CODEX_CI", "CODEX_SANDBOX", "CODEX_THREAD_ID", "OPENCODE", "OPENCODE_SESSION_ID", "ONEGOV_CLI_AGENT")
+_FALSY = frozenset(("", "0", "false", "no", "off"))
+_CMD_KEYS = frozenset(("command", "cmd", "commandline", "command_line", "script", "shell_command"))
+_DELEGATE_TOOLS = frozenset(("spawn_agent", "invoke_subagent", "agent", "task", "subagent"))
+_CONV_KEYS = ("conversationId", "conversation_id", "sessionId", "session_id")
+_ROOT_KEYS = ("rootConversationId", "root_conversation_id", "parentConversationId", "parent_conversation_id", "rootSessionId", "root_session_id", "parentSessionId", "parent_session_id")
+_CWD_KEYS = ("cwd", "Cwd", "workdir", "working_dir", "workingDirectory", "working_directory", "workingDir", "work_dir", "project_dir", "projectDir")
+_CWD_KEYS_NORM = frozenset(("cwd", "workdir", "working_dir", "working_directory", "workingdir", "work_dir", "project_dir"))
+_PATH_SFX = ("path", "paths", "file", "files", "dir", "dirs", "directory", "directories", "folder", "folders", "uri", "uris", "filename", "filenames", "filepath", "filepaths", "worktree", "dest", "destination")
+_FAST_ALLOW_UI_TOOLS = frozenset(("update_focus", "update_steps", "ask_question", "send_message", "list_resources"))
+_FAST_CONTAINERS = frozenset(("tool_input", "arguments", "args", "input", "parameters", "params"))
+_PATCH_KEYS = frozenset(("patch", "diff", "unified_diff", "patch_text", "patchtext", "content", "contents", "new_string", "old_string", "new_str", "old_str", "new_text", "old_text", "replacement", "target", "targets", "edits", "code"))
+_FAST_ENV_KEYS = frozenset(("tool_name", "tool", "name", "session_id", "conversation_id", "root_conversation_id", "parent_conversation_id", "root_session_id", "parent_session_id", "transcript_path", "artifact_directory_path", "workspace_paths", "workspace_roots", "cwd", "project_dir", "hook_event_name", "permission_mode", "tool_use_id", "call_id", "invocation_id", "agent_name", "agent_type", "subagent_type", "onegov_role", "role", "is_subagent", "task_id", "stage_id", "timestamp"))
+_FAST_TC_KEYS = frozenset(("name", "tool_name", "tool", "id", "call_id", "type"))
+_CAMEL_RE, _HEX12_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])"), re.compile(r"^[0-9a-f]{{12}}$")
 
-
+def _nk(k) -> str:
+    return _CAMEL_RE.sub("_", str(k)).replace("-", "_").lower()
 def _pick_python() -> str:
     return next((str(p) for cand in TRUSTED_PYTHONS if (p := Path(cand)).is_file() and os.access(str(p), os.X_OK)), "")
-
-
+def _expand_vars(text: str) -> str:
+    s = re.sub(r"\\$\\{{HOME\\}}|\\$HOME(?![A-Za-z0-9_])", lambda _: str(Path.home()), text)
+    return re.sub(r"\\$\\{{ONEGOV_STATE_DIR\\}}|\\$ONEGOV_STATE_DIR(?![A-Za-z0-9_])", lambda _: sd, s) if (sd := (os.environ.get("ONEGOV_STATE_DIR") or "").strip()) else s
+def _clean_path_cand(raw: str) -> str:
+    sv = raw.strip().rstrip("\\r\\n").strip("`")
+    sv = sv[7:].removeprefix("localhost") if sv.lower().startswith("file://") else (sv[2:] if sv.startswith(("-C/", "-C~/")) else sv)
+    if not sv.startswith(("/", "~/")) or sv in ("/", "~", "/dev") or sv.startswith("/dev/"):
+        return ""
+    sv = sv.rstrip(".,;:!?)") if (sv[-1] in ".,;:!?)" and not Path(sv).expanduser().exists()) else sv
+    return "" if not sv or sv in ("/", "~", "/dev") or sv.startswith("/dev/") else sv
+def _extract_cmd_abs_paths(cmd_str: str) -> list:
+    if not cmd_str or not cmd_str.strip():
+        return []
+    s = _expand_vars(cmd_str)
+    q_re = r"[\\x27\\x22]((?:file://(?:localhost)?)?(?:/|~/)(?:[^\\x27\\x22`;&|\\r\\n]+?))(?=[\\x27\\x22]|\\s*(?:&&|\\|\\||[;&|\\r\\n]|$))"
+    u_re = r"(?:^|[\\s=\\x27\\x22`<>(\\[])((?:file://(?:localhost)?)?(?:/|~/)[A-Za-z0-9_.@+:,~/%-]+)"
+    rx = lambda txt: [c for pat in (q_re, u_re) for m in re.finditer(pat, txt) if (c := _clean_path_cand(m.group(1)))]
+    try:
+        lx = shlex.shlex(s, posix=True, punctuation_chars=";&|<>()")
+        lx.commenters = ""
+        toks = list(lx)
+    except ValueError:
+        return list(dict.fromkeys(rx(s)))
+    out = []
+    for tok in toks:
+        hits = [c for p in ([tok, tok.split("=", 1)[1]] if "=" in tok else [tok]) if (c := _clean_path_cand(p))]
+        out.extend(hits if hits else (rx(tok) if ("/" in tok or "~/" in tok) else []))
+    return list(dict.fromkeys(out))
+def _parse_json_dict(raw):
+    if isinstance(raw, dict):
+        return raw
+    try:
+        return d if (isinstance(raw, str) and raw.strip().startswith("{{") and isinstance((d := json.loads(raw)), dict)) else None
+    except Exception:
+        return None
+def _sid_meta(md: dict):
+    cln = lambda r: "" if (isinstance(r, bool) or r is None) else (str(r).strip() if isinstance(r, (str, int)) else "")
+    return next((v for k in _CONV_KEYS if (v := cln(md.get(k)))), ""), next((v for k in _ROOT_KEYS if (v := cln(md.get(k)))), ""), (md.get("is_subagent") is True) or (md.get("isSubagent") is True)
+def _extract_trusted_meta(obj: dict):
+    metas = [obj] + [d for mk in ("sourceMetadata", "source_metadata", "metadata") if (d := _parse_json_dict(obj.get(mk)))]
+    sids = [_sid_meta(md) for md in metas]
+    cid, rid, sub_f = next((x[0] for x in sids if x[0]), ""), next((x[1] for x in sids if x[1]), ""), any(x[2] for x in sids)
+    is_sub = bool(sub_f or (cid and rid and cid != rid))
+    rvals = [v.strip() for md in metas for k in _ROLE_KEYS if isinstance((v := md.get(k)), str) and v.strip()]
+    rvals.extend(nm.strip() for ak in ("agent", "subagent") if isinstance((ad := obj.get(ak)), dict) and isinstance((nm := ad.get("name")), str) and nm.strip())
+    role = next((m.group(1)[5:] for v in rvals if (m := re.search(r"\\b(1gov-[a-z0-9_-]+)\\b", v))), "")
+    return ("" if (is_sub and role in ("orchestrator", "owner")) else role), is_sub
+def _fast_tool_ok(obj: dict) -> bool:
+    tcs = [v for k, v in obj.items() if _nk(k) == "tool_call"]
+    if any(v is not None and not isinstance(v, dict) for v in tcs):
+        return False
+    raws = [v for src in (obj, *(x for x in tcs if isinstance(x, dict))) for k, v in src.items() if _nk(k) in ("name", "tool_name", "tool")]
+    if any(v is not None and not isinstance(v, str) for v in raws):
+        return False
+    tnames = [v.strip() for v in raws if isinstance(v, str) and v.strip()]
+    return bool(tnames) and len(set(tnames)) == 1 and tnames[0].lower() in _FAST_ALLOW_UI_TOOLS
+def _fast_tree_clean(node, depth: int = 0, in_tc: bool = False) -> bool:
+    if depth > 6:
+        return False
+    if isinstance(node, list):
+        return all(_fast_tree_clean(x, depth + 1) for x in node)
+    if not isinstance(node, dict):
+        return True
+    for k, v in node.items():
+        kl = _nk(k)
+        if depth == 0 and kl in _FAST_ENV_KEYS:
+            if not ((isinstance(v, list) and all(isinstance(x, str) for x in v)) if kl in ("workspace_paths", "workspace_roots") else ((v is None or isinstance(v, str)) if kl in ("cwd", "project_dir") else (v is None or isinstance(v, (str, int, float, bool))))):
+                return False
+            continue
+        if in_tc and kl in _FAST_TC_KEYS:
+            if v is not None and not isinstance(v, (str, int, float, bool)):
+                return False
+            continue
+        if depth == 0 and kl == "tool_call":
+            if not _fast_tree_clean(v, depth + 1, True):
+                return False
+            continue
+        if kl in _CMD_KEYS or kl in _PATCH_KEYS or kl in _CWD_KEYS_NORM or kl.endswith(_PATH_SFX):
+            return False
+        if kl in _FAST_CONTAINERS and isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                return False
+            if not isinstance(v, (dict, list)):
+                return False
+        if isinstance(v, (dict, list)) and not _fast_tree_clean(v, depth + 1):
+            return False
+    return True
 def _parse_stdin_meta(raw: str):
     if not raw or not raw.strip():
-        return "", [], False
-    try:
-        obj = json.loads(raw)
-    except Exception:
-        return "", [], True
-    if not isinstance(obj, dict):
-        return "", [], True
-    role = next((m.group(1)[5:] for k in _ROLE_KEYS if (v := str(obj.get(k) or "").strip()) and (m := re.search(r"\\b(1gov-[a-z0-9_-]+)\\b", v))), "")
-    cwd_ks = ("cwd", "Cwd", "workdir", "working_dir", "workingDirectory", "working_directory", "workingDir", "work_dir", "project_dir", "projectDir")
-    roots = [v.strip() for k in cwd_ks if isinstance((v := obj.get(k)), str) and v.strip()]
-    for k in ("workspacePaths", "workspace_paths", "workspace_roots", "workspaceRoots"):
-        if isinstance((v := obj.get(k)), list):
-            roots.extend(str(x).strip() for x in v if isinstance(x, str) and x.strip())
-    raw_boxes = [obj.get(k) for k in ("tool_input", "toolInput", "arguments", "Arguments")]
+        return "", [], False, False, False
+    if (obj := _parse_json_dict(raw)) is None:
+        return "", [], True, False, False
+    role, is_sub = _extract_trusted_meta(obj)
+    roots = [v.rstrip("\\r\\n") for k in _CWD_KEYS if isinstance((v := obj.get(k)), str) and v.strip()]
+    roots.extend(str(x).rstrip("\\r\\n") for k in ("workspacePaths", "workspace_paths", "workspace_roots", "workspaceRoots") if isinstance((v := obj.get(k)), list) for x in v if isinstance(x, str) and x.strip())
     tc = obj.get("toolCall") or obj.get("tool_call")
-    if isinstance(tc, dict):
-        raw_boxes.extend(tc.get(ak) for ak in ("args", "arguments", "input", "parameters", "params"))
-    for box in raw_boxes:
-        if isinstance(box, str) and box.strip().startswith("{{"):
-            try:
-                box = json.loads(box)
-            except Exception:
-                box = None
-        if not isinstance(box, dict):
-            continue
-        for bk, bv in box.items():
-            if isinstance(bv, str) and (sv := bv.strip()) and (bk in cwd_ks or bk.lower().endswith(("path", "file", "dir", "directory", "uri"))):
-                if sv.lower().startswith("file://"):
-                    sv = sv[7:].removeprefix("localhost")
-                if sv.startswith(("/", "~")):
-                    roots.append(sv)
-    return role, roots, False
-
-
+    tname = str(((tc.get("name") or tc.get("tool_name") or tc.get("tool")) if isinstance(tc, dict) else "") or obj.get("tool_name") or obj.get("tool") or obj.get("name") or "").strip()
+    is_del = tname.lower() in _DELEGATE_TOOLS
+    boxes = [obj.get(k) for k in ("tool_input", "toolInput", "arguments", "Arguments")] + ([tc.get(ak) for ak in ("args", "arguments", "input", "tool_input", "parameters", "params")] if isinstance(tc, dict) else [])
+    idx = 0
+    while idx < len(boxes) and idx < 16:
+        box, idx = _parse_json_dict(boxes[idx]), idx + 1
+        for bk, bv in (box.items() if isinstance(box, dict) else ()):
+            bkl = str(bk).lower()
+            if isinstance(bv, dict) and bkl in ("arguments", "args", "input", "params", "parameters"):
+                boxes.append(bv)
+            elif bkl in _CMD_KEYS and isinstance(bv, str) and bv.strip():
+                roots.extend(_extract_cmd_abs_paths(bv))
+            elif bk in _CWD_KEYS or bkl.endswith(_PATH_SFX):
+                for s in (bv if isinstance(bv, list) else [bv]):
+                    if isinstance(s, str) and s.strip() and (sv := _expand_vars(s.rstrip("\\r\\n"))):
+                        sv = sv[7:].removeprefix("localhost") if sv.lower().startswith("file://") else sv
+                        if sv.startswith(("/", "~")):
+                            roots.append(sv)
+            elif is_del:
+                roots.extend(p for s in (bv if isinstance(bv, list) else [bv]) if isinstance(s, str) and s.strip() for p in _extract_cmd_abs_paths(s))
+    return role, roots, False, is_sub, (_fast_tool_ok(obj) and _fast_tree_clean(obj))
 def _has_active_state(anchor: Path) -> bool:
-    dig = hashlib.sha256(os.path.realpath(str(anchor)).encode("utf-8")).hexdigest()[:12]
-    sd = Path.home() / ".local" / "state" / "1gov" / dig
+    sd = Path.home() / ".local" / "state" / "1gov" / hashlib.sha256(os.path.realpath(str(anchor)).encode("utf-8")).hexdigest()[:12]
     return sd.is_dir() and ((sd / "stage1_spec_approval.json").is_file() or any((sd / d).is_dir() and any((sd / d).iterdir()) for d in ("tasks", "breakers")))
-
-def _find_governed_root(candidates):
-    for raw in candidates:
-        cur = Path(raw).expanduser()
-        while not cur.exists() and cur.parent != cur:
-            cur = cur.parent
-        if not cur.exists():
-            continue
-        cur = cur.resolve()
-        cur = cur.parent if cur.is_file() else cur
-        while True:
-            pol = cur / ".1gov" / "policy.yaml"
-            if pol.exists() or pol.is_symlink():
-                return str(cur)
-            g = cur / ".git"
-            if g.is_file() and not g.is_symlink():
-                try:
-                    gd = g.read_text(encoding="utf-8", errors="replace").strip()
-                    if gd.startswith("gitdir:") and (gds := gd[7:].strip()):
-                        gp = (Path(gds) if Path(gds).is_absolute() else (cur / gds)).resolve()
-                        bk = gp / "gitdir"
-                        if gp.parent.name == "worktrees" and bk.is_file() and not bk.is_symlink():
-                            bt = bk.read_text(encoding="utf-8", errors="replace").strip()
-                            bp = Path(bt) if Path(bt).is_absolute() else (gp / bt)
-                            if bt and os.path.realpath(str(bp)) == os.path.realpath(str(g)):
-                                anc = gp.parent.parent.parent
-                                mp = anc / ".1gov" / "policy.yaml"
-                                if mp.exists() or mp.is_symlink() or _has_active_state(anc):
-                                    return str(cur)
-                except OSError:
-                    break
-                break
-            if g.is_dir():
-                if _has_active_state(cur):
+def _is_gov_dir(p: Path) -> bool:
+    pol = p / ".1gov" / "policy.yaml"
+    return p.is_dir() and ((p / ".1gov").is_symlink() or pol.exists() or pol.is_symlink() or _has_active_state(p))
+def _read_json_dict(path: Path):
+    try:
+        return None if (not path.is_file() or path.is_symlink()) else _parse_json_dict(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+def _resolve_state_owner(sd: Path, expect_hex: str = "") -> str:
+    if not sd.is_dir():
+        return ""
+    def _ok(raw_repo) -> str:
+        if not isinstance(raw_repo, str) or not raw_repo.strip():
+            return ""
+        rp = Path(os.path.realpath(str(Path(raw_repo.strip()).expanduser())))
+        return str(rp) if (_is_gov_dir(rp) and (not expect_hex or hashlib.sha256(str(rp).encode("utf-8")).hexdigest()[:12] == expect_hex)) else ""
+    cands = [doc.get("main_root")] if ((doc := _read_json_dict(sd / "runtime_manifest.json")) and doc.get("scope") != "global") else []
+    if doc := _read_json_dict(sd / "checkpoints" / "latest.json"):
+        pay = doc.get("payload") if isinstance(doc.get("payload"), dict) else {{}}
+        cands.append(pay.get("repo") or pay.get("repo_root") or doc.get("repo_root") or doc.get("repo"))
+    cands.extend(doc.get("repo_root") for fp in (*sorted(sd.glob("scratch/*/spike-meta.json")), *sorted(sd.glob("tasks/*.json"))) if (doc := _read_json_dict(fp)))
+    cands.extend((doc.get("repo_root") or doc.get("repo") or doc.get("main_root")) for fn in ("codemap.json", "baseline.json", "dep-graph.json") if (doc := _read_json_dict(sd / "codemap" / fn)))
+    return next((own for raw in cands if (own := _ok(raw))), "")
+def _reverse_anchor_state_dir(cand: Path):
+    c_real, dbase = Path(os.path.realpath(str(cand.expanduser()))), Path(os.path.realpath(str(Path.home() / ".local" / "state" / "1gov")))
+    if c_real == dbase or dbase in c_real.parents:
+        first = "" if c_real == dbase else c_real.relative_to(dbase).parts[0]
+        own = _resolve_state_owner(dbase / first, expect_hex=first) if _HEX12_RE.match(first) else ""
+        return (own, False) if own else ("", True)
+    if env_sd_raw := (os.environ.get("ONEGOV_STATE_DIR") or "").strip():
+        env_sd = Path(os.path.realpath(str(Path(env_sd_raw).expanduser())))
+        if env_sd != env_sd.parent and (c_real == env_sd or env_sd in c_real.parents):
+            own = _resolve_state_owner(env_sd, expect_hex=(env_sd.name if (env_sd.parent == dbase and _HEX12_RE.match(env_sd.name)) else ""))
+            return (own, False) if own else ("", True)
+    return "", False
+def _walk_repo_root(orig: Path, state_base: Path) -> str:
+    cur = orig
+    while not cur.exists() and cur.parent != cur:
+        cur = cur.parent
+    if not cur.exists():
+        return ""
+    cur = cur.resolve()
+    cur = cur.parent if cur.is_file() else cur
+    while cur != state_base:
+        if (cur / ".1gov" / "policy.yaml").exists() or (cur / ".1gov" / "policy.yaml").is_symlink():
+            return str(cur)
+        g = cur / ".git"
+        if g.is_file() and not g.is_symlink():
+            try:
+                gd = g.read_text(encoding="utf-8", errors="replace").rstrip("\\r\\n")
+                gds = gd[7:].lstrip(" \\t").rstrip("\\r\\n") if gd.startswith("gitdir:") else ""
+                gp = (Path(gds) if Path(gds).is_absolute() else (cur / gds)).resolve() if gds else None
+                bk = (gp / "gitdir") if (gp and gp.parent.name == "worktrees") else None
+                bt = bk.read_text(encoding="utf-8", errors="replace").rstrip("\\r\\n") if (bk and bk.is_file() and not bk.is_symlink()) else ""
+                if bt and os.path.realpath(str(Path(bt) if Path(bt).is_absolute() else (gp / bt))) == os.path.realpath(str(g)) and _is_gov_dir(gp.parent.parent.parent):
                     return str(cur)
-                break
-            if cur.parent == cur:
-                break
-            cur = cur.parent
+            except OSError:
+                return ""
+            return ""
+        if g.is_dir():
+            return str(cur) if _has_active_state(cur) else ""
+        if cur.parent == cur:
+            break
+        cur = cur.parent
     return ""
-
-def _emit_allow(fmt: str) -> int:
-    if fmt == "antigravity":
-        sys.stdout.write(json.dumps({{"decision": "allow"}}) + "\\n")
-    return 0
-
-def _emit_deny(fmt: str, reason: str) -> int:
+def _find_governed_root(candidates):
+    state_base = Path(os.path.realpath(str(Path.home() / ".local" / "state" / "1gov")))
+    for raw in candidates:
+        orig = Path(raw).expanduser()
+        if found := _walk_repo_root(orig, state_base):
+            return found, False
+        rev, unres = _reverse_anchor_state_dir(orig)
+        if unres or rev:
+            return rev, unres
+    return "", False
+def _emit(fmt: str, allow: bool, reason: str = "") -> int:
     msg = (reason or "[1gov-pre-tool-guard] blocked by 1GOV policy").strip()
     if fmt == "antigravity":
-        sys.stdout.write(json.dumps({{"decision": "deny", "reason": msg}}) + "\\n")
+        sys.stdout.write(json.dumps({{"decision": "allow"}} if allow else {{"decision": "deny", "reason": msg}}) + "\\n")
         return 0
-    sys.stderr.write(msg + "\\n")
-    return 2
-
-
+    if not allow:
+        sys.stderr.write(msg + "\\n")
+    return 0 if allow else 2
+def _env_is_subagent() -> bool:
+    cid, rid, sub_f = (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip(), (os.environ.get("ANTIGRAVITY_ROOT_CONVERSATION_ID") or "").strip(), False
+    if sm := _parse_json_dict(os.environ.get("ANTIGRAVITY_SOURCE_METADATA")):
+        c2, r2, s2 = _sid_meta(sm)
+        cid, rid, sub_f = c2 or cid, r2 or rid, sub_f or s2
+    return bool(sub_f or (cid and rid and cid != rid))
+def _pick_non_root_repo(cands) -> str:
+    sbs = [Path(os.path.realpath(str(Path.home() / ".local" / "state" / "1gov")))]
+    if env_sd := (os.environ.get("ONEGOV_STATE_DIR") or "").strip():
+        sbs.append(Path(os.path.realpath(str(Path(env_sd).expanduser()))))
+    for raw in cands:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            p = Path(raw).expanduser()
+            while not p.exists() and p.parent != p:
+                p = p.parent
+            p = p.resolve()
+            p = p.parent if p.is_file() else p
+            if p.is_dir() and p != p.parent and not any(p == sb or p in sb.parents for sb in sbs):
+                return str(p)
+        except OSError:
+            continue
+    return ""
 def main() -> int:
-    argv, fmt, is_global = [], "default", False
-    i, raw_argv = 0, list(sys.argv[1:])
+    argv, fmt, is_global, i, raw_argv = [], "default", False, 0, list(sys.argv[1:])
     while i < len(raw_argv):
         a = raw_argv[i]
         if a == "--global":
             is_global = True
         elif a == "--format" and i + 1 < len(raw_argv):
-            fmt = raw_argv[i + 1].strip().lower()
-            i += 1
+            fmt, i = raw_argv[i + 1].strip().lower(), i + 1
         elif a.startswith("--format="):
             fmt = a.split("=", 1)[1].strip().lower()
         else:
@@ -193,184 +287,51 @@ def main() -> int:
         i += 1
     has_explicit = any(a == fl or a.startswith(fl + "=") for a in argv for fl in _EXPLICIT_FLAGS)
     stdin_data = None if (has_explicit or sys.stdin.isatty()) else sys.stdin.read()
-    prole, ws_roots, bad_json = _parse_stdin_meta(stdin_data or "")
+    prole, ws_roots, bad_json, payload_sub, fast_ui_ok = _parse_stdin_meta(stdin_data or "")
     if bad_json and not has_explicit:
-        return _emit_deny(fmt, "[1gov-pre-tool-guard] UNREADABLE_HOOK_JSON_FAIL_CLOSED")
-    env_role = (os.environ.get("ONEGOV_ROLE") or "").strip()
-    is_agent_env = (os.environ.get("ONEGOV_AGENT_SESSION") or "").strip().lower() not in ("", "0", "false", "no")
-    is_ag = is_agent_env or bool(env_role) or bool(prole)
-    extra = []
+        return _emit(fmt, False, "[1gov-pre-tool-guard] UNREADABLE_HOOK_JSON_FAIL_CLOSED")
+    is_subagent = payload_sub or _env_is_subagent()
+    prole, env_role = ("" if (is_subagent and prole in ("orchestrator", "owner")) else prole), (os.environ.get("ONEGOV_ROLE") or "").strip()
+    is_agent_env = (os.environ.get("ONEGOV_AGENT_SESSION") or "").strip().lower() not in _FALSY
+    strict_hook = (os.environ.get("ONEGOV_STRICT_HOOK") or "").strip().lower() in ("1", "true", "yes")
+    is_native_cli, explicit_ag, extra = any((os.environ.get(k) or "").strip().lower() not in _FALSY for k in _NATIVE_CLI_MARKERS), (is_agent_env or bool(env_role) or bool(prole)), []
     if is_global and not has_explicit:
-        for ek in ("CLAUDE_PROJECT_DIR", "GEMINI_PROJECT_DIR", "CURSOR_PROJECT_DIR"):
-            if ev := os.environ.get(ek):
-                ws_roots.append(ev)
+        ws_roots.extend(a.split("=", 1)[1] if a.startswith("--repo=") else argv[idx_a + 1] for idx_a, a in enumerate(argv) if a.startswith("--repo=") or (a == "--repo" and idx_a + 1 < len(argv)))
+        ws_roots.extend(ev.rstrip("\\r\\n") for ek in ("CLAUDE_PROJECT_DIR", "GEMINI_PROJECT_DIR", "CURSOR_PROJECT_DIR", "CODEX_PROJECT_DIR") if (ev := os.environ.get(ek)))
         try:
             ws_roots.append(os.getcwd())
         except OSError:
             pass
-        gov_root = _find_governed_root(ws_roots)
-        if not gov_root and not is_ag:
-            return _emit_allow(fmt)
-        target_repo = gov_root or (ws_roots[0] if ws_roots else ".")
+        gov_root, unres_state = _find_governed_root(ws_roots)
+        if unres_state:
+            return _emit(fmt, False, "[1gov-pre-tool-guard] STATE_DIR_TARGET_UNRESOLVED_FAIL_CLOSED: target inside 1GOV state_dir has no resolvable governed repo.")
+        if not gov_root and not (strict_hook and explicit_ag):
+            return _emit(fmt, True)
         if not any(a == "--repo" or a.startswith("--repo=") for a in argv):
-            extra.extend(["--repo", target_repo])
+            fb = gov_root or _pick_non_root_repo(ws_roots)
+            if not fb:
+                return _emit(fmt, False, "[1gov-pre-tool-guard] UNRESOLVED_REPO_ROOT_FAIL_CLOSED: no non-root repository path available.")
+            extra.extend(["--repo", fb])
     py_bin = _pick_python()
     if not py_bin or not Path(PLUGIN_BIN).is_file():
-        return _emit_deny(fmt, "[1gov-pre-tool-guard] FAIL-CLOSED: 1gov runtime missing; remove 1gov hook from IDE settings to detach.")
+        return _emit(fmt, False, "[1gov-pre-tool-guard] FAIL-CLOSED: 1gov runtime missing; remove 1gov hook from IDE settings to detach.")
+    if fast_ui_ok and not has_explicit and not strict_hook:
+        return _emit(fmt, True)
     if not has_explicit and not env_role and not is_agent_env:
         if prole:
             extra.extend(["--role", prole])
-        elif os.environ.get("ONEGOV_STRICT_HOOK") != "1":
+        elif not is_native_cli and not is_subagent and not strict_hook:
             extra.append("--interactive-owner")
-    env = dict(os.environ)
-    if is_global:
-        env["ONEGOV_GLOBAL_HOOK"] = "1"
-    proc = subprocess.run(
-        [py_bin, "-I", PLUGIN_BIN, "guard-tool", *extra, *argv],
-        input=stdin_data, text=True, capture_output=True, check=False, env=env,
-    )
-    if proc.returncode == 0:
-        return _emit_allow(fmt)
-    return _emit_deny(fmt, proc.stderr or proc.stdout)
-
+    env = {{**os.environ, **({{"ONEGOV_GLOBAL_HOOK": "1"}} if is_global else {{}})}}
+    proc = subprocess.run([py_bin, "-I", PLUGIN_BIN, "guard-tool", *extra, *argv], input=stdin_data, text=True, capture_output=True, check=False, env=env)
+    return _emit(fmt, True) if proc.returncode == 0 else _emit(fmt, False, proc.stderr or proc.stdout)
 
 if __name__ == "__main__":
     raise SystemExit(main())
 '''
 
-
-def resolve_stable_python() -> str:
-    """Prefer a stable non-Cellar/non-Xcode python3 (>=3.9) path to survive OS/Homebrew upgrades."""
-    for cand in ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"):
-        p = Path(cand)
-        if p.is_file() and os.access(str(p), os.X_OK):
-            try:
-                pr = subprocess.run([str(p), "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"], capture_output=True, timeout=5, check=False)
-                if pr.returncode == 0:
-                    return str(p)
-            except (OSError, subprocess.SubprocessError):
-                continue
-    return os.path.realpath(sys.executable)
-
-
-def global_cli_adapters(home: Optional[Path] = None) -> Dict[str, Dict[str, Path]]:
-    h = (home or Path.home()).expanduser().resolve()
-    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or (h / ".config")).expanduser().resolve()
-    shared_hooks = h / ".local" / "state" / "1gov" / "global" / "hooks"
-    agy_plug = h / ".gemini" / "config" / "plugins" / "1gov"
-    return {
-        "claude-code": {"agents_dir": h / ".claude" / "agents", "skills_dir": h / ".claude" / "skills", "hooks_dir": h / ".claude" / "hooks", "config_path": h / ".claude" / "settings.json"},
-        "gemini-cli": {"agents_dir": h / ".gemini" / "agents", "skills_dir": h / ".gemini" / "skills", "hooks_dir": h / ".gemini" / "hooks", "config_path": h / ".gemini" / "settings.json"},
-        "cursor": {"agents_dir": h / ".cursor" / "agents", "skills_dir": h / ".cursor" / "skills", "hooks_dir": h / ".cursor" / "hooks", "config_path": h / ".cursor" / "hooks.json"},
-        "antigravity": {"agents_dir": agy_plug / "agents", "skills_dir": agy_plug / "skills", "hooks_dir": agy_plug / "hooks", "plugin_dir": agy_plug, "config_path": agy_plug / "hooks.json"},
-        "codex": {"agents_dir": h / ".codex" / "agents", "skills_dir": h / ".codex" / "skills", "hooks_dir": shared_hooks},
-        "opencode": {"agents_dir": xdg / "opencode" / "agents", "skills_dir": xdg / "opencode" / "skills", "hooks_dir": shared_hooks},
-    }
-
-
-_PROJ_IDE_CFG_REL: Dict[str, str] = {
-    "claude-code": ".claude/settings.json", "cursor": ".cursor/hooks.json", "gemini-cli": ".gemini/settings.json",
-}
-
-
-def scoped_exclude_entries(clis: Sequence[str]) -> List[str]:
-    entries = {".1gov-runtime/"}
-    for cn in clis:
-        cfg = CLI_ADAPTERS[cn]
-        adir, sdir, hdir = cfg["agents_dir"], cfg["skills_dir"], cfg["hooks_dir"]
-        entries.update({
-            f"{adir}/1gov-*.md", f"{sdir}/1gov/", f"{sdir}/1gov-*/",
-            f"{sdir}/_shared/onegov/", f"{sdir}/_shared/roles/", f"{sdir}/_shared/THIRD_PARTY_NOTICES.md",
-            f"{hdir}/1gov-pre-commit.sh", f"{hdir}/1gov-pre-tool-guard.py",
-        })
-        if cn in _PROJ_IDE_CFG_REL:
-            entries.add(_PROJ_IDE_CFG_REL[cn])
-        if "plugin_dir" in cfg:
-            entries.add(f"{cfg['plugin_dir']}/")
-    return sorted(entries)
-
-
-def legacy_exclude_entries(clis: Sequence[str]) -> List[str]:
-    return sorted({f"{Path(CLI_ADAPTERS[cn][k]).parts[0]}/" for cn in clis for k in ("agents_dir", "skills_dir", "hooks_dir")})
-
-
-ALL_SCOPED_CLI_EXCLUDES: FrozenSet[str] = frozenset(scoped_exclude_entries(SUPPORTED_CLIS))
-ALL_LEGACY_CLI_EXCLUDES: FrozenSet[str] = frozenset(legacy_exclude_entries(SUPPORTED_CLIS))
-
-
-def render_antigravity_plugin_files(version: str) -> Tuple[Dict[str, Any], str]:
-    manifest = {"name": "1gov", "version": version, "description": "1GOV Layer 5 0-token governance plugin (8 roles, 9 core skills & PreToolUse guard).", "repository": "https://github.com/lexifyluther/1gov"}
-    rules_md = (
-        "# 1GOV Plugin Rules (Passive Unless Governed)\n\n"
-        "- Activate 1GOV workflows only when `.1gov/policy.yaml` exists in the workspace or the user explicitly invokes `/1gov` (or `/1gov-*`).\n"
-        "- On projects without `.1gov/policy.yaml`, stay completely silent and impose zero extra ceremony.\n"
-        "- When `/1gov` is invoked, follow the `1gov` skill instructions and delegate to `1gov-*` roles with 0-token `1gov` CLI gates.\n"
-    )
-    return manifest, rules_md
-
-
-def resolve_git_hooks_dir(root: Path) -> Tuple[Optional[Path], Optional[str], bool]:
-    """Return (hooks_dir, local_hooks_path_or_none, is_custom_tracked_dir) without run_git -c hooksPath interference."""
-    if not (root / ".git").exists():
-        return None, None, False
-    cg = run_git(root, ["rev-parse", "--git-common-dir"])
-    if cg.returncode != 0 or not (cg.stdout or "").strip():
-        return ((root / ".git" / "hooks") if (root / ".git").is_dir() else None), None, False
-    raw_cg = Path(cg.stdout.strip())
-    common_git = raw_cg if raw_cg.is_absolute() else (root / raw_cg).resolve()
-    cfg_f = common_git / "config"
-    local_hp = ""
-    if cfg_f.is_file():
-        hp = run_git(root, ["config", "--file", str(cfg_f), "--no-includes", "--get", "core.hooksPath"])
-        local_hp = (hp.stdout or "").strip() if hp.returncode == 0 else ""
-    if local_hp:
-        p, norm = Path(local_hp), local_hp.strip().rstrip("/")
-        parts = Path(norm).parts
-        resolved = p if p.is_absolute() else (root / p).resolve()
-        no_sym = bool(parts) and not p.is_absolute() and not any(pt in ("", ".", "..") for pt in parts) and all(not (root / Path(*parts[:i + 1])).is_symlink() for i in range(len(parts)))
-        in_root = no_sym and (resolved == root.resolve() or root.resolve() in resolved.parents)
-        is_tracked_custom = in_root and (norm in SAFE_HUSKY_HOOKS_PATHS or resolved.name in (".husky", ".githooks", ".lefthook"))
-        return resolved, local_hp, is_tracked_custom
-    return common_git / "hooks", None, False
-
-
-def upsert_hook(entries: List[Any], new_entry: Dict[str, Any], needle: str = _HOOK_NEEDLE) -> List[Any]:
-    new_ch = new_entry.get("hooks") if isinstance(new_entry.get("hooks"), list) else None
-    out, rep = [], False
-    for item in entries:
-        if needle not in json.dumps(item, ensure_ascii=False):
-            out.append(item)
-            continue
-        if isinstance(item, dict) and isinstance(item.get("hooks"), list) and new_ch:
-            if not rep:
-                ch_out, ch_rep = [], False
-                for c in item["hooks"]:
-                    if needle in json.dumps(c, ensure_ascii=False):
-                        if not ch_rep:
-                            ch_out.append(new_ch[0])
-                            ch_rep = True
-                    else:
-                        ch_out.append(c)
-                updated = {**item, "hooks": ch_out + ([] if ch_rep else [new_ch[0]])}
-                if "matcher" in new_entry:
-                    updated["matcher"] = new_entry["matcher"]
-                out.append(updated)
-                rep = True
-            elif kept := [c for c in item["hooks"] if needle not in json.dumps(c, ensure_ascii=False)]:
-                out.append({**item, "hooks": kept})
-        elif not rep:
-            out.append(new_entry)
-            rep = True
-    return out + ([] if rep else [new_entry])
-
-
-def strip_hook_entries(entries: List[Any], needle: str = _HOOK_NEEDLE) -> List[Any]:
-    out: List[Any] = []
-    for item in entries:
-        if needle not in json.dumps(item, ensure_ascii=False):
-            out.append(item)
-            continue
-        if isinstance(item, dict) and isinstance(item.get("hooks"), list):
-            if kept := [c for c in item["hooks"] if needle not in json.dumps(c, ensure_ascii=False)]:
-                out.append({**item, "hooks": kept})
-    return out
+__all__ = [
+    "ALL_LEGACY_CLI_EXCLUDES", "ALL_SCOPED_CLI_EXCLUDES", "ANTIGRAVITY_HOOK_KEY", "BUILTIN_DIFF_DRIVERS", "CLI_ADAPTERS", "PRE_COMMIT_HOOK_TEMPLATE", "PRE_PUSH_HOOK_TEMPLATE", "PRE_TOOL_GUARD_TEMPLATE",
+    "SAFE_HUSKY_HOOKS_PATHS", "SAFE_LOCKFILE_NAMES", "SUPPORTED_CLIS", "_EXCLUDE_MARKER", "_HOOK_NEEDLE", "_MANAGED_PRE_COMMIT_MARKER", "_MANAGED_PRE_PUSH_MARKER", "global_cli_adapters",
+    "legacy_exclude_entries", "render_antigravity_plugin_files", "render_git_hook_wrapper", "render_inline_git_hook", "resolve_git_hooks_dir", "resolve_stable_python", "scoped_exclude_entries", "strip_hook_entries", "upsert_hook",
+]

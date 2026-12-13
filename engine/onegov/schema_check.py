@@ -1,4 +1,3 @@
-"""Pure-stdlib JSON Schema Draft 2020-12 subset validator for 1GOV."""
 from __future__ import annotations
 
 import datetime as dt
@@ -6,7 +5,7 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
 from onegov import PLUGIN_ROOT
 from onegov.common import is_int, is_num
@@ -21,7 +20,6 @@ def load_schema(schema_name: str, plugin_root: Path = PLUGIN_ROOT) -> Dict[str, 
 
 @lru_cache(maxsize=256)
 def _compile_pattern(raw: str) -> re.Pattern:
-    # Convert trailing `$` to `\Z` so strings ending with `\n` cannot bypass anchored patterns.
     pat = (raw[:-1] + r"\Z") if (raw.endswith("$") and not raw.endswith(r"\$")) else raw
     if pat.startswith("^"):
         pat = r"\A" + pat[1:]
@@ -145,8 +143,41 @@ def _walk(val: Any, sch: Dict[str, Any], root: Dict[str, Any], path: str, errs: 
 
 
 def validate_against_schema(instance: Any, schema_name: str, plugin_root: Path = PLUGIN_ROOT) -> List[str]:
-    """Validate an instance against a bundled schema under schemas/<schema_name>."""
     schema = load_schema(schema_name, Path(plugin_root).resolve())
     errs: List[str] = []
     _walk(instance, schema, schema, "$", errs)
+    return errs
+
+
+def _audit_if_required_node(node: Any, path: str, fname: str, errs: List[str]) -> None:
+    if isinstance(node, dict):
+        for kw in ("if", "contains"):
+            sub = node.get(kw)
+            if isinstance(sub, dict) and isinstance(sub.get("properties"), dict):
+                raw_req = sub.get("required")
+                req = set(raw_req) if isinstance(raw_req, list) else set()
+                miss = sorted(k for k in sub["properties"] if k not in req)
+                if miss:
+                    errs.append(f"SCHEMA_IF_MISSING_REQUIRED: {fname} {path}.{kw} omits {miss} from required")
+        for k, v in node.items():
+            _audit_if_required_node(v, f"{path}.{k}", fname, errs)
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            _audit_if_required_node(item, f"{path}[{idx}]", fname, errs)
+
+
+def audit_schema_if_required(
+    plugin_root: Path = PLUGIN_ROOT,
+    schema_files: Optional[Sequence[Path]] = None,
+) -> List[str]:
+    files = list(schema_files) if schema_files is not None else sorted((Path(plugin_root).resolve() / "schemas").glob("*.json"))
+    errs: List[str] = []
+    for fp in files:
+        p = Path(fp)
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errs.append(f"SCHEMA_AUDIT_READ_ERROR: {p.name}: {exc}")
+            continue
+        _audit_if_required_node(doc, "$", p.name, errs)
     return errs

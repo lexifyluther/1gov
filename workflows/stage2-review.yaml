@@ -1,4 +1,4 @@
-schema_version: "2.2"
+schema_version: "2.3"
 workflow_id: "stage2/review"
 stage: "stage2_execution"
 title: "Rà Soát Nội Bộ Độc Lập Theo Diff & Nhật Ký Cổng Thô"
@@ -61,12 +61,16 @@ steps:
     kind: "deterministic"
     title: "Kiểm bằng chứng gọi 1gov-review (V0), xác thực review_packet & điều tuyến theo kết quả"
     layer5_command: "1gov review dispatch --verify-mandatory-skills --enforce-fraud-breaker"
-    gates: ["v0-mandatory-skill-usage", "v0-handoff-schema-guard", "guard-lifecycle-breaker", "v1-secret-and-spdx-scan", "guard-state-checkpoint"]
+    gates: ["v0-mandatory-skill-usage", "v0-handoff-schema-guard", "guard-lifecycle-breaker", "v1-secret-and-spdx-scan", "guard-state-checkpoint", "v0-four-tier-prevention-gate"]
     on_outcome:
       approved: "continue"
+      approved_with_residual_waiver: "continue"
       confirmed_fraud: "quarantine_and_trip_breaker"
       rejected_technical: "route_to_debug"
       builder_disputes_scope: "route_to_builder_appeal"
+      route_to_inbox: "route_to_inbox"
+      ask_owner: "ask_owner"
+      pause_checkpoint: "pause_checkpoint"
     on_fail: "route_to_debug"
 
   - step_id: "file_bounded_scope_appeal"

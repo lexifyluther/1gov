@@ -27,7 +27,7 @@ from _graph_analyze import (
     find_runtime_cycles, render_graph_markdown,
 )
 
-SCHEMA_VERSION, CACHE_VERSION = "2.2", 1
+SCHEMA_VERSION, CACHE_VERSION = "2.3", 1
 
 
 def _extract_all(code_files: Dict[str, Tuple[Path, str]], old_cache: Dict[str, Dict[str, Any]], use_cache: bool) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], int, int]:
@@ -43,7 +43,8 @@ def _extract_all(code_files: Dict[str, Tuple[Path, str]], old_cache: Dict[str, D
         sha = hashlib.sha256(raw).hexdigest()
         cached = old_cache.get(rel) if use_cache else None
         if cached and cached.get("sha256") == sha and cached.get("language") == lang:
-            hits += 1; facts = dict(cached)
+            hits += 1
+            facts = dict(cached)
         else:
             misses += 1
             txt = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
@@ -106,8 +107,11 @@ def run_graph(args: argparse.Namespace) -> Dict[str, Any]:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="dep-graph.py", description="1GOV bundled multi-language dependency graph & entrypoint analyzer (0-pip stdlib only).", allow_abbrev=False)
-    p.add_argument("--repo", default="."); p.add_argument("--out", required=True)
-    p.add_argument("--entrypoints", default=None); p.add_argument("--incremental", action="store_true"); p.add_argument("--json", action="store_true")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--out", required=True)
+    p.add_argument("--entrypoints", default=None)
+    p.add_argument("--incremental", action="store_true")
+    p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
     res = run_graph(args)
     if args.json:

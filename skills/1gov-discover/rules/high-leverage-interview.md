@@ -1,5 +1,4 @@
 <!-- Distilled from bmad-code-org/BMAD-METHOD (MIT) & github/spec-kit (MIT); see THIRD_PARTY_NOTICES.md -->
-<!-- Mandatory interview & ambiguity-triage rule for 1gov-discover (stage1/discover) and pre-REQ clarification. -->
 
 # High-Leverage Interview & Intent-Shaping Rule
 

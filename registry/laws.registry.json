@@ -1,6 +1,6 @@
 {
-  "version": "2.2",
-  "constitution_version": "2.2",
+  "version": "2.3",
+  "constitution_version": "2.3",
   "laws": [
     {
       "id": "LAW-01",
@@ -510,7 +510,17 @@
           ],
           "policy_keys": [
             "security.secret_scanner",
-            "security.redact_non_git_outputs"
+            "security.redact_non_git_outputs",
+            "public_hygiene.enabled",
+            "public_hygiene.block_personal_paths",
+            "public_hygiene.scan_commit_history",
+            "public_hygiene.forbidden_paths",
+            "public_hygiene.redaction_terms",
+            "public_hygiene.block_internal_tokens",
+            "public_hygiene.block_internal_test_refs",
+            "public_hygiene.block_personal_emails_on_release",
+            "public_hygiene.allowed_author_emails",
+            "public_hygiene.forbidden_author_patterns"
           ],
           "execution_topologies": [
             "interactive_ide",
@@ -523,6 +533,11 @@
           "gates": [
             {
               "gate_id": "v1-secret-and-spdx-scan",
+              "gate_kind": "secret_scan",
+              "timeout_sec": 60
+            },
+            {
+              "gate_id": "v1-public-hygiene",
               "gate_kind": "secret_scan",
               "timeout_sec": 60
             }
@@ -707,7 +722,9 @@
             "budgets.task_cost_share",
             "budgets.tier_multipliers.S",
             "budgets.tier_multipliers.M",
-            "budgets.tier_multipliers.L"
+            "budgets.tier_multipliers.L",
+            "budgets.estimated_usd_per_1k_tokens",
+            "budgets.hard_minutes_extended_max"
           ],
           "execution_topologies": [
             "interactive_ide",
@@ -1050,7 +1067,9 @@
             "agent_prompt_core"
           ],
           "policy_keys": [
-            "docs.current_stage_path"
+            "docs.current_stage_path",
+            "size_caps.max_clauses_per_req",
+            "size_caps.allow_multi_milestone_stage_spec"
           ],
           "execution_topologies": [
             "interactive_ide",
@@ -1123,7 +1142,10 @@
             "layer5_deterministic",
             "agent_prompt_core"
           ],
-          "policy_keys": [],
+          "policy_keys": [
+            "size_caps.max_reqs_per_task",
+            "size_caps.max_write_files_per_task"
+          ],
           "execution_topologies": [
             "interactive_ide",
             "headless_ci"
@@ -1781,7 +1803,9 @@
             "agent_prompt_on_error"
           ],
           "policy_keys": [
-            "verification.require_ratchet_fail_before_pass"
+            "verification.require_ratchet_fail_before_pass",
+            "verification.external_test_harness_dir",
+            "lint.enforce_four_tier_prevention"
           ],
           "execution_topologies": [
             "interactive_ide",
@@ -1797,6 +1821,11 @@
               "gate_id": "v2-ratchet-fail-before-pass",
               "gate_kind": "ratchet_check",
               "timeout_sec": 300
+            },
+            {
+              "gate_id": "v0-four-tier-prevention-gate",
+              "gate_kind": "contract_schema",
+              "timeout_sec": 15
             }
           ],
           "scopes": [
@@ -2009,7 +2038,12 @@
             "layer5_deterministic",
             "agent_prompt_core"
           ],
-          "policy_keys": [],
+          "policy_keys": [
+            "lint.layer_boundaries_enabled",
+            "lint.canonical_layer_pairs",
+            "lint.custom_layer_rules",
+            "lint.layer_hierarchy"
+          ],
           "execution_topologies": [
             "interactive_ide",
             "headless_ci"
@@ -2070,7 +2104,11 @@
             "layer5_deterministic",
             "agent_prompt_core"
           ],
-          "policy_keys": [],
+          "policy_keys": [
+            "lint.write_hook_enabled",
+            "lint.banned_apis_enabled",
+            "lint.banned_apis_allowlist"
+          ],
           "execution_topologies": [
             "interactive_ide",
             "headless_ci"
@@ -2085,6 +2123,11 @@
               "gate_id": "v1-code-honesty-and-wiring",
               "gate_kind": "static_check",
               "timeout_sec": 180
+            },
+            {
+              "gate_id": "v1-arch-and-comment-lint",
+              "gate_kind": "static_check",
+              "timeout_sec": 60
             }
           ],
           "scopes": [
@@ -2150,7 +2193,10 @@
             "code_quality.new_file_max_lines",
             "code_quality.new_function_max_lines",
             "code_quality.brownfield_baseline_mode",
-            "code_quality.require_characterization_test_for_legacy"
+            "code_quality.require_characterization_test_for_legacy",
+            "lint.comment_max_ratio",
+            "lint.block_narrating_comments",
+            "lint.block_inline_semicolons"
           ],
           "execution_topologies": [
             "interactive_ide",
@@ -2819,7 +2865,9 @@
             "layer5_deterministic",
             "agent_prompt_core"
           ],
-          "policy_keys": [],
+          "policy_keys": [
+            "security.min_maker_checker_tier"
+          ],
           "execution_topologies": [
             "interactive_ide",
             "headless_ci"
@@ -3104,7 +3152,9 @@
             "budgets.max_tech_retries",
             "budgets.max_infra_retries",
             "budgets.infra_backoff_initial_sec",
-            "models.escalate_tier_on_debug"
+            "models.escalate_tier_on_debug",
+            "budgets.max_review_rounds_per_subsystem",
+            "budgets.saturation_residual_round_threshold"
           ],
           "execution_topologies": [
             "interactive_ide",

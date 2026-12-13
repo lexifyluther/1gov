@@ -1,4 +1,3 @@
-"""1GOV Layer 5 Verification Gates — Policy Loader & V0 Governance Sync Gates (LAW-07.3)."""
 from __future__ import annotations
 
 import json, os, re
@@ -6,13 +5,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from onegov import PLUGIN_ROOT
+from onegov.common import resolve_worktree_anchor
 from onegov.gates_v1 import (
     check_destructive_command, classify_risk_tier, run_bundled_script,
-    run_formal_gate, run_v2_tests, scan_secrets_in_blobs, scan_secrets_in_files,
+    run_formal_gate, run_v1_arch_and_comment_lint, run_v2_tests, scan_secrets_in_blobs, scan_secrets_in_files,
 )
-from onegov.handoff import check_handoff_envelope, check_mandatory_skill_usage
+from onegov.handoff import (
+    DefectClass, PreventionTier, check_defect_taxonomy, check_four_tier_prevention,
+    check_handoff_envelope, check_mandatory_skill_usage,
+)
 from onegov.roles_sync import run_roles_v0_six_axes
-from onegov.schema_check import validate_against_schema
+from onegov.schema_check import audit_schema_if_required, validate_against_schema
 from onegov.yamlish import load_yaml_file
 
 _LAW_HEADING_RE = re.compile(r"^###\s+`?(LAW-\d{2})`?", re.MULTILINE)
@@ -40,30 +43,42 @@ def _deep_merge(base: Dict[str, Any], ov: Dict[str, Any]) -> Dict[str, Any]:
     return {**base, **{k: (_deep_merge(base[k], v) if (isinstance(v, dict) and isinstance(base.get(k), dict)) else v) for k, v in ov.items()}}
 
 
-def validate_project_policy(repo_root: Path, plugin_root: Path = PLUGIN_ROOT) -> Dict[str, Any]:
+def validate_project_policy(repo_root: Path, plugin_root: Path = PLUGIN_ROOT, *, require_initialized: bool = False) -> Dict[str, Any]:
     p_root = Path(plugin_root).resolve()
-    def_p, proj_p = p_root / "config" / "policy.default.yaml", Path(repo_root) / ".1gov" / "policy.yaml"
+    main_root, _ = resolve_worktree_anchor(Path(repo_root))
+    def_p = p_root / "config" / "policy.default.yaml"
+    gov_dir = main_root / ".1gov"
+    proj_p = gov_dir / "policy.yaml"
+    if gov_dir.is_symlink() or proj_p.is_symlink():
+        return {
+            "gate_id": "v0-project-policy-schema", "passed": False, "initialized": False,
+            "policy": {}, "policy_path": str(proj_p), "policy_anchor_root": str(main_root),
+            "errors": [f"POLICY_SYMLINK_FORBIDDEN: '{proj_p}' or '{gov_dir}' must not be a symlink"],
+        }
+    initialized = proj_p.is_file()
+    if require_initialized and not initialized:
+        return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": False, "policy": {}, "policy_path": str(proj_p), "policy_anchor_root": str(main_root), "errors": [f"REPO_NOT_INITIALIZED: missing '{proj_p}'; run '1gov init --repo .' as Owner"]}
     try:
         base = load_yaml_file(def_p) if def_p.is_file() else {}
     except (OSError, ValueError) as exc:
-        return {"gate_id": "v0-project-policy-schema", "passed": False, "policy": {}, "errors": [f"DEFAULT_POLICY_INVALID: {exc}"]}
+        return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "errors": [f"DEFAULT_POLICY_INVALID: {exc}"]}
     if not isinstance(base, dict):
-        return {"gate_id": "v0-project-policy-schema", "passed": False, "policy": {}, "errors": ["DEFAULT_POLICY_NOT_MAPPING"]}
+        return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "errors": ["DEFAULT_POLICY_NOT_MAPPING"]}
     merged = dict(base)
-    if proj_p.is_file():
+    if initialized:
         try:
             ov = load_yaml_file(proj_p)
         except (OSError, ValueError) as exc:
-            return {"gate_id": "v0-project-policy-schema", "passed": False, "policy": {}, "policy_path": str(proj_p), "errors": [f"PROJECT_POLICY_PARSE_ERROR: {exc}"]}
+            return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "policy_path": str(proj_p), "errors": [f"PROJECT_POLICY_PARSE_ERROR: {exc}"]}
         if not isinstance(ov, dict):
-            return {"gate_id": "v0-project-policy-schema", "passed": False, "policy": {}, "policy_path": str(proj_p), "errors": [f"PROJECT_POLICY_NOT_MAPPING: got {type(ov).__name__}"]}
+            return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "policy_path": str(proj_p), "errors": [f"PROJECT_POLICY_NOT_MAPPING: got {type(ov).__name__}"]}
         merged = _deep_merge(base, ov)
     errs = [f"POLICY_SCHEMA_ERROR: {e}" for e in validate_against_schema(merged, "policy.schema.json", p_root)]
-    return {"gate_id": "v0-project-policy-schema", "passed": not errs, "policy": merged, "policy_path": str(proj_p if proj_p.is_file() else def_p), "errors": errs}
+    return {"gate_id": "v0-project-policy-schema", "passed": not errs, "initialized": initialized, "policy": merged, "policy_path": str(proj_p if initialized else def_p), "policy_anchor_root": str(main_root), "errors": errs}
 
 
-def load_project_policy(repo_root: Path) -> Dict[str, Any]:
-    res = validate_project_policy(repo_root)
+def load_project_policy(repo_root: Path, *, require_initialized: bool = False) -> Dict[str, Any]:
+    res = validate_project_policy(repo_root, require_initialized=require_initialized)
     if not res["passed"]:
         raise ValueError("; ".join(res["errors"][:5]))
     return res["policy"]
@@ -85,12 +100,17 @@ def _check_clause_parity(laws_text: str, reg: Dict[str, Any], errors: List[str])
             lid = hm.group(1)
             if lid in cnts:
                 errors.append(f"DUPLICATE_LAW_HEADING_MD: {lid}")
-            cur, in_r = lid, False; cnts.setdefault(lid, 0); inline.setdefault(lid, False); continue
+            cur, in_r = lid, False
+            cnts.setdefault(lid, 0)
+            inline.setdefault(lid, False)
+            continue
         if not cur:
             continue
         rm = re.match(r"^- \*\*Quy tắc:\*\*(.*)$", ln)
         if rm:
-            in_r = True; inline[cur] = inline[cur] or bool(rm.group(1).strip()); continue
+            in_r = True
+            inline[cur] = inline[cur] or bool(rm.group(1).strip())
+            continue
         if in_r and re.match(r"^- \*\*", ln):
             in_r = False
         elif in_r:
@@ -133,15 +153,18 @@ def _check_workflows_and_assets(root: Path, reg_gates: Set[str], errors: List[st
         try:
             wf = load_yaml_file(wp)
         except (OSError, ValueError) as exc:
-            errors.append(f"INVALID_WORKFLOW_YAML: {wp.name}: {exc}"); continue
+            errors.append(f"INVALID_WORKFLOW_YAML: {wp.name}: {exc}")
+            continue
         if not isinstance(wf, dict):
-            errors.append(f"INVALID_WORKFLOW_YAML: {wp.name}"); continue
+            errors.append(f"INVALID_WORKFLOW_YAML: {wp.name}")
+            continue
         errors.extend(f"WORKFLOW_SCHEMA_ERROR ({wp.name}): {se}" for se in validate_against_schema(wf, "workflow.schema.json", root)[:5])
         for a in (wf.get("bundled_body") or {}).get("bundled_assets", []) or []:
             ap = str(a.get("asset_path", ""))
             if not ap:
                 continue
-            assets.add(ap); fp = root / ap
+            assets.add(ap)
+            fp = root / ap
             if not fp.is_file():
                 errors.append(f"MISSING_BUNDLED_ASSET: {ap} (from {wp.name})")
             elif a.get("asset_kind") == "script" and not os.access(fp, os.X_OK):
@@ -201,6 +224,7 @@ def run_v0_sync_governance(
     errs.extend(f"MISSING_CORE_FILE: {p}" for p in (lmd, rfile, pfile) if not p.is_file())
     if errs:
         return {"gate_id": "v0-sync-governance", "passed": False, "errors": errs}
+    errs.extend(audit_schema_if_required(root))
     reg, pol = json.loads(rfile.read_text(encoding="utf-8")), load_yaml_file(pfile)
     errs.extend(f"LAWS_REGISTRY_SCHEMA_ERROR: {e}" for e in validate_against_schema(reg, "laws.schema.json", root)[:5])
     errs.extend(f"DEFAULT_POLICY_SCHEMA_ERROR: {e}" for e in validate_against_schema(pol, "policy.schema.json", root)[:5])
@@ -211,7 +235,7 @@ def run_v0_sync_governance(
     if pleaves != rpkeys:
         errs.append(f"POLICY_KEYS_DRIFT: policy_only={sorted(pleaves - rpkeys)} reg_only={sorted(rpkeys - pleaves)}")
     n_wf, n_as = _check_workflows_and_assets(root, rgates, errs)
-    n_sk, n_pr, n_rl = _check_docs_caps_and_roles(root, pol, str(reg.get("version", "2.2")), errs)
+    n_sk, n_pr, n_rl = _check_docs_caps_and_roles(root, pol, str(reg.get("version", "2.3")), errs)
     r6 = run_roles_v0_six_axes(root, pol, repo_root=repo_root, state_dir=state_dir, project_policy=None)
     errs.extend(r6["errors"])
     return {
@@ -237,8 +261,9 @@ def check_cli_root_hygiene(repo_root: Path, policy: Dict[str, Any]) -> Dict[str,
         for idx, ln in enumerate(lines, 1):
             for code, pat in _CLI_STATE_LEAK_RES:
                 if pat.search(ln):
-                    viols.append(f"CLI_ROOT_STATE_LEAK({code}): {fn}:{idx}"); break
+                    viols.append(f"CLI_ROOT_STATE_LEAK({code}): {fn}:{idx}")
+                    break
     return {"gate_id": "v0-cli-root-hygiene", "passed": not viols, "max_lines": max_l, "checked_files": checked, "violations": viols}
 
 
-__all__ = ["load_project_policy", "validate_project_policy", "run_v0_sync_governance", "check_mandatory_skill_usage", "check_cli_root_hygiene", "check_handoff_envelope", "check_destructive_command", "scan_secrets_in_files", "scan_secrets_in_blobs", "classify_risk_tier", "run_bundled_script", "run_v2_tests", "run_formal_gate"]
+__all__ = ["DefectClass", "PreventionTier", "load_project_policy", "validate_project_policy", "run_v0_sync_governance", "check_defect_taxonomy", "check_mandatory_skill_usage", "check_cli_root_hygiene", "check_four_tier_prevention", "check_handoff_envelope", "check_destructive_command", "scan_secrets_in_files", "scan_secrets_in_blobs", "classify_risk_tier", "run_bundled_script", "run_v1_arch_and_comment_lint", "run_v2_tests", "run_formal_gate"]

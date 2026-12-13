@@ -1,13 +1,14 @@
-"""1GOV Layer 5 6-Axis 0-Token Governance Sync Gate & Roles/Budget CLI Handlers."""
 from __future__ import annotations
 
-import ast, json, re
+import ast, json, re, sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from onegov import PLUGIN_ROOT
 from onegov.budget import check_budget_limits, compute_role_budget, record_budget_usage, request_budget_extension
-from onegov.common import file_sha256, is_agent_session
+from onegov.budget_clock import close_pause_interval, open_pause_interval
+from onegov.budget_telemetry import reconcile_orphan_reservations
+from onegov.common import effective_session_role, file_sha256, is_agent_session, is_num, normalize_role_id
 from onegov.roles_data import ROLE_ORDER, load_role_profile
 from onegov.roles_project import inspect_project_roles, resolve_effective_role, trust_project_roles, validate_specialist_profile
 from onegov.roles_render import (
@@ -86,8 +87,17 @@ def _axis2_book_and_blocks(root: Path, roles: Dict[str, Dict[str, Any]], policy:
         return
     txt = book.read_text(encoding="utf-8", errors="replace")
     vm = _DOC_VER_RE.search("\n".join(txt.splitlines()[:12]))
-    if not vm or vm.group(1) != "2.2":
-        errors.append(f"AXIS2_BOOK_VERSION_DRIFT: 05-WORKFORCE-AND-ROLES.md expected v2.2, got {vm.group(1) if vm else 'missing'}")
+    exp_ver = "2.2"
+    reg_p = root / "registry" / "laws.registry.json"
+    if reg_p.is_file():
+        try:
+            rd = json.loads(reg_p.read_text(encoding="utf-8"))
+            if isinstance(rd, dict) and str(rd.get("version") or "").strip():
+                exp_ver = str(rd["version"]).strip()
+        except (OSError, json.JSONDecodeError):
+            exp_ver = "2.2"
+    if not vm or vm.group(1) != exp_ver:
+        errors.append(f"AXIS2_BOOK_VERSION_DRIFT: 05-WORKFORCE-AND-ROLES.md expected v{exp_ver}, got {vm.group(1) if vm else 'missing'}")
     if len(roles) == len(ROLE_ORDER):
         try:
             sres = sync_workforce_doc(book, roles, policy, check_only=True)
@@ -213,7 +223,6 @@ def run_roles_v0_six_axes(
     plugin_root: Path, policy: Dict[str, Any], *, repo_root: Optional[Path] = None, state_dir: Optional[Path] = None,
     project_policy: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Closed 6-axis 0-token governance sync verification."""
     root = Path(plugin_root).resolve()
     ax_errs: Dict[str, List[str]] = {f"axis{i}": [] for i in range(1, 7)}
     warnings: List[str] = []
@@ -274,7 +283,45 @@ def handle_roles_cli(args: Any, repo: Path, policy: Dict[str, Any], state_dir: P
     }
 
 
+def _handle_budget_reconcile(args: Any, repo: Path, state_dir: Path) -> Tuple[int, Dict[str, Any]]:
+    if is_agent_session() and normalize_role_id(effective_session_role()) != "orchestrator":
+        return 1, {"command": "budget", "action": "reconcile", "passed": False, "error": "FORBIDDEN_ROLE_1GOV_SUBCMD: only orchestrator or Owner may run '1gov budget reconcile'"}
+    raw_active, raw_stale = getattr(args, "active_task_ids", None), getattr(args, "stale_hours", None)
+    has_active = (isinstance(raw_active, str) and bool(raw_active.strip())) or (isinstance(raw_active, (list, tuple, set)) and len(raw_active) > 0)
+    stale_argv = any(a == "--stale-hours" or a.startswith("--stale-hours=") for a in sys.argv[1:])
+    has_stale_ov = bool(getattr(args, "stale_hours_explicit", False)) or stale_argv or (raw_stale is not None and (not is_num(raw_stale) or abs(float(raw_stale) - 24.0) > 1e-9))
+    if is_agent_session() and (has_active or has_stale_ov):
+        return 1, {"command": "budget", "action": "reconcile", "passed": False, "error": "FORBIDDEN_OWNER_ONLY_FLAG: --active-task-ids and --stale-hours overrides require Owner session"}
+    eff_active: Optional[List[str]] = None
+    if has_active:
+        eff_active = [x.strip() for x in raw_active.split(",") if x.strip()] if isinstance(raw_active, str) else [str(x).strip() for x in raw_active if str(x).strip()]
+    eff_stale = 24.0 if raw_stale is None else raw_stale
+    try:
+        res = reconcile_orphan_reservations(state_dir, repo, active_task_ids=eff_active, stale_hours=eff_stale)
+    except ValueError as exc:
+        return 1, {"command": "budget", "action": "reconcile", "passed": False, "error": str(exc)}
+    return 0, {"command": "budget", "action": "reconcile", **res}
+
+
 def handle_budget_cli(args: Any, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
+    if args.action == "pause":
+        if is_agent_session():
+            return 1, {"command": "budget", "action": "pause", "passed": False, "error": "FORBIDDEN_OWNER_ONLY_COMMAND: '1gov budget pause' is Owner-only"}
+        try:
+            res = open_pause_interval(state_dir, args.task_id, (getattr(args, "reason", None) or "").strip() or "owner_manual_pause", ref_id=(getattr(args, "ref_id", None) or "").strip())
+        except ValueError as exc:
+            return 1, {"command": "budget", "action": "pause", "passed": False, "error": str(exc)}
+        return 0, {"command": "budget", "action": "pause", **res}
+    if args.action == "resume":
+        if is_agent_session():
+            return 1, {"command": "budget", "action": "resume", "passed": False, "error": "FORBIDDEN_OWNER_ONLY_COMMAND: '1gov budget resume' is Owner-only"}
+        try:
+            res = close_pause_interval(state_dir, args.task_id, reason=(getattr(args, "reason", None) or "").strip() or None, ref_id=(getattr(args, "ref_id", None) or "").strip() or None)
+        except ValueError as exc:
+            return 1, {"command": "budget", "action": "resume", "passed": False, "error": str(exc)}
+        return 0, {"command": "budget", "action": "resume", **res}
+    if args.action == "reconcile":
+        return _handle_budget_reconcile(args, repo, state_dir)
     role_arg = (getattr(args, "role", None) or "").strip() or None
     tier_arg = (getattr(args, "tier", None) or "").strip() or None
     mode_arg = (getattr(args, "mode", None) or "").strip() or None
@@ -289,11 +336,14 @@ def handle_budget_cli(args: Any, repo: Path, policy: Dict[str, Any], state_dir: 
         return (0 if chk["passed"] else 1), {"command": "budget", "action": "record", "recorded": rec, **chk}
     if args.action == "extend":
         comp = [x.strip() for x in (getattr(args, "completed_checkers", "") or "").split(",") if x.strip()]
+        extra_m = float(getattr(args, "extra_minutes", 0.0) or 0.0)
         res = request_budget_extension(
             state_dir, args.task_id, role_arg or "builder", tier_arg or "M", policy, base_role_id=base_id,
             weight_override=w_ov, repo_root=repo, progress_digest=(getattr(args, "progress_digest", "") or ""),
-            completed_checkers=comp, session_kind=(getattr(args, "session_kind", "stage") or "stage"), mode=mode_arg, plugin_root=PLUGIN_ROOT,
+            completed_checkers=comp, session_kind=(getattr(args, "session_kind", "stage") or "stage"),
+            mode=mode_arg, plugin_root=PLUGIN_ROOT, extra_minutes=extra_m,
         )
         return (0 if res.get("granted") else 1), {"command": "budget", "action": "extend", "passed": bool(res.get("granted")), **res}
+    reconcile = reconcile_orphan_reservations(state_dir, repo)
     chk = check_budget_limits(state_dir, args.task_id, policy, role=role_arg, base_role_id=base_id, tier=tier_arg, mode=mode_arg, weight_override=w_ov, plugin_root=PLUGIN_ROOT)
-    return (0 if chk["passed"] else 1), {"command": "budget", "action": "check", **chk}
+    return (0 if chk["passed"] else 1), {"command": "budget", "action": "check", "reconciliation": reconcile, **chk}

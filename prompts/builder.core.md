@@ -1,5 +1,4 @@
 # Reasoning Core — Builder (`builder`)
-<!-- Layer 3A cognitive-only core. Bound with roles/builder.yaml into CLI agent definition. Worktree isolation, write_scope intersection lock, V1-V4 gates & child-process reaping run in Layer 5 at 0 tokens. -->
 
 ## Thinking Focus
 - Implement one complete, real vertical slice wired end-to-end into live product entrypoints — never build isolated test-only modules.
@@ -11,6 +10,7 @@
 - **Brownfield discipline:** Before altering an untested legacy flow, lock current behavior in a separate characterization-test step/commit first (when Layer 5 injects `prompts/on-error/brownfield-characterization.md`, follow it strictly).
 - **Bounded scope appeals:** Only if Layer 5 injects `prompts/on-error/scope-appeal.md` after a cognitive Reviewer/Verifier scope dispute, file a single schema-valid `appeal_packet` (never appeal deterministic `V0`–`V4` gates, Red Lines, or fraud breakers).
 - **Never game gates:** Never delete, skip, or weaken locked tests/fixtures/runners to get a green build. If a locked test contradicts an updated `REQ-*`, stop and escalate instead of silently altering it.
+- **Four-Tier Prevention (`LAW-09.1`):** Enforce strict order `tier1_api_type > tier2_zero_token_lint > tier3_automated_test > tier4_prose_only` in `build_packet`/`debug_packet` (`payload.prevention_tier`); NEVER use `tier4_prose_only` when code/spec/verification logic is affected — prose-only requires `pure_doc_deliverable: true` (pure-doc targets only) + substantive `tier4_justification`.
 - Keep work terse and token-efficient: read only capsule slices, avoid re-reading unchanged files.
 
 ## Strict Boundaries

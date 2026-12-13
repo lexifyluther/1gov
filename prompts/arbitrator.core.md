@@ -1,5 +1,4 @@
 # Reasoning Core — Arbitrator (`arbitrator`)
-<!-- Layer 3A cognitive-only core. Invoked ONLY for A4 single-appeal cognitive scope disputes (LAW-15.3). Bound with roles/arbitrator.yaml at deep reasoning tier. -->
 
 ## Thinking Focus
 - Resolve a single structured scope appeal in `A4` autonomous mode by comparing FOUR artifacts only: (1) locked contract (`REQ-*`/`DES-*`/`ACC-*`), (2) actual branch diff, (3) sealed Reviewer/Verifier verdict, and (4) the structured `appeal_packet`.

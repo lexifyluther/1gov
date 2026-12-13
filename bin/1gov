@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Thin executable wrapper for the 1GOV Layer 5 deterministic CLI."""
 from __future__ import annotations
 
 import sys

@@ -4,7 +4,7 @@
 
 **Khung quản trị kỹ thuật phần mềm tự trị cho đội ngũ AI coding agent — xây dựng và bàn giao sản phẩm chạy thật đúng trọn vẹn ý đồ của bạn, từ đầu đến cuối.**
 
-`v2.2.0` · `Giấy phép MIT` · `Python 3.9+ stdlib (0 gói phụ thuộc)` · `6 Code CLI` · `macOS & Linux`
+`v2.3.0` · `Giấy phép MIT` · `Python 3.9+ stdlib (0 gói phụ thuộc)` · `6 Code CLI` · `macOS & Linux`
 
 ---
 
@@ -25,7 +25,7 @@ AI coding agent xử lý rất nhanh các chỉnh sửa cục bộ, nhưng khi c
 
 1GOV giải quyết tận gốc bằng cấu trúc hệ thống thay vì viết thêm prompt dài:
 
-- **Cưỡng chế tất định bằng 0 token:** Điều phối bước, cô lập Git worktree, kẹp phạm vi ghi, quét bí mật, kiểm tra tính trung thực mã nguồn, kiểm toán đặc tả Khâu 1, bộ máy chứng minh hình thức `V3`/`V4` tích hợp sẵn, kiểm định ảnh chụp UI và lớp chặn đi đường vòng đều chạy bằng mã Python thuần — không tốn một token suy luận nào.
+- **Cưỡng chế tất định bằng 0 token:** Điều phối bước, cô lập Git worktree, kẹp phạm vi ghi, quét bí mật, kiểm tra tính trung thực mã nguồn & lint kiến trúc/chú thích/dấu chấm phẩy 0-token, phòng ngừa lỗi 4 tầng, kiểm toán đặc tả Khâu 1, bộ máy chứng minh hình thức `V3`/`V4` tích hợp sẵn, kiểm định ảnh chụp UI và lớp chặn đi đường vòng đều chạy bằng mã Python thuần — không tốn một token suy luận nào.
 - **Phễu kiểm định chất lượng Khâu 1 chặt chẽ:** Mọi công việc quan trọng đều khóa chặt ý đồ cốt lõi của Chủ nhân (`INT-*`), bảng chân lý SSOT, hợp đồng khung giao diện UX/UI, tự phản biện 5-Why và bắt buộc qua `reviewer` độc lập rà soát toàn bộ bộ đặc tả (`Yêu cầu → Thiết kế → Tác vụ & Nghiệm thu`) **trước khi** trình Chủ nhân duyệt hay viết bất kỳ dòng mã sản phẩm nào.
 - **Tách vai làm–kiểm thực thụ:** Bên thi công không bao giờ tự duyệt diff hay tự nghiệm thu; bên rà soát chỉ nhận gói diff đã tước bỏ văn xuôi giải trình; bên nghiệm thu chạy thử sản phẩm thật khi bị bịt mắt trước nhật ký nội bộ (bắt buộc kèm kiểm định ảnh chụp màn hình desktop/mobile cho sản phẩm có giao diện) và niêm phong kết luận bằng SHA-256 trước khi đối chiếu chéo.
 - **Thủ tục thích ứng, giao tiếp theo vai trò Chủ nhân & rào chắn cứng:** Việc nhỏ đi đường nhanh, việc lớn tự động nâng mức kiểm chứng, `1gov profile` & `1gov status` điều chỉnh phong cách giải thích và lộ trình theo đúng nền tảng của bạn (`dev`, `pm_po`, `vibecoder`), còn bốn chế độ tự trị (`A1`–`A4`) cho phép chọn mức đồng hành trong khi mọi Ranh Giới Đỏ Vật Lý luôn được khóa cứng.
@@ -67,23 +67,14 @@ Khi chỉ muốn dùng riêng một khâu lẻ, cả 8 skill thành phần đề
 
 ### 3. Theo dõi lộ trình hằng ngày & tùy chọn nâng cao
 
-Bạn có thể xem nhanh tiến độ, đường dẫn tài liệu spec hoặc chỉnh giọng điệu giao tiếp bất cứ lúc nào — và tùy chọn cấu hình sâu cho từng dự án, Git hook hay gỡ cài đặt sạch sẽ:
+Xem nhanh lộ trình sống (`1gov status --markdown`), khai báo nền tảng để điều chỉnh phong cách giải thích (`dev` | `pm_po` | `vibecoder` qua `1gov profile set`), khởi tạo `.1gov/policy.yaml` cho từng dự án (`1gov init`), gắn cặp Git hook hợp nhất `pre-commit` (`V1 --staged`) + `pre-push` (`V1 --public-release-check`) mà vẫn giữ nguyên `.husky`/`.githooks` hiện có (`1gov init --with-git-hook`), chạy lint kiến trúc & chú thích 0-token (`1gov lint check --full-repo`), hoặc gỡ cài đặt sạch sẽ và khôi phục nguyên trạng cấu hình CLI (`install.sh --uninstall`):
 
 ```bash
-# Xem lộ trình sống (Bước trước -> Hiện tại -> Tiếp theo), bảng cổng V0-V4 & link mở thẳng file spec
 1gov status --markdown
-
-# Tùy chọn: khai báo nền tảng của bạn để agent giải thích đúng phong cách (dev | pm_po | vibecoder)
 1gov profile set --persona pm_po --language vi
-
-# Tùy chọn: tạo .1gov/policy.yaml trong một repo để chỉnh mức tự trị (A1-A4),
-# ngưỡng rủi ro, Vùng Bảo Vệ, bậc mô hình, ngân sách hoặc đường dẫn V3/V4
 1gov init
-
-# Tùy chọn: gắn thêm kiểm tra V1 trước khi commit (giữ nguyên .husky/.githooks hiện có)
 1gov init --with-git-hook
-
-# Gỡ cài đặt sạch sẽ bất cứ lúc nào (khôi phục nguyên trạng cấu hình & hook của CLI)
+1gov lint check --full-repo
 ~/.local/share/1gov/install.sh --uninstall
 ```
 
@@ -151,8 +142,8 @@ Mọi tiêu chí kiểm tra khách quan đều được chuyển thành cổng t
 
 | Bậc | Phạm vi | Nội dung kiểm chứng |
 | --- | --- | --- |
-| **`V0`** | Phễu Khâu 1 & Đồng bộ | Kiểm tra lược đồ, Tầm nhìn Khâu 1 (khóa ý đồ Chủ nhân `INT-*`, `SC-*`, `INV-*`, `NG-*`, chặn `PROJECT-OVERVIEW.md` ở trạng thái `draft`), bảng SSOT, hợp đồng khung giao diện UX/UI cho dự án có UI, phản biện 5-Why có cấu trúc, truy vết đủ 100% `REQ → DES → TASK → ACC`, hợp đồng sở hữu tệp song song và đồng bộ quản trị. |
-| **`V1`** | Tĩnh, Phạm vi & Trung thực | Kẹp cứng phạm vi ghi, kiểm tra kiểu/biên dịch/lint/hợp đồng, quét bí mật & giấy phép SPDX trên nội dung Git, kiểm tra tính trung thực mã nguồn (chặn mã giả/lỗi cú pháp), khóa toàn vẹn bộ kiểm thử cũ và lớp chặn đi đường vòng lệnh Git. |
+| **`V0`** | Phễu Khâu 1 & Đồng bộ | Kiểm tra lược đồ, Tầm nhìn Khâu 1 (khóa ý đồ Chủ nhân `INT-*`, `SC-*`, `INV-*`, `NG-*`, chặn `PROJECT-OVERVIEW.md` ở trạng thái `draft`), bảng SSOT, hợp đồng khung giao diện UX/UI cho dự án có UI, phản biện 5-Why có cấu trúc, phân tầng phòng ngừa lỗi 4 bậc (`tier1_api_type` > `tier2_zero_token_lint` > `tier3_automated_test` > `tier4_prose_only`), truy vết đủ 100% `REQ → DES → TASK → ACC`, hợp đồng sở hữu tệp song song và đồng bộ quản trị. |
+| **`V1`** | Tĩnh, Phạm vi & Lint | Kẹp cứng phạm vi ghi, lint kiến trúc/ranh giới tầng/API cấm/dấu chấm phẩy/chú thích 0-token (`v1-arch-and-comment-lint`), kiểm tra kiểu/biên dịch/hợp đồng, quét bí mật & giấy phép SPDX trên nội dung Git, vệ sinh phát hành công khai (`v1-public-hygiene`), kiểm tra tính trung thực mã nguồn (chặn mã giả/lỗi cú pháp), khóa toàn vẹn bộ kiểm thử cũ và lớp chặn đi đường vòng lệnh Git. |
 | **`V2`** | Hành vi, Ảnh UI & Ratchet | Chạy thật bộ kiểm thử đơn vị, tích hợp và kịch bản nghiệm thu `ACC-*` (`> 0` ca chạy thực tế) hỗ trợ `--pythonpath` an toàn (tự nhận `src/`), kiểm thử sinh biên / chỉ số đối trọng, bằng chứng hồi quy Ratchet (thất bại trước sửa, đạt sau sửa) và kiểm định ảnh chụp màn hình UI bắt buộc. |
 | **`V3`** | Kiểm tra mô hình tích hợp *(0 gói ngoài)* | **Bộ kiểm tra mô hình BFS tích hợp sẵn bằng Python thuần** (hộp cát 6 lớp chống giả mạo: danh sách cho phép AST, cô lập `python3 -I`, snapshot SHA chống sửa repo, nonce bí mật, truy vết dòng thực thi `sys.settrace`) cho máy trạng thái, luồng xử lý và đồng thời — chạy cả pha đặc tả (`--spec-phase`) lẫn pha cài đặt (`--impl-phase`) trên mô-đun cỡ `M`/`L`, tự ưu tiên `TLA+`/`Quint`/`Z3` ngoài nếu máy có cài. |
 | **`V4`** | Chứng minh vét cạn tích hợp *(0 gói ngoài)* | **Bộ chứng minh vét cạn miền hữu hạn & đại số tích hợp sẵn bằng Python thuần** (cùng hộp cát 6 lớp chống giả mạo, bắt buộc có mẫu phản chứng âm & đầu ra không hằng số) cho bất biến, lớp chặn bảo mật và hạt nhân toán/tài chính — chạy cả `--spec-phase` lẫn `--impl-phase`, tự ưu tiên `Lean 4`/`Kani` ngoài nếu máy có cài. |
@@ -188,12 +179,12 @@ Mỗi nền tảng Code CLI cung cấp mức độ hỗ trợ móc chặn tiền
 
 | Code CLI (`--cli`) | Đường dẫn cài toàn cục | Móc chặn tiền công cụ bản địa | Các lớp bảo vệ đồng nhất trên mọi CLI |
 | --- | --- | --- | --- |
-| **`antigravity`** | `~/.gemini/config/plugins/1gov/` | **Plugin bản địa đầy đủ** (`plugin.json` + `hooks.json`): `PreToolUse` (`*`, JSON allow/deny) bao phủ dòng lệnh, tệp tin, ủy quyền và MCP. | Biên quyền trong lệnh `1gov`, Git worktree cô lập, kho trạng thái ngoài Git, kiểm toàn vẹn bản cài đặt, hook `pre-commit` tùy chọn và tái kiểm toàn bộ cổng trước khi hợp nhất. |
+| **`antigravity`** | `~/.gemini/config/plugins/1gov/` | **Plugin bản địa đầy đủ** (`plugin.json` + `hooks.json`): `PreToolUse` (`*`, JSON allow/deny) bao phủ dòng lệnh, tệp tin, ủy quyền và MCP. | Biên quyền trong lệnh `1gov`, Git worktree cô lập, kho trạng thái ngoài Git, kiểm toàn vẹn bản cài đặt, cặp Git hook hợp nhất `pre-commit` + `pre-push` tùy chọn (`--with-git-hook`) và tái kiểm toàn bộ cổng trước khi hợp nhất. |
 | **`claude-code`** | `~/.claude/` | **Hook bản địa đầy đủ:** `PreToolUse` bao phủ dòng lệnh, đọc/tìm/sửa tệp, subagent và MCP (`exit 2`), kết hợp khóa hẹp bản địa `Bash(1gov:*)`. | Giống các lớp bảo vệ chung ở trên. |
 | **`gemini-cli`** | `~/.gemini/` | **Hook bản địa đầy đủ:** `BeforeTool` (`.*`) bao phủ toàn bộ lượt gọi công cụ (`exit 2`). | Giống các lớp bảo vệ chung ở trên. |
 | **`cursor`** | `~/.cursor/` | **Hook dòng lệnh & MCP:** `beforeShellExecution` và `beforeMCPExecution` (`failClosed`); thao tác đọc/tìm nội bộ được bù bằng gói ngữ cảnh đã lọc và hậu kiểm. | Giống các lớp bảo vệ chung ở trên. |
-| **`codex`** | `~/.codex/` | **Chưa có pre-tool hook bản địa:** áp dụng cơ chế fail-closed — tắt hẳn shell (`[]`) cho các vai chỉ chạy lệnh quản trị, cưỡng chế biên quyền bên trong CLI `1gov` và tách worktree. | Giống các lớp bảo vệ chung ở trên. |
-| **`opencode`** | `~/.config/opencode/` | **Chưa có pre-tool hook bản địa:** áp dụng cùng chiến lược fail-closed (tắt shell cho các vai quản trị, cưỡng chế biên quyền trong CLI `1gov` và tách worktree). | Giống các lớp bảo vệ chung ở trên. |
+| **`codex`** | `~/.codex/` | **Hook bản địa `PreToolUse` (`hooks.json`, `matcher: ".*"`, `exit 2`)** gọi `1gov-pre-tool-guard.py`, kết hợp chiến lược fail-closed tắt hẳn shell (`[]`) cho các vai `gov_cli_only`. | Giống các lớp bảo vệ chung ở trên. |
+| **`opencode`** | `~/.config/opencode/` | **Chưa có pre-tool hook bản địa:** áp dụng chiến lược fail-closed (tắt shell `[]` cho các vai quản trị, cưỡng chế biên quyền trong CLI `1gov` và tách worktree). | Giống các lớp bảo vệ chung ở trên. |
 
 *Lưu ý minh bạch về ranh giới thực thi:* Trên máy cá nhân không dùng hộp cát hệ điều hành, hệ thống hook, worktree cô lập, kho trạng thái ngoài Git và bước tái kiểm toàn phần trước khi hợp nhất giúp chặn sai lệch vô ý và hành vi vượt rào ở lớp CLI. Với các phiên chạy xuyên đêm không người lái (`A3`) hoặc hộp cát toàn quyền (`A4`), hãy kết hợp 1GOV với OS sandbox/container và khóa ký ngoại lệ đặt ngoài môi trường agent để đạt mức cô lập ở tầng hệ điều hành.
 
@@ -201,12 +192,12 @@ Mỗi nền tảng Code CLI cung cấp mức độ hỗ trợ móc chặn tiền
 
 ## Trạng Thái Dự Án & Lộ Trình
 
-**Trạng thái hiện tại: `v2.2.0`**
-Kiến trúc lõi 5 lớp, bộ máy thực thi 0-token bằng Python thuần, bộ chứng minh hình thức `V3`/`V4` tích hợp sẵn, phễu kiểm định Khâu 1, cổng kiểm định ảnh chụp UI, hồ sơ & bảng lộ trình Chủ nhân, 8 hồ sơ vai trò, 9 skill đóng gói sẵn và trình cài đặt 6 CLI đã hoàn thiện và sẵn sàng sử dụng.
+**Trạng thái hiện tại: `v2.3.0`**
+Kiến trúc lõi 5 lớp, bộ máy thực thi 0-token bằng Python thuần (`76` mô-đun), bộ chứng minh hình thức `V3`/`V4` tích hợp sẵn (`7` mô hình `V3` & `23` chứng minh `V4`), bộ lint kiến trúc & chú thích đa ngôn ngữ 0-token, cổng phòng ngừa lỗi 4 tầng, phễu kiểm định Khâu 1, cổng kiểm định ảnh chụp UI, hồ sơ & bảng lộ trình Chủ nhân, 8 hồ sơ vai trò, 9 skill đóng gói sẵn và trình cài đặt 6 CLI (bao gồm hook `PreToolUse` bản địa cho `codex`) đã hoàn thiện và sẵn sàng sử dụng.
 
-- **Tính năng chính trong `v2.2.0`:** Bộ máy Lớp 5 0-token (`1gov` CLI), `1gov profile` & bảng lộ trình `1gov status --markdown`, phễu kiểm định Khâu 1 (khóa ý đồ `INT-*`, bảng SSOT & hợp đồng khung giao diện UX/UI, tự phản biện 5-Why + reviewer duyệt đa tệp spec trước khi trình Chủ nhân), bộ máy chứng minh hình thức `V3`/`V4` tích hợp sẵn không phụ thuộc ngoài (`--spec-phase` & `--impl-phase`), kiểm định ảnh chụp màn hình UI bắt buộc và lớp chặn đi đường vòng Git tương tác.
+- **Tính năng chính trong `v2.3.0`:** Bộ máy Lớp 5 0-token (`1gov` CLI), hook `PreToolUse` bản địa cho `codex` (`~/.codex/hooks.json`), cờ `--with-git-hook` hợp nhất cả `pre-commit` + `pre-push`, lối nhanh UI `<1ms` đóng mặc định an toàn (loại trừ `manage_task`), bộ lint chú thích/kiến trúc/ranh giới tầng/dấu chấm phẩy đa ngôn ngữ 0-token (`v1-arch-and-comment-lint`), cưỡng chế phòng ngừa lỗi 4 tầng, `1gov profile` & bảng lộ trình `1gov status --markdown`, phễu kiểm định Khâu 1, bộ máy chứng minh hình thức `V3`/`V4` tích hợp sẵn, kiểm định ảnh chụp màn hình UI bắt buộc và lớp chặn đi đường vòng Git tương tác.
 - **Mảng tiếp theo:** Xuất bản bộ tài liệu quản trị tiếng Anh cho `docs/`, mở rộng các mẫu Khe cắm Hệ sinh thái Mở và tối ưu thêm luồng hợp nhất song song nhiều nhánh.
-- **Mảng tương lai (`v2.3+`):** Mở rộng móc chặn tiền công cụ bản địa cho thêm nhiều CLI khi các nền tảng bổ sung API.
+- **Mảng tương lai (`v2.4+`):** Mở rộng móc chặn tiền công cụ bản địa cho thêm nhiều CLI (như `opencode`) khi các nền tảng bổ sung API.
 
 ---
 
@@ -220,7 +211,7 @@ Mã nguồn, CLI, lược đồ JSON, hồ sơ vai trò và cấu hình prompt c
 | [docs/02-LAWS.md](docs/02-LAWS.md) | Bộ Luật: 18 điều luật vận hành & bảo mật ánh xạ 1:1 với `registry/laws.registry.json` |
 | [docs/03-PLAYBOOK-OVERVIEW.md](docs/03-PLAYBOOK-OVERVIEW.md) | Playbook Tổng quát: 8 luồng vận hành chi tiết, lược đồ bàn giao và phân cỡ rủi ro |
 | [docs/04-RUNTIME-INFRASTRUCTURE.md](docs/04-RUNTIME-INFRASTRUCTURE.md) | Hạ tầng Thực thi Lớp 5: bộ máy 0-token, trình đóng gói đa CLI và kho trạng thái ngoài Git |
-| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Đặc tả và chứng minh toán học cho các bất biến quản trị lõi (`I1`–`I16`) |
+| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Đặc tả và chứng minh toán học cho các bất biến quản trị lõi (`I1`–`I16`, `7` mô hình `V3` & `23` chứng minh `V4`) |
 | [docs/05-WORKFORCE-AND-ROLES.md](docs/05-WORKFORCE-AND-ROLES.md) | Hồ sơ Tổ chức & Nhân sự: 8 vai trò bất biến, hạn mức 3 chiều và ma trận đảm bảo 6 CLI |
 
 ---

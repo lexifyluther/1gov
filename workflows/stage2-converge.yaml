@@ -1,4 +1,4 @@
-schema_version: "2.2"
+schema_version: "2.3"
 workflow_id: "stage2/converge"
 stage: "stage2_execution"
 title: "Hội Tụ Vĩ Mô, Xử Lý Kháng Cáo A4/Hộp Thư, Chống Xé Lẻ, Dọn Dẹp An Toàn & Đo ROI Zero-Tax"
@@ -36,6 +36,21 @@ outputs:
     artifact_kind: "report_md"
     location_ref: "external_state:telemetry/roi.md"
 steps:
+  - step_id: "rebase_worktree_onto_base"
+    kind: "deterministic"
+    only_for_tiers: ["M", "L"]
+    when: "worktree_behind_base == true"
+    title: "Rebase worktree cô lập lên đầu nhánh nền mới nhất trước khi tái kiểm hợp nhất (tự hủy sạch nếu xung đột)"
+    layer5_command: "1gov worktree rebase --onto main"
+    mandatory_internal_skills:
+      - skill_id: "1gov-build"
+        asset_ref: "skills/1gov-build/scripts/stack-worktree.py"
+        enforcement: "layer5_auto_run"
+    gates:
+      - "v1-write-scope-and-worktree"
+      - "guard-role-least-privilege"
+    on_fail: "pause_checkpoint"
+
   - step_id: "pre_merge_recheck_and_waiver_audit"
     kind: "deterministic"
     title: "Tái kiểm cổng bắt buộc, chống xé lẻ S (LAW-10.2), ngoại lệ LAW-05, cổng đồng bộ V0 & kiểm bằng chứng gọi skill lõi"
@@ -48,6 +63,8 @@ steps:
       - "v0-mandatory-skill-usage"
       - "v0-cli-root-hygiene"
       - "v1-secret-and-spdx-scan"
+      - "v1-public-hygiene"
+      - "v1-arch-and-comment-lint"
     on_fail: "block_step"
 
   - step_id: "handle_scope_appeal_a4"
@@ -89,7 +106,7 @@ steps:
       - skill_id: "1gov-converge"
         asset_ref: "skills/1gov-converge/scripts/roi-and-gc.py"
         enforcement: "layer5_auto_run"
-    gates: ["v0-progress-table-sync", "telemetry-zero-tax-roi", "guard-safe-gc-lock", "guard-state-checkpoint"]
+    gates: ["v0-progress-table-sync", "telemetry-zero-tax-roi", "guard-safe-gc-lock", "guard-state-checkpoint", "v1-public-hygiene"]
     on_fail: "pause_checkpoint"
 
   - step_id: "milestone_owner_checkpoint"

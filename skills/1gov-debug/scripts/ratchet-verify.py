@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""1GOV Stage 2.2 — Deterministic Ratchet Fail-Before / Pass-After Verifier (PEP 420)."""
 from __future__ import annotations
 
 import argparse
@@ -30,6 +29,9 @@ from onegov.common import (
     resolve_repo_root, run_git, validate_state_dir,
 )
 from onegov.guard_cmd import check_destructive_command, exec_guarded_command
+from onegov.guard_runners import load_anchored_policy_pep420, resolve_runner_extra_roots
+from onegov.roles_lease import resolve_session_role_lease
+from onegov.roles_session import FORBIDDEN_SUBAGENT_ROLES, extract_session_identity, normalize_role_id
 
 DEFECT_ID_RE = re.compile(r"\ADEF-[A-Za-z0-9._-]+\Z")
 PROOF_KINDS = ("regression_test", "automated_rule")
@@ -40,10 +42,23 @@ def _trim(text: str, limit: int = 400) -> str:
     return red if len(red) <= limit else (red[:limit] + "...[truncated]")
 
 
-def run_cmd_checked(cmd: str, cwd: Path, timeout_sec: int) -> Dict[str, Any]:
+def _engine_pythonpath_env(work_root: Path, *, strip_engine: Optional[Path] = None) -> Optional[Dict[str, str]]:
+    if not (work_root / "engine" / "onegov").is_dir():
+        return None
+    eng_p = str(Path(os.path.realpath(str(work_root / "engine"))))
+    strip_r = os.path.realpath(str(strip_engine)) if strip_engine is not None else None
+    kept = [
+        p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+        if p and (strip_r is None or os.path.realpath(p) != strip_r) and os.path.realpath(p) != eng_p
+    ]
+    return {"PYTHONPATH": os.pathsep.join([eng_p, *kept]), "ONEGOV_ROOT": str(Path(os.path.realpath(str(work_root))))}
+
+
+def run_cmd_checked(cmd: str, cwd: Path, timeout_sec: int, *, extra_env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     t0 = time.monotonic()
+    env = {**os.environ, **extra_env} if extra_env else None
     try:
-        proc = exec_guarded_command(cmd, cwd, timeout=timeout_sec)
+        proc = exec_guarded_command(cmd, cwd, timeout=timeout_sec, env=env)
         return {
             "timed_out": False, "exit_code": proc.returncode,
             "duration_ms": int((time.monotonic() - t0) * 1000),
@@ -67,7 +82,13 @@ def _resolve_auth_repo(cwd: Path, label: str, repo_arg: Optional[str]) -> Tuple[
     if has_git_dir_part(cr):
         return None, f"INVALID_RATCHET_CWD_PROTECTED ({label}): {cwd}"
     inst = next((p.parent for p in Path(__file__).resolve().parents if p.name.lower() in (".claude", ".cursor", ".codex", ".gemini", ".agents", ".opencode")), None)
-    inst_rr = Path(os.path.realpath(str(resolve_repo_root(str(inst))))) if inst is not None else None
+    home_r = Path(os.path.realpath(str(Path.home().expanduser())))
+    home_cfg_r = Path(os.path.realpath(str(Path.home().expanduser() / ".config")))
+    inst_rr: Optional[Path] = None
+    if inst is not None:
+        inst_real = Path(os.path.realpath(str(inst)))
+        if inst_real not in (home_r, home_cfg_r) and (inst_real / ".git").exists():
+            inst_rr = Path(os.path.realpath(str(resolve_repo_root(str(inst_real)))))
     if repo_arg:
         req_rr = Path(os.path.realpath(str(resolve_repo_root(repo_arg))))
         if inst_rr is not None and not (path_is_within(req_rr, inst_rr, strict_allow=True)[0] and path_is_within(inst_rr, req_rr, strict_allow=True)[0]):
@@ -85,8 +106,8 @@ def _resolve_auth_repo(cwd: Path, label: str, repo_arg: Optional[str]) -> Tuple[
         rr = Path(os.path.realpath(str(resolve_repo_root(str(cwd)))))
         if is_agent_session():
             cw = run_git(Path.cwd(), ["rev-parse", "--show-toplevel"])
-            if cw.returncode == 0 and (cw.stdout or "").strip():
-                crr = Path(os.path.realpath(cw.stdout.strip()))
+            if cw.returncode == 0 and (cw.stdout or "").rstrip("\r\n"):
+                crr = Path(os.path.realpath(cw.stdout.rstrip("\r\n")))
                 if not path_is_within(cr, crr, strict_allow=True)[0]:
                     return None, f"INVALID_RATCHET_CWD_OUTSIDE_REPO ({label}): {cwd} escapes caller repo"
     inside, rel = path_is_within(cr, rr, strict_allow=True)
@@ -97,16 +118,36 @@ def _resolve_auth_repo(cwd: Path, label: str, repo_arg: Optional[str]) -> Tuple[
     return rr, None
 
 
+def _resolve_ratchet_role(sd: Path) -> Optional[str]:
+    conv_id, root_id, is_sub = extract_session_identity()
+    if is_sub:
+        env_role = normalize_role_id(os.environ.get("ONEGOV_ROLE"))
+        lres = resolve_session_role_lease(sd, conv_id=conv_id, root_conv_id=root_id, is_subagent=True, l1_role=env_role or None)
+        rid = normalize_role_id(str(lres.get("role_id") or "")) if lres.get("passed") else ""
+        if lres.get("passed") and lres.get("leased") and rid and rid not in FORBIDDEN_SUBAGENT_ROLES:
+            return rid
+        return "scout"
+    return effective_session_role()
+
+
 def _guard_cmd(cmd: str, label: str, cwd: Path, state_dir: Optional[Path], repo_arg: Optional[str] = None) -> List[str]:
     sd = state_dir or (Path.home() / ".local" / "state" / "1gov")
-    erole = effective_session_role()
+    erole = _resolve_ratchet_role(sd)
+    guard_role = "builder" if erole == "orchestrator" else erole
     repo_root, rerr = _resolve_auth_repo(cwd, label, repo_arg)
     if rerr or repo_root is None:
         return [rerr or f"INVALID_RATCHET_CWD_OUTSIDE_REPO ({label}): {cwd}"]
     serr, tsc, tfb = resolve_effective_task_scope(sd, use_env=True)
     if serr:
         return [f"{serr} ({label})"]
-    res = check_destructive_command(cmd, repo_root, sd, role=erole, task_scope=tsc or None, task_forbidden=tfb or None, init_cwd=cwd)
+    pol = load_anchored_policy_pep420(repo_root)
+    r_roots, herr = resolve_runner_extra_roots(pol, repo_root)
+    if herr:
+        return [f"{herr} ({label})"]
+    res = check_destructive_command(
+        cmd, repo_root, sd, role=guard_role, task_scope=tsc or None, task_forbidden=tfb or None,
+        init_cwd=cwd, policy=pol, runner_extra_roots=r_roots,
+    )
     return [f"DESTRUCTIVE_CMD_BLOCKED ({label}): {v}" for v in res.get("violations", [])]
 
 
@@ -156,9 +197,9 @@ def validate_inputs(args: argparse.Namespace) -> Tuple[Path, Optional[Path], str
 
 def run_pre_fix_worktree(cwd: Path, pre_fix_ref: str, test_cmd: str, timeout_sec: int) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
     top = run_git(cwd, ["rev-parse", "--show-toplevel"])
-    if top.returncode != 0 or not top.stdout.strip():
+    if top.returncode != 0 or not top.stdout.rstrip("\r\n"):
         return None, None, f"NOT_A_GIT_REPO: --pre-fix-ref requires a git repository at {cwd}"
-    repo_root = Path(os.path.realpath(top.stdout.strip()))
+    repo_root = Path(os.path.realpath(top.stdout.rstrip("\r\n")))
     rev = run_git(repo_root, ["rev-parse", "--verify", f"{pre_fix_ref}^{{commit}}"])
     if rev.returncode != 0 or not rev.stdout.strip():
         return None, None, f"INVALID_PRE_FIX_REF: cannot resolve git commit '{pre_fix_ref}'"
@@ -176,7 +217,8 @@ def run_pre_fix_worktree(cwd: Path, pre_fix_ref: str, test_cmd: str, timeout_sec
         wt_cwd = wt_dir / rel_cwd if rel_cwd != Path(".") else wt_dir
         if not wt_cwd.is_dir():
             return None, commit_sha, f"PRE_FIX_CWD_MISSING: subdir '{rel_cwd}' does not exist at {pre_fix_ref}"
-        return run_cmd_checked(test_cmd, wt_cwd, timeout_sec), commit_sha, None
+        wt_env = _engine_pythonpath_env(wt_dir, strip_engine=repo_root / "engine")
+        return run_cmd_checked(test_cmd, wt_cwd, timeout_sec, extra_env=wt_env), commit_sha, None
     finally:
         run_git(repo_root, ["worktree", "remove", "--force", str(wt_dir)])
         shutil.rmtree(tmp_root, ignore_errors=True)
@@ -200,7 +242,12 @@ def verify_ratchet(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         return 1, {"passed": False, "defect_id": args.defect_id, "before_cmd": eff_b, "errors": [f"BEFORE_CMD_TIMEOUT: {before['stderr_snippet']}"], "before": before}
     if before["exit_code"] == 0:
         return 1, {"passed": False, "defect_id": args.defect_id, "before_cmd": eff_b, "errors": ["RATCHET_FALSE_PASS: pre-fix command exited 0; regression proof must fail before fix"], "before": before}
-    after = run_cmd_checked(eff_a, cwd, args.timeout)
+    after_env: Optional[Dict[str, str]] = None
+    if mode == "pre_fix_ref":
+        top = run_git(cwd, ["rev-parse", "--show-toplevel"])
+        if top.returncode == 0 and (top.stdout or "").rstrip("\r\n"):
+            after_env = _engine_pythonpath_env(Path(os.path.realpath(top.stdout.rstrip("\r\n"))))
+    after = run_cmd_checked(eff_a, cwd, args.timeout, extra_env=after_env)
     if after["timed_out"]:
         return 1, {"passed": False, "defect_id": args.defect_id, "before_cmd": eff_b, "after_cmd": eff_a, "errors": [f"AFTER_CMD_TIMEOUT: {after['stderr_snippet']}"], "before": before, "after": after}
     if after["exit_code"] != 0:

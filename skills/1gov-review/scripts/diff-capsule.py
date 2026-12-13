@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""1GOV Stage 2.3 — Maker-Checker Enforcer & Clean Diff Capsule Builder (LAW-14.1)."""
 from __future__ import annotations
 
-import argparse, difflib, hashlib, json, os, re, sys
+import argparse, difflib, json, os, sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -11,33 +10,30 @@ for _p in ((*([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared
     if (_p / "onegov" / "common.py").is_file():
         sys.path.insert(0, str(_p))
         break
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
+from _capsule_render import (
+    allocate_contract_budgets as _allocate_contract_budgets,
+    redact_text as _redact,
+    render_and_clamp_markdown,
+    render_markdown,
+    strip_contract_narrative as _strip_contract_narrative,
+    truncate_tokens as _truncate_tokens,
+)
 from onegov.common import (
     atomic_write_json, atomic_write_text, check_agent_out_path, decode_bytes_with_bom,
-    estimate_tokens, file_sha256, normalize_spec_key, redact_obj, redact_secrets, resolve_repo_root, run_git, utc_now_iso,
+    estimate_tokens, file_sha256, normalize_spec_key, path_is_within, redact_obj,
+    resolve_repo_root, resolve_state_dir, run_git, utc_now_iso,
 )
+from onegov.receipt_auth import capsule_hmac_binding, sign_record
+from onegov.session_attest import evaluate_maker_checker_assurance
 
 NARRATIVE_EXTS = {".md", ".markdown", ".rst", ".adoc", ".html", ".htm", ".docx", ".pdf"}
 ALLOWED_LOG_EXTS = {".log", ".txt", ".out", ".err", ".tap", ".xml", ".json", ".junit", ".csv"}
 NARRATIVE_KEYWORDS = ("narrative", "explanation", "walkthrough", "rationale", "persuasion", "commentary", "justification", "summary", "pr-body", "pr_body", "pr-desc", "builder-note", "builder_note", "builder-report", "builder_report", "architect-note", "architect_note", "author-note", "author_note", "notes")
 STRIPPED_JSON_KEYS = {"narrative", "explanation", "rationale", "walkthrough", "commentary", "persuasion", "justification", "builder_notes", "notes", "summary_prose"}
-_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
-_CALLOUT_START_RE = re.compile(r"^\s*>\s*(?:\[![A-Z]+\]\s*)?(?:\*\*)?(?:(?:author|builder|architect)[\s_-]*(?:note|rationale|commentary|persuasion|walkthrough)|persuasion)(?:\*\*)?\s*:?", re.I)
-_INLINE_CALLOUT_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:author|builder|architect)[\s_-]*(?:note|commentary|persuasion)(?:\*\*)?\s*:.*$", re.I)
-
-
-def _truncate_tokens(text: str, max_tokens: int) -> Tuple[str, bool]:
-    max_chars = max(0, max_tokens * 4)
-    if len(text) <= max_chars:
-        return text, False
-    mk = "\n...[TRUNCATED_TO_TOKEN_BUDGET]...\n"
-    return (text[:max_chars], True) if max_chars <= len(mk) else (text[: max_chars - len(mk)] + mk, True)
-
-
-def _redact(text: str) -> Tuple[str, int, List[str]]:
-    clean, hits = redact_secrets(text)
-    return clean, len(hits), sorted({h["kind"] for h in hits})
-
 
 def parse_changed_files(repo: Path, base: str) -> List[Dict[str, Any]]:
     st = run_git(repo, ["diff", "--name-status", "--find-renames", "-z", base])
@@ -94,12 +90,10 @@ def parse_changed_files(repo: Path, base: str) -> List[Dict[str, Any]]:
         changed.append({"path": raw[:260], "action": actions.get(raw, "modified"), "lines_added": la, "lines_deleted": ld})
     return changed
 
-
 def _sanitize_json(obj: Any) -> Any:
     if isinstance(obj, dict):
         return {k: _sanitize_json(v) for k, v in obj.items() if k.lower() not in STRIPPED_JSON_KEYS}
     return [_sanitize_json(x) for x in obj] if isinstance(obj, list) else obj
-
 
 def collect_raw_logs(logs_dir: Optional[str], max_tokens: int) -> Tuple[List[Dict[str, Any]], List[str], int, List[str]]:
     if not logs_dir:
@@ -132,30 +126,27 @@ def collect_raw_logs(logs_dir: Optional[str], max_tokens: int) -> Tuple[List[Dic
         logs.append({"file": rel.as_posix(), "truncated": trunc, "content": capped})
     return logs, stripped, total_red, sorted(kinds_set)
 
-
-def render_markdown(cap: Dict[str, Any], diff_text: str) -> str:
-    lines = [
-        "# 1GOV Independent Review Capsule (Zero-Persuasion)", "",
-        f"- **Generated (UTC):** `{cap['generated_at_utc']}`",
-        f"- **Review Subject:** `{cap['review_subject']}` (contract share `{cap['contract_budget_share']:.2f}`)",
-        f"- **Maker-Checker Verified:** `{cap['maker_checker_verified']}` (`author={cap['builder_session']}` != `reviewer={cap['reviewer_session']}`)",
-        f"- **Base Ref / Head Rev:** `{cap['base_ref']}` -> `{cap['head_rev']}`",
-        f"- **Changed Files / Gross Churn:** `{len(cap['changed_files'])}` files, `{cap['gross_churn_lines']}` lines",
-        f"- **Narrative Files Stripped (`LAW-14.1`):** `{len(cap['stripped_narrative_files'])}` | **Secrets Redacted (`LAW-03.1`):** `{cap['redactions_applied']['count']}`",
-        "", "## Changed Files Manifest", "| Action | Path | +Added | -Deleted |", "| --- | --- | ---: | ---: |",
-        *[f"| `{c['action']}` | `{c['path']}` | {c['lines_added']} | {c['lines_deleted']} |" for c in cap["changed_files"]],
-    ]
-    if cap["stripped_narrative_files"]:
-        lines.extend(["", "## Stripped Builder Narrative Files (Excluded)", *[f"- `{n}`" for n in cap["stripped_narrative_files"]]])
-    if cap["contract_excerpt"]:
-        lines.extend(["", "## Contract Excerpt", "```text", cap["contract_excerpt"], "```"])
-    if cap["raw_gate_logs"]:
-        lines.extend(["", "## Raw Deterministic Gate Logs (Untrusted Data Fence)"])
-        for e in cap["raw_gate_logs"]:
-            lines.extend([f"### `{e['file']}`", "```text", e["content"], "```"])
-    lines.extend(["", "## Unified Git Diff (Untrusted Data Fence — Verify Against Contract Only)", "```diff", diff_text, "```", ""])
-    return "\n".join(lines)
-
+def _collect_untracked_diff(repo: Path, changed: List[Dict[str, Any]]) -> str:
+    seen = {str(c.get("path") or "") for c in changed}
+    ut = run_git(repo, ["ls-files", "--others", "--exclude-standard", "-z"])
+    if ut.returncode != 0:
+        return ""
+    chunks: List[str] = []
+    for rel in sorted(p for p in (ut.stdout or "").split("\x00") if p and p not in seen):
+        fp = repo / rel
+        if fp.is_symlink() or not fp.is_file():
+            continue
+        text = decode_bytes_with_bom(fp.read_bytes())
+        if text is None:
+            changed.append({"path": rel[:260], "action": "added", "lines_added": 0, "lines_deleted": 0, "untracked": True})
+            chunks.append(f"diff --git a/{rel} b/{rel}\nnew file mode 100644\nBinary files /dev/null and b/{rel} differ\n")
+        else:
+            lines = text.splitlines()
+            changed.append({"path": rel[:260], "action": "added", "lines_added": len(lines), "lines_deleted": 0, "untracked": True})
+            body = "\n".join(f"+{ln}" for ln in lines)
+            hdr = f"diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{len(lines)} @@\n"
+            chunks.append(hdr + (body + "\n" if body else ""))
+    return "".join(chunks)
 
 def _load_git_diff(repo: Path, base: str, is_upstream: bool) -> Tuple[Optional[str], List[Dict[str, Any]], str, Optional[str]]:
     head = run_git(repo, ["rev-parse", "HEAD"])
@@ -166,35 +157,23 @@ def _load_git_diff(repo: Path, base: str, is_upstream: bool) -> Tuple[Optional[s
         if wt.returncode != 0 or (wt.stdout or "").strip() != "true":
             return None, [], "", f"INVALID_GIT_REPO: {head.stderr.strip() or wt.stderr.strip()}"
         return "UNBORN", [], "", None
-    head_rev = head.stdout.strip()
+    head_rev = head.stdout.rstrip("\r\n")
     if is_upstream and run_git(repo, ["rev-parse", "--verify", f"{base}^{{commit}}"]).returncode != 0:
         return head_rev, [], "", None
     changed = parse_changed_files(repo, base)
     df = run_git(repo, ["diff", "--text", base])
     if df.returncode != 0:
         return None, [], "", f"GIT_DIFF_FAILED: {df.stderr.strip()}"
-    return head_rev, changed, df.stdout, None
+    diff_txt = df.stdout
+    if not is_upstream:
+        ut_diff = _collect_untracked_diff(repo, changed)
+        if ut_diff:
+            diff_txt = diff_txt + ("\n" if diff_txt and not diff_txt.endswith("\n") else "") + ut_diff
+    return head_rev, changed, diff_txt, None
 
-
-def _strip_contract_narrative(text: str) -> str:
-    cleaned = _HTML_COMMENT_RE.sub("", text)
-    out: List[str] = []
-    in_callout = False
-    for ln in cleaned.splitlines():
-        if in_callout:
-            if ln.lstrip().startswith(">"):
-                continue
-            in_callout = False
-        if _CALLOUT_START_RE.match(ln):
-            in_callout = True
-            continue
-        if _INLINE_CALLOUT_RE.match(ln):
-            continue
-        out.append(ln)
-    return "\n".join(out)
-
-
-def _load_contracts(contract_arg: Optional[str], max_tokens: int, c_share: float, repo: Path) -> Tuple[str, bool, int, List[str], str, str, Dict[str, str]]:
+def _load_contracts(
+    contract_arg: Optional[str], max_tokens: int, c_share: float, repo: Path, *, budget_override: Optional[int] = None,
+) -> Tuple[str, bool, int, List[str], str, str, Dict[str, str]]:
     if not contract_arg or not contract_arg.strip():
         return "", False, 0, [], "", "", {}
     files: List[Path] = []
@@ -211,18 +190,15 @@ def _load_contracts(contract_arg: Optional[str], max_tokens: int, c_share: float
     if not files:
         return "", False, 0, [], "", "", {}
     c_path, c_sha = str(files[0]), file_sha256(files[0])
-    sf_sha: Dict[str, str] = {}
-    sections: List[Tuple[str, str]] = []
-    tot_cnt, kinds = 0, set()
+    sf_sha, sections, tot_cnt, kinds = {}, [], 0, set()
     for cp in files:
         key, sha = normalize_spec_key(cp, repo), file_sha256(cp)
         sf_sha[key] = sha
-        stripped_c = _strip_contract_narrative(cp.read_text(encoding="utf-8", errors="replace"))
-        clean_c, cnt, ks = _redact(stripped_c)
+        clean_c, cnt, ks = _redact(_strip_contract_narrative(cp.read_text(encoding="utf-8", errors="replace")))
         tot_cnt += cnt
         kinds.update(ks)
         sections.append((key, clean_c))
-    c_budget = min(max_tokens, max(128, int(max_tokens * c_share)))
+    c_budget = min(max_tokens, max(128, budget_override if budget_override is not None else int(max_tokens * c_share)))
     if len(sections) == 1:
         c_txt, c_tr = _truncate_tokens(sections[0][1], c_budget)
     else:
@@ -230,15 +206,20 @@ def _load_contracts(contract_arg: Optional[str], max_tokens: int, c_share: float
         if estimate_tokens(combined) <= c_budget:
             c_txt, c_tr = combined, False
         else:
-            per_f = max(64, c_budget // len(sections))
-            parts = []
-            for k, txt in sections:
-                pt, _ = _truncate_tokens(txt, per_f)
-                parts.append(f"=== CONTRACT FILE: {k} ===\n{pt}")
+            budgets = _allocate_contract_budgets(sections, c_budget)
+            parts = [f"=== CONTRACT FILE: {k} ===\n{_truncate_tokens(txt, b)[0]}" for (k, txt), b in zip(sections, budgets)]
             c_txt, _ = _truncate_tokens("\n\n".join(parts), c_budget)
             c_tr = True
     return c_txt, c_tr, tot_cnt, sorted(kinds), c_path, c_sha, sf_sha
 
+def _resolve_capsule_state_dir(repo_root: Path, out_dir: Path, state_dir_arg: Optional[str]) -> Path:
+    if state_dir_arg and str(state_dir_arg).strip():
+        return resolve_state_dir(repo_root, state_dir_arg)
+    if os.environ.get("ONEGOV_STATE_DIR", "").strip():
+        return resolve_state_dir(repo_root, None)
+    if out_dir.name == "review" and out_dir.parent.name == "capsules" and not path_is_within(out_dir.parent.parent, repo_root)[0]:
+        return out_dir.parent.parent
+    return resolve_state_dir(repo_root, None)
 
 def build_capsule(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     b = (getattr(args, "author_session", "") or "").strip() or (getattr(args, "builder_session", "") or "").strip()
@@ -252,20 +233,30 @@ def build_capsule(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     repo = Path(args.repo).resolve()
     if not repo.exists():
         return 1, {"error": f"REPO_NOT_FOUND: {repo}"}
+    out_dir, repo_root = Path(args.out).resolve(), resolve_repo_root(str(repo))
+    if oerr := check_agent_out_path(out_dir, repo_root):
+        return 1, {"error": oerr}
+    state_dir = _resolve_capsule_state_dir(repo_root, out_dir, getattr(args, "state_dir", None))
+    min_tier = str(getattr(args, "min_maker_checker_tier", None) or "MC-3").strip().upper()
+    mc = evaluate_maker_checker_assurance(state_dir, b, r, phase="prepare", min_tier_override=min_tier)
+    if not mc.get("passed"):
+        return 1, {"error": mc.get("error") or "MAKER_CHECKER_ASSURANCE_FAILED", "maker_checker_verified": False, "assurance_tier": mc.get("assurance_tier"), "assurance_label": mc.get("assurance_label"), "maker_checker_assurance": mc}
     subj = (getattr(args, "subject", None) or "code").strip()
     is_upstream = subj in ("vision_prd", "sdd_spec")
     c_share, l_share = (0.65, 0.15) if is_upstream else (0.20, 0.25)
     head_rev, changed, raw_diff, gerr = _load_git_diff(repo, args.base, is_upstream)
     if gerr or head_rev is None:
         return 1, {"error": gerr or "INVALID_GIT_REPO"}
-    c_txt, c_tr, c_cnt, c_ks, c_path, c_sha, sf_sha = _load_contracts(args.contract, args.max_tokens, c_share, repo)
     logs, stripped, l_cnt, l_ks = collect_raw_logs(args.logs_dir, min(args.max_tokens, max(64 if is_upstream else 128, int(args.max_tokens * l_share))))
+    used_logs_and_header = 220 + sum(estimate_tokens(x["content"]) for x in logs)
+    c_override = min(max(128, args.max_tokens - used_logs_and_header - 64), max(int(args.max_tokens * 0.85), args.max_tokens - used_logs_and_header - 256)) if is_upstream else None
+    c_txt, c_tr, c_cnt, c_ks, c_path, c_sha, sf_sha = _load_contracts(args.contract, args.max_tokens, c_share, repo, budget_override=c_override)
     d_clean, d_cnt, d_ks = _redact(raw_diff)
-    used_pre = 220 + estimate_tokens(c_txt) + sum(estimate_tokens(x["content"]) for x in logs)
-    cap_diff, d_tr = _truncate_tokens(d_clean, max(64 if is_upstream else 128, args.max_tokens - used_pre))
+    cap_diff, d_tr = _truncate_tokens(d_clean, max(64 if is_upstream else 128, args.max_tokens - used_logs_and_header - estimate_tokens(c_txt)))
     gross = sum(x["lines_added"] + x["lines_deleted"] for x in changed)
     cap: Dict[str, Any] = {
-        "schema_version": "2.2", "generated_at_utc": utc_now_iso(), "maker_checker_verified": True,
+        "schema_version": "2.3", "generated_at_utc": utc_now_iso(), "maker_checker_verified": True,
+        "assurance_tier": mc["assurance_tier"], "assurance_label": mc["assurance_label"], "maker_checker_assurance": mc,
         "review_subject": subj, "contract_budget_share": c_share, "contract_path": c_path, "contract_sha256": c_sha, "spec_files_sha256": sf_sha,
         "builder_session": b, "author_session": b, "reviewer_session": r, "base_ref": args.base, "head_rev": head_rev,
         "changed_files": changed, "gross_churn_lines": gross, "contract_excerpt": c_txt, "contract_truncated": c_tr,
@@ -273,32 +264,25 @@ def build_capsule(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         "redactions_applied": {"count": c_cnt + l_cnt + d_cnt, "kinds": sorted(set(c_ks + l_ks + d_ks))},
         "max_tokens": args.max_tokens, "estimated_tokens": 0,
     }
-    md_text, x_cnt, x_ks = _redact(render_markdown(cap, cap_diff))
-    if x_cnt:
-        cap["redactions_applied"] = {"count": cap["redactions_applied"]["count"] + x_cnt, "kinds": sorted(set(cap["redactions_applied"]["kinds"] + x_ks))}
-    if estimate_tokens(md_text) > args.max_tokens:
-        avail_diff = max(0, args.max_tokens * 4 - len(_redact(render_markdown(cap, ""))[0]))
-        cap_diff, d_tr = _truncate_tokens(d_clean, avail_diff // 4)
-        cap["diff_truncated"] = d_tr
-        md_text, _, _ = _redact(render_markdown(cap, cap_diff))
-        if estimate_tokens(md_text) > args.max_tokens:
-            md_text, _ = _truncate_tokens(md_text, args.max_tokens)
-            cap["diff_truncated"] = True
-    cap["estimated_tokens"] = estimate_tokens(md_text)
-    cap["capsule_sha256"] = hashlib.sha256(md_text.encode("utf-8")).hexdigest()
-    out_dir = Path(args.out).resolve()
-    if oerr := check_agent_out_path(out_dir, resolve_repo_root(str(repo))):
-        return 1, {"error": oerr}
+    md_text = render_and_clamp_markdown(cap, cap_diff, d_clean, args.max_tokens)
+    cap["hmac_signed"] = True
+    cap["capsule_hmac"] = sign_record(capsule_hmac_binding(cap), state_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     md_p, js_p = out_dir / "review-capsule.md", out_dir / "review-capsule.json"
     atomic_write_text(md_p, md_text, secret_policy="redact")
     atomic_write_json(js_p, cap, secret_policy="redact")
-    return 0, {"maker_checker_verified": True, "review_subject": subj, "contract_budget_share": c_share, "contract_path": c_path, "contract_sha256": c_sha, "spec_files_sha256": sf_sha, "capsule_md": str(md_p), "capsule_json": str(js_p), "changed_files_count": len(changed), "gross_churn_lines": gross, "stripped_narrative_count": len(stripped), "redactions_count": cap["redactions_applied"]["count"], "estimated_tokens": cap["estimated_tokens"], "capsule_sha256": cap["capsule_sha256"]}
-
+    return 0, {
+        "maker_checker_verified": True, "assurance_tier": mc["assurance_tier"], "assurance_label": mc["assurance_label"],
+        "maker_checker_assurance": mc, "review_subject": subj, "contract_budget_share": c_share, "contract_path": c_path,
+        "contract_sha256": c_sha, "spec_files_sha256": sf_sha, "capsule_md": str(md_p), "capsule_json": str(js_p),
+        "changed_files_count": len(changed), "gross_churn_lines": gross, "stripped_narrative_count": len(stripped),
+        "redactions_count": cap["redactions_applied"]["count"], "estimated_tokens": cap["estimated_tokens"],
+        "capsule_sha256": cap["capsule_sha256"], "hmac_signed": True, "capsule_hmac": cap["capsule_hmac"],
+    }
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="1GOV Clean Review Capsule Builder", allow_abbrev=False)
-    for fl, kw in (("--repo", {"required": True}), ("--base", {"default": "HEAD"}), ("--subject", {"default": "code", "choices": ["code", "vision_prd", "sdd_spec"]}), ("--builder-session", {"default": ""}), ("--author-session", {"default": ""}), ("--reviewer-session", {"required": True}), ("--contract", {"default": None}), ("--logs-dir", {"default": None}), ("--out", {"required": True}), ("--max-tokens", {"type": int, "default": 16000}), ("--json", {"action": "store_true", "dest": "as_json"})):
+    for fl, kw in (("--repo", {"required": True}), ("--base", {"default": "HEAD"}), ("--subject", {"default": "code", "choices": ["code", "vision_prd", "sdd_spec"]}), ("--builder-session", {"default": ""}), ("--author-session", {"default": ""}), ("--reviewer-session", {"required": True}), ("--contract", {"default": None}), ("--logs-dir", {"default": None}), ("--out", {"required": True}), ("--state-dir", {"default": None}), ("--max-tokens", {"type": int, "default": 16000}), ("--min-maker-checker-tier", {"default": "MC-3", "choices": ["MC-1", "MC-2", "MC-3"]}), ("--verify-maker-checker", {"action": "store_true"}), ("--json", {"action": "store_true", "dest": "as_json"})):
         ap.add_argument(fl, **kw)
     args = ap.parse_args()
     try:
@@ -311,7 +295,6 @@ def main() -> int:
     else:
         print(f"[1gov-review:capsule] {'PASS' if code == 0 else 'FAIL'} {payload.get('error', '')}")
     return code
-
 
 if __name__ == "__main__":
     sys.exit(main())

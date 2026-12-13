@@ -1,4 +1,3 @@
-"""Multi-language raw import extractors, local target resolvers, and edge builder for dep-graph."""
 from __future__ import annotations
 
 import ast, posixpath, re
@@ -65,13 +64,16 @@ def extract_python_facts(text: str) -> Tuple[List[Dict[str, Any]], List[str], bo
             elif isinstance(st, ast.If):
                 if not in_fn and _is_main_guard(st.test):
                     eps.append("python:__main__")
-                _walk(st.body, in_fn, in_tc or _is_tc_guard(st.test)); _walk(st.orelse, in_fn, in_tc)
+                _walk(st.body, in_fn, in_tc or _is_tc_guard(st.test))
+                _walk(st.orelse, in_fn, in_tc)
             elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 _walk(st.body, True, in_tc)
             elif isinstance(st, ast.ClassDef):
                 _walk(st.body, in_fn, in_tc)
             elif isinstance(st, ast.Try):
-                _walk(st.body, in_fn, in_tc); _walk(st.orelse, in_fn, in_tc); _walk(st.finalbody, in_fn, in_tc)
+                _walk(st.body, in_fn, in_tc)
+                _walk(st.orelse, in_fn, in_tc)
+                _walk(st.finalbody, in_fn, in_tc)
                 for h in st.handlers:
                     _walk(h.body, in_fn, in_tc)
             elif isinstance(st, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
@@ -191,7 +193,21 @@ def _probe_py(mod_path: str, known: Set[str]) -> Optional[str]:
     return None if (n.startswith("..") or not n or n == ".") else next((c for c in (f"{n}.py", f"{n}/__init__.py") if c in known), None)
 
 
-def _resolve_py(src: str, imp: Dict[str, Any], known: Set[str]) -> List[str]:
+def _detect_py_roots(known: Set[str]) -> List[str]:
+    roots: List[str] = ["", "src", "engine", "lib", "app"]
+    seen = set(roots)
+    dyn: Set[str] = set()
+    for path in known:
+        if path.endswith("/__init__.py"):
+            pkg_dir = posixpath.dirname(path)
+            parent = posixpath.dirname(pkg_dir)
+            if parent and parent not in seen and f"{parent}/__init__.py" not in known:
+                dyn.add(parent)
+    roots.extend(sorted(dyn))
+    return roots
+
+
+def _resolve_py(src: str, imp: Dict[str, Any], known: Set[str], py_roots: Optional[Sequence[str]] = None) -> List[str]:
     lvl, mod, names, cdir = int(imp.get("level", 0)), str(imp.get("module", "")), list(imp.get("names", [])), posixpath.dirname(src)
     if lvl > 0:
         parts = [p for p in cdir.split("/") if p]
@@ -201,7 +217,8 @@ def _resolve_py(src: str, imp: Dict[str, Any], known: Set[str]) -> List[str]:
         base = posixpath.join(anc, mrel) if (anc and mrel) else (anc or mrel)
         subs = [s for nm in names for s in (_probe_py(posixpath.join(base, nm) if base else nm, known),) if s]
         return subs or ([t] if (base and (t := _probe_py(base, known))) else [])
-    mrel, roots = mod.replace(".", "/"), ["", "src"] + ([cdir] if cdir and cdir not in ("", "src") else [])
+    base_roots = list(py_roots) if py_roots is not None else _detect_py_roots(known)
+    mrel, roots = mod.replace(".", "/"), base_roots + ([cdir] if cdir and cdir not in base_roots else [])
     if imp.get("kind") == "from" and names:
         subs = [s for r in roots for nm in names for s in (_probe_py(posixpath.join(r, mrel, nm) if r else posixpath.join(mrel, nm), known),) if s]
         if subs:
@@ -228,15 +245,17 @@ def _resolve_rust(src: str, imp: Dict[str, Any], known: Set[str]) -> Optional[st
     return None
 
 
-def _resolve_one(lang: str, src: str, imp: Dict[str, Any], spec: str, known: Set[str], base_url: Optional[str], aliases: Dict[str, List[str]], go_mod: Optional[str], go_dirs: Dict[str, List[str]]) -> List[str]:
+def _resolve_one(lang: str, src: str, imp: Dict[str, Any], spec: str, known: Set[str], base_url: Optional[str], aliases: Dict[str, List[str]], go_mod: Optional[str], go_dirs: Dict[str, List[str]], py_roots: Optional[Sequence[str]] = None) -> List[str]:
     if lang == "python":
-        return _resolve_py(src, imp, known)
+        return _resolve_py(src, imp, known, py_roots)
     if lang in ("javascript", "typescript"):
-        t = _resolve_js(src, spec, known, base_url, aliases); return [t] if t else []
+        t = _resolve_js(src, spec, known, base_url, aliases)
+        return [t] if t else []
     if lang == "go" and go_mod:
         return go_dirs.get("", []) if spec == go_mod else (go_dirs.get(spec[len(go_mod) + 1 :].strip("/"), []) if spec.startswith(go_mod + "/") else [])
     if lang == "rust":
-        t = _resolve_rust(src, imp, known); return [t] if t else []
+        t = _resolve_rust(src, imp, known)
+        return [t] if t else []
     cdir = posixpath.dirname(src)
     if lang in ("c", "cpp"):
         cands = (posixpath.join(cdir, spec), spec, posixpath.join("include", spec), posixpath.join("src", spec))
@@ -250,17 +269,18 @@ def _resolve_one(lang: str, src: str, imp: Dict[str, Any], spec: str, known: Set
 
 
 def build_dependency_edges(file_facts: Dict[str, Dict[str, Any]], known: Set[str], base_url: Optional[str], aliases: Dict[str, List[str]], go_mod: Optional[str], go_dirs: Dict[str, List[str]]) -> Tuple[List[Dict[str, Any]], Dict[str, Set[str]], Dict[str, Set[str]], Dict[str, Set[str]], Dict[str, List[str]], Dict[str, List[str]]]:
-    edges, seen = [], set()
+    edges, seen, py_roots = [], set(), _detect_py_roots(known)
     adj, rev, rt = {p: set() for p in file_facts}, {p: set() for p in file_facts}, {p: set() for p in file_facts}
     loc_m, ext_m = {p: [] for p in file_facts}, {p: [] for p in file_facts}
     for src, facts in sorted(file_facts.items()):
         ext_seen: Set[str] = set()
         for imp in facts["raw_imports"]:
             spec = str(imp.get("spec") or imp.get("module") or "")
-            tgts = _resolve_one(facts["language"], src, imp, spec, known, base_url, aliases, go_mod, go_dirs)
+            tgts = _resolve_one(facts["language"], src, imp, spec, known, base_url, aliases, go_mod, go_dirs, py_roots)
             if not tgts:
                 if spec and spec not in ext_seen and not spec.startswith("."):
-                    ext_seen.add(spec); ext_m[src].append(spec)
+                    ext_seen.add(spec)
+                    ext_m[src].append(spec)
                 continue
             d, to, kind, ln = bool(imp.get("deferred")), bool(imp.get("type_only")), str(imp.get("kind", "imports")), int(imp.get("line", 1))
             for tgt in tgts:
@@ -268,7 +288,8 @@ def build_dependency_edges(file_facts: Dict[str, Dict[str, Any]], known: Set[str
                     continue
                 seen.add((src, tgt, kind))
                 edges.append({"source": src, "target": tgt, "kind": kind, "line": ln, "deferred": d, "type_only": to})
-                adj[src].add(tgt); rev[tgt].add(src)
+                adj[src].add(tgt)
+                rev[tgt].add(src)
                 if not d and not to:
                     rt[src].add(tgt)
                 if tgt not in loc_m[src]:

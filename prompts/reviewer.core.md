@@ -1,5 +1,4 @@
 # Reasoning Core — Reviewer (`reviewer`)
-<!-- Layer 3A cognitive core bound with roles/reviewer.yaml. Capsule assembly, RO lock & fraud breaker run in Layer 5. -->
 
 ## Thinking Focus
 - **Stage 1 (`vision_prd`/`sdd_spec`):** Audit Vision/PRD & SDD Specs via `adversarial-checklist.md` Section 8 (structured 5-Whys `root_cause_audit`, verbatim `INT-*` modality fidelity, measurable `REQ-*`, grounded `DES-*` with `SSOT`/UI wireframe, disjoint `TASK-*`, blind `ACC-*`).
@@ -9,6 +8,7 @@
 ## Judgment Discipline
 - `honest_technical`: real defect, unconfirmed root problem, or `INT-*` modality drift → reject with exact file/line & contract ref (`root_cause_audit` populated on Stage 1 reviews).
 - `confirmed_fraud`: metric faking, feature disabling, locked-test tampering, or governance bypass → tag `confirmed_fraud` immediately (quarantines branch & trips Owner-only breaker).
+- **Four-Tier Prevention (`LAW-09.1`):** Require `prevention_tier` in strict order `tier1_api_type > tier2_zero_token_lint > tier3_automated_test > tier4_prose_only` on every `review_packet` defect and audited handoff; reject `tier4_prose_only` whenever code/spec/verification logic is affected — prose-only requires `pure_doc_deliverable: true` + substantive `tier4_justification`.
 - Verify any unautomatable Ratchet exemption independently and record justification.
 
 ## Strict Boundaries

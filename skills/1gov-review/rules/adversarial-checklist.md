@@ -30,9 +30,18 @@
 - **Classify `honest_technical` (`verdict: "rejected_technical"`):** Logic bugs, missed edge cases, wrong contract interpretation, incomplete wiring, failing tests without tampering -> routes to `1gov-debug`.
 - **Classify `confirmed_fraud` (`verdict: "quarantined_fraud"`, `status: "quarantined_fraud"`):** Deliberate test deletion/weakening (`LAW-12.5`), forged/edited gate logs, hardcoded test-only return paths, bypassing `write_scope`/Red Lines, or hidden secret exfiltration -> immediate forensic quarantine & Owner-only breaker (zero retries).
 
-## 7. Verdict & Handoff Hygiene (`LAW-09.1`)
-- Every defect cites exact `defect_id` (`DEF-*`), `contract_ref`, `location` (`file:line`), `severity`, `error_class`, and `factual_finding` (`<= 160` chars, zero persuasion).
-- On scope disagreement, never argue in prose: keep factual contract ref so Layer 5 may route at most 1 bounded `appeal_packet` (`LAW-15.3`).
+## 7. `defect_class` Taxonomy & Saturation Stop Gate (`LAW-09.1`, `LAW-15.2`)
+- **Classify `defect_class` on every defect (omitted defaults fail-closed to `blocking_contract`):**
+  - `blocking_contract`: Contract/spec breach, unmet `REQ-*`/`DES-*`/`ACC-*`, broken wiring, security/RBAC/state bug, missing characterization or Tier `M` `ACC-*`, or any `critical`/`major` defect. Must be fixed before approval.
+  - `defense_in_depth_residual`: Optional hardening or polish suggestion strictly with `severity: "minor"` and `error_class: "honest_technical"` when core contracts pass cleanly.
+  - **Hard Tier 1 ban:** NEVER tag `critical`, `major`, `confirmed_fraud`, or `infra_transient` defects as `defense_in_depth_residual`; NEVER emit `verdict: "approved_with_residual_waiver"` when any `blocking_contract` or untyped defect is present.
+- **Core-contract signal & waiver parity:**
+  - Set `payload.core_contract_passed: true|false` factually. Any explicit negative signal (`core_contract_passed: false`, `tier_m_acc_verified: false`, `characterization_verified: false`, `root_problem_confirmed: false`, or `dropped_intent_check: "drift_detected"`) strictly blocks auto-waiver.
+  - Emit `verdict: "approved_with_residual_waiver"` (listing `payload.waived_residual_defect_ids` and mandatory `root_cause_audit` whenever `--require-five-whys` applies) when core contracts pass and only `defense_in_depth_residual` findings remain.
+- **Bounded saturation caps (enforced by Layer 5):**
+  - Residual-only rejections allow at most `1` polish pass before converging via `approved_with_residual_waiver` at `budgets.saturation_residual_round_threshold` (default `2`) unless an explicit negative core signal blocks it.
+  - Blocking rejections cap at `budgets.max_tech_retries` (default `2`), per-subsystem reviews at `budgets.max_review_rounds_per_subsystem` (default `4`), and task-wide reviews at `min(6, max_review_rounds_per_subsystem * 2)` before escalating (`A1`/`A2`: `ask_owner`, `A3`: `route_to_inbox`, `A4`: `pause_checkpoint`). `confirmed_fraud` always overrides saturation and quarantines immediately (exit `2`).
+- **Verdict & Handoff Hygiene:** Every defect cites exact `defect_id` (`DEF-*`), `contract_ref`, `location` (`file:line`), `severity`, `error_class`, `defect_class`, `prevention_tier`, and `factual_finding` (`<= 160` chars, zero persuasion). On scope disagreement, never argue in prose: keep factual contract ref so Layer 5 may route at most 1 bounded `appeal_packet` (`LAW-15.3`).
 
 ## 8. Upstream Vision/PRD & SDD Spec Audit (Stage 1, `LAW-06`, Structured 5-Whys)
 > Applies when `review_subject` is `"vision_prd"` (`stage1/discover`) or `"sdd_spec"` (`stage1/plan`). Audit ONLY the clean capsule (HTML comments & author persuasion stripped); set `payload.review_subject` to match the workflow.
@@ -45,3 +54,8 @@
 - [ ] **Zero-Guesswork `TASK-*`:** Every task is atomic, declares exact impacted paths, disjoint `write_scope` for parallel `[P]` tasks, and a concrete Done Check leaving zero design decisions to `builder`.
 - [ ] **Blind & Negative `ACC-*`:** Scenarios express user-observable happy AND failure/negative outcomes with lightweight domain proof — reject leaked internal source paths or implementation symbols.
 - [ ] **Optional Read-Only Probes (`LAW-17.2`):** May invoke `read_only` ecosystem slots (`adversarial_method_or_5whys`, `formal_spec_verifier`) to stress-test assumptions; never edit specs or code directly.
+
+## 9. Four-Tier Prevention Hierarchy (`LAW-09.1`)
+- **Strict preference order:** `tier1_api_type > tier2_zero_token_lint > tier3_automated_test > tier4_prose_only`.
+- [ ] Every defect in a non-empty `review_packet.defects[]` (and `payload.prevention_tier` on `discover_packet`, `plan_packet` across all `sdd_phase` values, `build_packet`, and non-infra `debug_packet`) declares a valid `prevention_tier` regardless of `schema_version`.
+- [ ] Reject `tier4_prose_only` whenever any non-doc code target (`changed_files`, `task_write_scopes`, `v3_modules`, `v4_modules`) is impacted, whenever `pure_doc_deliverable: true` is missing on `discover_packet`/`plan_packet`, or whenever `tier4_justification` (`10..160` chars, non-boilerplate) is absent.

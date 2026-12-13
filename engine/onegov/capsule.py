@@ -1,4 +1,3 @@
-"""Context Capsule assembly, INDEX sharding, trap filtering & untrusted fencing (LAW-03.3, LAW-08.1, LAW-09.2)."""
 from __future__ import annotations
 
 import ast
@@ -50,12 +49,15 @@ def _index_python(text: str) -> Optional[List[Dict[str, Any]]]:
     entries: List[Dict[str, Any]] = []
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
-            s, e = span(node); entries.append({"title": node.name, "kind": "class", "start_line": s, "end_line": e})
+            s, e = span(node)
+            entries.append({"title": node.name, "kind": "class", "start_line": s, "end_line": e})
             for ch in node.body:
                 if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    cs, ce = span(ch); entries.append({"title": f"{node.name}.{ch.name}", "kind": "method", "start_line": cs, "end_line": ce})
+                    cs, ce = span(ch)
+                    entries.append({"title": f"{node.name}.{ch.name}", "kind": "method", "start_line": cs, "end_line": ce})
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            s, e = span(node); entries.append({"title": node.name, "kind": "function", "start_line": s, "end_line": e})
+            s, e = span(node)
+            entries.append({"title": node.name, "kind": "function", "start_line": s, "end_line": e})
     return entries
 
 
@@ -116,9 +118,11 @@ def extract_traps(decisions_doc: Path, subsystem_tags: List[str], max_injected: 
             matched, score = [], 0
             for tag in sorted(wanted):
                 if tag in explicit:
-                    matched.append(tag); score += 3
+                    matched.append(tag)
+                    score += 3
                 elif re.search(rf"(?<![a-z0-9_]){re.escape(tag)}(?![a-z0-9_])", blob):
-                    matched.append(tag); score += 1
+                    matched.append(tag)
+                    score += 1
             if score == 0:
                 continue
         else:
@@ -190,7 +194,6 @@ def assemble_capsule(
     role_id: str, prompt_core_path: Path, contract_slices: List[Dict[str, Any]],
     traps: List[Dict[str, Any]], max_tokens: int = 16000, extra_slices: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Assemble Context Capsule with static prefix first for Prompt Caching (LAW-08.1, I16.1)."""
     core_path = Path(prompt_core_path)
     if not core_path.is_file():
         return {"ok": False, "error": f"PROMPT_CORE_NOT_FOUND: {core_path}", "estimated_tokens": 0, "max_tokens": max_tokens, "truncated": False, "markdown": "", "manifest": {"role_id": role_id, "sections": []}}
@@ -202,9 +205,12 @@ def assemble_capsule(
     if contract_slices:
         static_parts.append("## Locked Contracts\n")
         for sl in contract_slices:
-            name, rendered, sh = _render_slice(sl); static_parts.append(rendered); total_hits += sh
+            name, rendered, sh = _render_slice(sl)
+            static_parts.append(rendered)
+            total_hits += sh
             meta.append({"name": name, "kind": "static_contract", "tokens": _estimate_tokens(rendered), "included": True, "truncated": False})
-    static_prefix, h_sp = redact_secrets("\n".join(static_parts)); total_hits += len(h_sp)
+    static_prefix, h_sp = redact_secrets("\n".join(static_parts))
+    total_hits += len(h_sp)
     static_tokens = _estimate_tokens(static_prefix)
     manifest = {"role_id": clean_role, "static_prefix_tokens": static_tokens, "static_prefix_sha256": hashlib.sha256(static_prefix.encode("utf-8")).hexdigest(), "sections": meta}
     if static_tokens > max_tokens:
@@ -217,23 +223,26 @@ def assemble_capsule(
             line, ht = redact_secrets(f"- **{tname}** ({tr.get('title', '')}): {tr.get('summary', '')}\n")
             cand_md, hc = redact_secrets(_join_capsule(static_prefix, [*dyn_parts, hdr + "".join([*added, line])]))
             if _estimate_tokens(cand_md) <= max_tokens:
-                added.append(line); total_hits += len(ht) + len(hc)
+                added.append(line)
+                total_hits += len(ht) + len(hc)
                 trap_idxs.append(len(meta))
                 meta.append({"name": tname, "kind": "trap", "tokens": _estimate_tokens(line), "included": True, "truncated": False})
             else:
                 truncated = True
                 meta.append({"name": tname, "kind": "trap", "tokens": _estimate_tokens(line), "included": False, "truncated": True})
         if added:
-            dyn_parts.append(hdr + "".join(added)); dyn_meta_idxs.append(trap_idxs)
+            dyn_parts.append(hdr + "".join(added))
+            dyn_meta_idxs.append(trap_idxs)
     for sl in extra_slices or []:
         pre_n, pre_m = len(dyn_parts), len(meta)
         sl_tr, sh = _fit_extra_slice(static_prefix, dyn_parts, sl, max_tokens, meta)
         if len(dyn_parts) > pre_n:
             dyn_meta_idxs.append([pre_m])
-        truncated = truncated or sl_tr; total_hits += sh
+        truncated, total_hits = (truncated or sl_tr), total_hits + sh
     md, final_hits = redact_secrets(_join_capsule(static_prefix, dyn_parts))
     while dyn_parts and _estimate_tokens(md) > max_tokens:
-        dyn_parts.pop(); truncated = True
+        dyn_parts.pop()
+        truncated = True
         for mi in (dyn_meta_idxs.pop() if dyn_meta_idxs else ()):
             meta[mi]["included"], meta[mi]["truncated"] = False, True
         md, final_hits = redact_secrets(_join_capsule(static_prefix, dyn_parts))

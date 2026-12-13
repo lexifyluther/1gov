@@ -1,15 +1,15 @@
-"""1GOV Layer 3B Pure Multi-CLI Renderer, Bijective Vietnamese Glossary & Managed Block Sync."""
 from __future__ import annotations
 
 import json, re
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Sequence, Tuple
 
-from onegov.common import atomic_write_text
+from onegov.common import atomic_write_text, normalize_role_id
 from onegov.roles_data import ROLE_ORDER
 
 SUPPORTED_CLIS: Tuple[str, ...] = ("claude-code", "codex", "cursor", "gemini-cli", "antigravity", "opencode")
 HOOK_FILTERED_CLIS: FrozenSet[str] = frozenset({"claude-code", "cursor", "gemini-cli", "antigravity"})
+WRITE_HOOK_CLIS: FrozenSet[str] = frozenset({"claude-code", "antigravity", "gemini-cli"})
 FORBIDDEN_MODEL_RE = re.compile(
     r"\b(?:claude-(?:\d|sonnet|opus|haiku)[a-z0-9._-]*|(?:opus|sonnet|haiku)(?:-\d[a-z0-9._-]*)?|"
     r"gpt-[3-9][a-z0-9._-]*|o[134](?:-(?:mini|pro|preview))?|gemini-(?:[123]|pro|flash|ultra)[a-z0-9._-]*|"
@@ -104,14 +104,33 @@ def has_forbidden_model_name(text: str) -> bool:
     return bool(FORBIDDEN_MODEL_RE.search(text or ""))
 
 _CLI_TOOL_MAPS: Dict[str, Dict[str, Tuple[str, ...]]] = {
+    "claude-code": {
+        "read": ("Read",), "search": ("Grep", "Glob"),
+        "write": ("Edit", "Write", "MultiEdit"), "shell": ("Bash",), "delegate": ("Agent",),
+    },
     "antigravity": {
-        "read": ("view_file",), "search": ("grep_search", "find_by_name", "list_dir"),
-        "write": ("write_to_file", "replace_file_content", "multi_replace_file_content"),
-        "shell": ("run_command",), "delegate": ("invoke_subagent",),
+        "read": ("read_file",),
+        "search": ("grep_search", "find_by_name", "list_dir"),
+        "write": ("write_file", "edit_file"),
+        "shell": ("run_command",),
+        "delegate": ("invoke_subagent",),
+        "coord": ("send_message", "manage_task", "ask_question", "update_focus", "update_steps"),
     },
     "gemini-cli": {
         "read": ("read_file",), "search": ("search_file_content", "glob"),
         "write": ("write_file", "replace"), "shell": ("run_shell_command",), "delegate": ("Agent",),
+    },
+    "cursor": {
+        "read": ("Read",), "search": ("Grep", "Glob"),
+        "write": ("Edit", "Write"), "shell": ("Bash",), "delegate": ("Agent",),
+    },
+    "codex": {
+        "read": ("Read",), "search": ("Grep", "Glob"),
+        "write": ("Edit", "Write"), "shell": ("Bash",), "delegate": ("Agent",),
+    },
+    "opencode": {
+        "read": ("Read",), "search": ("Grep", "Glob"),
+        "write": ("Edit", "Write"), "shell": ("Bash",), "delegate": ("Agent",),
     },
 }
 
@@ -119,31 +138,33 @@ _CLI_TOOL_MAPS: Dict[str, Dict[str, Tuple[str, ...]]] = {
 def map_cli_tools(role: Dict[str, Any], cli_name: str) -> List[str]:
     if cli_name not in SUPPORTED_CLIS:
         raise ValueError(f"UNSUPPORTED_CLI: '{cli_name}' (expected one of {', '.join(SUPPORTED_CLIS)})")
-    tmap = _CLI_TOOL_MAPS.get(cli_name)
+    tmap = _CLI_TOOL_MAPS[cli_name]
     out: List[str] = []
-    rid, sp = str(role.get("role_id") or "").strip(), str(role.get("shell_policy") or "none").strip()
+    rid, sp = normalize_role_id(str(role.get("role_id") or "")), str(role.get("shell_policy") or "none").strip()
     for t in (str(x).strip() for x in (role.get("allowed_tools") or [])):
         if t in ("read", "search", "write"):
-            out.extend(tmap[t] if tmap else ({"read": ("Read",), "search": ("Grep", "Glob"), "write": ("Edit", "Write")}[t]))
+            out.extend(tmap[t])
         elif t == "shell":
             if sp == "gov_cli_only":
                 if cli_name == "claude-code":
                     out.append("Bash(1gov:*)")
                 elif cli_name in HOOK_FILTERED_CLIS:
-                    out.extend(tmap["shell"] if tmap else ("Bash",))
+                    out.extend(tmap["shell"])
             elif sp in ("runtime_probe", "workspace_exec"):
-                out.extend(tmap["shell"] if tmap else ("Bash",))
+                out.extend(tmap["shell"])
         elif t == "delegate" and rid == "orchestrator":
-            out.extend(tmap["delegate"] if tmap else ("Agent",))
+            out.extend(tmap["delegate"])
+    if out and "coord" in tmap:
+        out.extend(tmap["coord"])
     return list(dict.fromkeys(out))
 
 def _flat(val: Any) -> str:
     return " ".join(str(val or "").split())
 
 def render_bound_agent(role_id: str, role_profile: Dict[str, Any], prompt_core_text: str, cli_name: str, max_lines: int = 120) -> Tuple[str, int]:
-    """Render concise English CLI agent prompt (<= 36/120L), stripping budgets & human_label."""
+    rid = normalize_role_id(role_id)
     tools_s = ", ".join(json.dumps(t) for t in map_cli_tools(role_profile, cli_name))
-    desc, acct = _flat(role_profile.get("description") or f"1GOV {role_id} agent"), _flat(role_profile.get("accountability") or "")
+    desc, acct = _flat(role_profile.get("description") or f"1GOV {rid} agent"), _flat(role_profile.get("accountability") or "")
     tier, sec = str(role_profile.get("model_tier") or "standard").strip(), str(role_profile.get("max_side_effect_class") or "read_only").strip()
     sp = str(role_profile.get("shell_policy") or "none").strip()
     rs = ", ".join(str(p) for p in (role_profile.get("read_scope") or [])) or "(none)"
@@ -152,10 +173,10 @@ def render_bound_agent(role_id: str, role_profile: Dict[str, Any], prompt_core_t
     forb = ", ".join(str(a) for a in (role_profile.get("forbidden_actions") or []))
     kpis = " | ".join(f"`{_flat(o.get('id'))}` ({_flat(o.get('goal'))})" for o in (role_profile.get("objectives") or []) if isinstance(o, dict) and o.get("id"))
     lines = [
-        "---", f"name: 1gov-{role_id}", f"description: {json.dumps(desc, ensure_ascii=False)}", f"tools: [{tools_s}]",
+        "---", f"name: 1gov-{rid}", f"description: {json.dumps(desc, ensure_ascii=False)}", f"tools: [{tools_s}]",
         f"model_tier: {tier}", f"max_side_effect_class: {sec}", f"target_cli: {cli_name}", "---", "",
-        f"## Layer 3B Mandate Summary (`{role_id}`)",
-        f"- **Accountability:** {acct}" if acct else f"- **Role:** `{role_id}`",
+        f"## Layer 3B Mandate Summary (`{rid}`)",
+        f"- **Accountability:** {acct}" if acct else f"- **Role:** `{rid}`",
         f"- **KPIs:** {kpis}" if kpis else f"- **Side-Effect Cap:** `{sec}`",
         f"- **Read Scope:** `{rs}` | **Write Scope:** `{ws}` | **Shell:** `{sp}`",
         f"- **Core Skills:** `{skills}` (Open Ecosystem `LAW-17.2` enabled)",
@@ -287,7 +308,6 @@ def strip_managed_blocks(text: str) -> str:
     return "".join(out)
 
 def sync_workforce_doc(doc_path: Path, roles: Dict[str, Dict[str, Any]], policy: Dict[str, Any], *, check_only: bool = False) -> Dict[str, Any]:
-    """Deterministically sync or verify all 10 Managed Blocks in Book 05 while preserving outside prose."""
     path = Path(doc_path)
     if path.is_symlink() or not path.is_file():
         raise FileNotFoundError(f"MISSING_WORKFORCE_BOOK: '{path}' missing or symlinked")

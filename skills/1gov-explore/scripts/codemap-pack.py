@@ -26,7 +26,7 @@ from _pack_render import (
     render_codemap_markdown, render_directory_tree,
 )
 
-SCHEMA_VERSION, CACHE_VERSION, INDEX_MIN_LINES = "2.2", 1, 250
+SCHEMA_VERSION, CACHE_VERSION, INDEX_MIN_LINES = "2.3", 1, 250
 
 
 def _count_redactions(hits: List[Dict[str, Any]]) -> Dict[str, int]:
@@ -68,14 +68,18 @@ def run_pack(args: argparse.Namespace) -> Dict[str, Any]:
         rel = fp.relative_to(repo).as_posix()
         txt, raw, reason = read_text_file(fp, MAX_FILE_BYTES)
         if reason is not None or txt is None or raw is None:
-            skipped_bin.append({"path": rel, "reason": reason or "unreadable"}); continue
+            skipped_bin.append({"path": rel, "reason": reason or "unreadable"})
+            continue
         sha = hashlib.sha256(raw).hexdigest()
         c = old_c.get(rel) if use_cache else None
         if c and c.get("sha256") == sha and c.get("mode") == mode and c.get("max_func_lines") == max_fn:
-            hits_n += 1; entry = dict(c)
+            hits_n += 1
+            entry = dict(c)
         else:
-            miss_n += 1; entry = _build_entry(rel, txt, raw, sha, mode, max_fn)
-        new_c[rel] = entry; entries.append(entry)
+            miss_n += 1
+            entry = _build_entry(rel, txt, raw, sha, mode, max_fn)
+        new_c[rel] = entry
+        entries.append(entry)
     entries.sort(key=lambda e: (1 if Path(e["path"]).suffix.lower() in DOC_EXTENSIONS else 0, e["path"]))
     pruned = len(set(old_c) - set(new_c)) if use_cache else 0
     if use_cache:

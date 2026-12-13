@@ -18,3 +18,9 @@ description: Stage 2.1 vertical-slice implementation inside an isolated Git work
    - Tier `M`/`L`: `1gov gate run --repo <worktree> --rigor V2 --task-id <TASK-ID> --test-cmd "<runner cmd>" --counter-metric-cmd "<metric cmd>" --check-counter-metrics --json`
    - Policy-labeled `V3`/`V4`: `1gov gate run --repo <worktree> --rigor V3,V4 --impl-phase --formal-cmd "<toolchain cmd>" --json`
 5. Seal the handoff: `1gov handoff seal --repo <worktree> --type build_packet --input <packet.json> --verify-mandatory-skills --json`.
+
+## Parallel Wave Assembly & Rebase (Orchestrator / Owner)
+- **Assemble `>= 2` Disjoint Parallel Tasks (Tier `M`/`L`, 0 tokens):**
+  `1gov worktree integrate --repo . --task-id <WAVE-ID> --tasks <T1,T2,...> --stage-id <STAGE-ID> --tier L --verify-scopes --json` *(supports `--target-branch 1gov/<WAVE-ID>`, `--base <ref>`, `--dry-run`; never mutates `main`)*.
+- **Rebase Worktree When Behind Base (Tier `M`/`L`, 0 tokens):**
+  `1gov worktree rebase --repo . --task-id <TASK-ID> --onto <base-ref> --json` *(aborts cleanly on conflict and updates task `base_sha`)*.

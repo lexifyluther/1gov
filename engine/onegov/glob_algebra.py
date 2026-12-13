@@ -1,4 +1,3 @@
-"""Exact POSIX glob regex, segment overlap & symbolic-automata inclusion algebra (I1/I15)."""
 from __future__ import annotations
 
 import re
@@ -6,7 +5,7 @@ from functools import lru_cache
 from typing import Any, List, Set, Tuple
 
 _UNI_MAX = 0x110000
-_EXCL_CPS = (10, 47)  # '\n' and '/' never match within a path segment
+_EXCL_CPS = (10, 47)
 _RE_CHAR_CLASS_ESC = set(r"\-[]^")
 
 
@@ -19,7 +18,6 @@ def _norm_glob_str(path: str) -> str:
 
 
 def _find_bracket_end(pat: str, i: int) -> int:
-    """Locate POSIX FNM_PATHNAME closing ']' (returns -1 if unclosed or '/' precedes ']')."""
     n, start = len(pat), i + 1
     if start < n and pat[start] in ("!", "^"):
         start += 1
@@ -33,7 +31,6 @@ def _find_bracket_end(pat: str, i: int) -> int:
 
 
 def _parse_bracket_spec(inner: str) -> Tuple[bool, List[Tuple[str, str]]]:
-    """Parse POSIX bracket inner text into (negated, [(lo, hi), ...]) without raising re.error."""
     neg = inner[:1] in ("!", "^")
     body = inner[1:] if neg else inner
     ranges: List[Tuple[str, str]] = []
@@ -68,7 +65,6 @@ def _subtract_excluded(lo: int, hi: int) -> List[Tuple[int, int]]:
 
 
 def _seg_to_regex(seg: str) -> str:
-    """Compile one path segment from the exact same _parse_seg_ast used by overlap/subset."""
     parts: List[str] = []
     for kind, val in _parse_seg_ast(seg):
         if kind == "*":
@@ -90,7 +86,6 @@ def _seg_to_regex(seg: str) -> str:
 
 @lru_cache(maxsize=512)
 def glob_to_regex(pattern: str) -> re.Pattern:
-    """Single-AST POSIX FNM_PATHNAME glob regex compiled directly from _path_segs (I15)."""
     is_abs, segs = _is_abs_glob(pattern), _path_segs(pattern)
     if not segs:
         return re.compile(r"\A/\Z" if is_abs else r"\A(?!x)x\Z")
@@ -130,30 +125,33 @@ def _parse_seg_ast(seg: str) -> List[Tuple[str, Any]]:
                 ast.append(("*", None))
             i += 1
         elif seg[i] == "?":
-            ast.append(("?", None)); i += 1
+            ast.append(("?", None))
+            i += 1
         elif seg[i] == "[":
             j = _find_bracket_end(seg, i)
             if j == -1:
-                ast.append(("c", ord("["))); i += 1
+                ast.append(("c", ord("[")))
+                i += 1
             else:
                 neg, ranges = _parse_bracket_spec(seg[i + 1 : j])
-                ast.append(("b", (neg, [(ord(lo), ord(hi)) for lo, hi in ranges]))); i = j + 1
+                ast.append(("b", (neg, [(ord(lo), ord(hi)) for lo, hi in ranges])))
+                i = j + 1
         else:
-            ast.append(("c", ord(seg[i]))); i += 1
+            ast.append(("c", ord(seg[i])))
+            i += 1
     return ast
 
 
 def _seg_compile_pair(s1: str, s2: str) -> Tuple[Tuple[Tuple[str, Any], ...], Tuple[Tuple[str, Any], ...], frozenset]:
-    """Exact Symbolic-Automata interval partition across all 1,114,112 Unicode codepoints (I15)."""
     a1, a2 = _parse_seg_ast(s1), _parse_seg_ast(s2)
     pts = {0, 10, 11, 47, 48, _UNI_MAX}
     for ast in (a1, a2):
         for kind, val in ast:
             if kind == "c":
-                pts.add(val); pts.add(val + 1)
+                pts.update((val, val + 1))
             elif kind == "b":
                 for lo, hi in val[1]:
-                    pts.add(lo); pts.add(hi + 1)
+                    pts.update((lo, hi + 1))
     spts = sorted(pts)
     reps = tuple(a for a, b in zip(spts, spts[1:]) if a < b and a not in _EXCL_CPS)
     univ = frozenset(reps)
@@ -192,7 +190,6 @@ def _seg_overlap(s1: str, s2: str) -> bool:
 
 @lru_cache(maxsize=512)
 def _seg_subset(sub: str, sup: str) -> bool:
-    """Exact automata-theoretic segment inclusion L(sub) <= L(sup) via NFA powerset BFS."""
     if sub == sup or sup == "*":
         return True
     t1, t2, univ = _seg_compile_pair(sub, sup)
@@ -202,7 +199,8 @@ def _seg_subset(sub: str, sup: str) -> bool:
         while q:
             j = q.pop()
             if j < n2 and t2[j][0] == "*" and (j + 1) not in res:
-                res.add(j + 1); q.append(j + 1)
+                res.add(j + 1)
+                q.append(j + 1)
         return frozenset(res)
     def _step2(st: frozenset, ch: int) -> frozenset:
         return _eps2({j if t2[j][0] == "*" else j + 1 for j in st if j < n2 and (t2[j][0] == "*" or ch in t2[j][1])})
@@ -222,7 +220,8 @@ def _seg_subset(sub: str, sup: str) -> bool:
                 cands = [(i + 1, _step2(s2, ch)) for ch in lreps]
             for ns in cands:
                 if ns not in vis:
-                    vis.add(ns); stack.append(ns)
+                    vis.add(ns)
+                    stack.append(ns)
     return True
 
 
@@ -258,7 +257,6 @@ def _subset_segs(p: str) -> Tuple[str, ...]:
 
 
 def glob_is_subset(sub: str, sup: str) -> bool:
-    """Sound path-level glob inclusion: returns True ONLY if L(sub) <= L(sup) (I1/I15)."""
     a1, a2, s1, s2 = _is_abs_glob(sub), _is_abs_glob(sup), _subset_segs(sub), _subset_segs(sup)
     if a1 != a2:
         return False
@@ -276,7 +274,8 @@ def glob_is_subset(sub: str, sup: str) -> bool:
         while q:
             j = q.pop()
             if j < n2 and s2[j] == "**" and (j + 1) not in res:
-                res.add(j + 1); q.append(j + 1)
+                res.add(j + 1)
+                q.append(j + 1)
         return frozenset(res)
     start = (0, _eps2({0}))
     vis, stack = {start}, [start]
@@ -293,12 +292,12 @@ def glob_is_subset(sub: str, sup: str) -> bool:
                 cands = [(i + 1, _eps2(nxt2))]
             for ns in cands:
                 if ns not in vis:
-                    vis.add(ns); stack.append(ns)
+                    vis.add(ns)
+                    stack.append(ns)
     return True
 
 
 def glob_escape(path: str) -> str:
-    """Escape literal glob metacharacters (*, ?, [) using POSIX bracket classes (I15)."""
     return "".join(f"[{ch}]" if ch in ("*", "?", "[") else ch for ch in path)
 
 

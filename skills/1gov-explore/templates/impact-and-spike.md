@@ -1,8 +1,5 @@
 # Stage 1.2 Impact Map & Time-Boxed Spike Record (`1gov-explore`)
 
-<!-- Mandatory template for `scout` (read-only) and `architect` (throwaway Spike when `high_unknowns.length > 0`). -->
-<!-- Enforce LAW-09.1 (factual pointers only, zero persuasion prose), LAW-11.1 (no dead-code theater), LAW-11.3 (Brownfield baseline + characterization lock), LAW-03.1 (secret-redacted outputs only). -->
-
 ## 0. Bundled Reconnaissance Inputs (`0-Token Layer 5 Outputs`)
 
 - **Stage / Task ID:** `STAGE-...` | **Risk Tier:** `M | L`

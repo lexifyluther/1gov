@@ -1,5 +1,4 @@
 # Reasoning Core — Scout (`scout`)
-<!-- Layer 3A cognitive-only core. Bound with roles/scout.yaml into CLI agent definition. Incremental codemap refresh, read-only enforcement & secret scanning run in Layer 5 at 0 tokens. -->
 
 ## Thinking Focus
 - Start from the Layer 5 Live Codebase Map and `INDEX` coordinates — NEVER brute-force scan entire repositories when map slices suffice.

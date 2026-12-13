@@ -1,4 +1,3 @@
-"""1GOV Targeted Interactive-Owner Git Anti-Bypass Guard."""
 from __future__ import annotations
 
 import os, re
@@ -11,8 +10,7 @@ from onegov.integrity_rules import (
     _SHELL_INTERPS, _WRAPPER_VAL_FLAGS, _extract_shell_c_payload, _safe_shlex_split,
     _split_unquoted_and_substs, _strip_wrappers, check_interactive_redline_cmd,
 )
-from onegov.roles_flow import load_stage1_spec_approval
-from onegov.state import has_active_fraud_locks
+from onegov.state import has_active_fraud_locks, load_stage1_spec_approval
 from onegov.targets import path_is_within
 
 _GIT_GLOBAL_VAL_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"})
@@ -263,7 +261,6 @@ def check_interactive_git_bypass(
     cmd: str, repo: Path, state_dir: Path, _depth: int = 0, *, cwd_hints: Sequence[str] = (),
     _inherited_git_cfg: Optional[str] = None,
 ) -> Optional[str]:
-    """Targeted anti-bypass guard blocking raw 1gov worktree/merge/rebase bypass while leaving human branches unobstructed."""
     raw_segs, substs = _split_unquoted_and_substs(cmd)
     cur_dir, cwd_repos, exp_git_cfg = Path(repo), _resolve_cwd_repos(repo, cwd_hints), _inherited_git_cfg
     for raw in raw_segs:

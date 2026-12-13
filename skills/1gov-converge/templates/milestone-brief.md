@@ -16,8 +16,6 @@
 - **Drift / Scope Delta (if any):** `<none | factual 1-line description + affected REQ/NG ID>`
 
 ### 1b. Owner Intent Fidelity Audit (`INT-*` -> Live Product Evidence)
-<!-- Audit every active-milestone verbatim INT-* from docs/PROJECT-OVERVIEW.md against live product evidence.
-     Silent modality downgrade (e.g., interactive visual canvas downgraded to a plain text table) is strictly FORBIDDEN -> mark `drift_detected`. -->
 
 | Intent ID | Owner Verbatim Intent & Required Modality | Delivered Form (Live Evidence Ref) | Modality Preserved? | Verdict |
 | --- | --- | --- | :---: | :---: |

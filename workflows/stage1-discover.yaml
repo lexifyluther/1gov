@@ -1,4 +1,4 @@
-schema_version: "2.2"
+schema_version: "2.3"
 workflow_id: "stage1/discover"
 stage: "stage1_sdd"
 title: "Khám phá Ý đồ, Tiêu chí Thành công & Việc Không Làm"
@@ -118,6 +118,7 @@ steps:
     gates: ["v0-mandatory-skill-usage", "v0-handoff-schema-guard", "guard-lifecycle-breaker", "guard-state-checkpoint"]
     on_outcome:
       approved: "continue"
+      approved_with_residual_waiver: "continue"
       rejected_technical: "block_step"
       route_to_inbox: "route_to_inbox"
       ask_owner: "ask_owner"

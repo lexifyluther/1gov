@@ -1,11 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://1gov.dev/schemas/role.schema.json",
-  "title": "1GOV Layer 3B Workforce Role Profile Schema (v2.2)",
+  "title": "1GOV Layer 3B Workforce Role Profile Schema (v2.3)",
   "description": "Two-branch machine-readable schema for 1GOV Layer 3B Workforce roles (LAW-02.1, LAW-07.3). Branch A validates zero-prose project specialists (.1gov/roles/*.yaml) carrying 'extends'; Branch B validates the 8 immutable core role profiles (roles/*.yaml). Uses strictly the Draft 2020-12 subset enforced by engine/onegov/schema_check.py.",
   "type": "object",
   "if": {
-    "required": ["extends"]
+    "required": [
+      "extends"
+    ]
   },
   "then": {
     "type": "object",
@@ -18,7 +20,10 @@
     "properties": {
       "schema_version": {
         "type": "string",
-        "const": "2.2"
+        "enum": [
+          "2.2",
+          "2.3"
+        ]
       },
       "role_id": {
         "type": "string",
@@ -95,7 +100,9 @@
       "budgets": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["weight"],
+        "required": [
+          "weight"
+        ],
         "properties": {
           "weight": {
             "type": "number",
@@ -136,7 +143,10 @@
     "properties": {
       "schema_version": {
         "type": "string",
-        "const": "2.2"
+        "enum": [
+          "2.2",
+          "2.3"
+        ]
       },
       "role_id": {
         "$ref": "#/$defs/coreRoleId"
@@ -172,7 +182,11 @@
         "items": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["id", "goal", "measure"],
+          "required": [
+            "id",
+            "goal",
+            "measure"
+          ],
           "properties": {
             "id": {
               "type": "string",
@@ -223,7 +237,10 @@
       "mounts": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["read", "write"],
+        "required": [
+          "read",
+          "write"
+        ],
         "properties": {
           "read": {
             "type": "array",
@@ -249,7 +266,11 @@
           "tier_s_direct": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["when", "mounts_write", "requires_restore_tag"],
+            "required": [
+              "when",
+              "mounts_write",
+              "requires_restore_tag"
+            ],
             "properties": {
               "when": {
                 "type": "string",
@@ -272,7 +293,12 @@
           "spike_ephemeral": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["when", "shell_policy", "write_scope", "mounts_write"],
+            "required": [
+              "when",
+              "shell_policy",
+              "write_scope",
+              "mounts_write"
+            ],
             "properties": {
               "when": {
                 "type": "string",
@@ -303,7 +329,10 @@
           "standalone_invocation": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["when", "shell_policy"],
+            "required": [
+              "when",
+              "shell_policy"
+            ],
             "properties": {
               "when": {
                 "type": "string",
@@ -318,7 +347,10 @@
           "phase2_post_seal": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["when", "read_scope_add"],
+            "required": [
+              "when",
+              "read_scope_add"
+            ],
             "properties": {
               "when": {
                 "type": "string",
@@ -417,8 +449,14 @@
             "maximum": 2
           },
           "extension_approver": {
-            "type": ["string", "null"],
-            "enum": ["orchestrator", null]
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "orchestrator",
+              null
+            ]
           }
         }
       },

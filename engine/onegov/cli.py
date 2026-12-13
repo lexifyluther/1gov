@@ -1,34 +1,37 @@
-"""1GOV Layer 5 Unified Deterministic CLI (0-token orchestrator entrypoint)."""
 from __future__ import annotations
 
-import argparse, datetime as dt, json, os, shutil, sys
+import argparse, json, os, shutil, sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 from onegov import PLUGIN_ROOT, VERSION
 from onegov.binder import bind_all, wire_repo_git_hook
-from onegov.unbinder import unbind_all
 from onegov.budget import check_spike_expiry
+from onegov.budget_telemetry import GOVERNED_TELEMETRY_CMDS, record_auto_step_telemetry
 from onegov.capsule import build_index
 from onegov.cli_flow import handle_converge, handle_handoff, handle_merge, handle_ratchet, handle_review, handle_verify
-from onegov.cli_ops import SKILL_TO_WF, ctx_from_args, evaluate_checks, handle_capsule, handle_worktree, load_structured, resolve_task_scope, run_rigor, script_resp
+from onegov.cli_ops import _smoke_skills, ctx_from_args, evaluate_checks, handle_capsule, handle_lint, handle_worktree, load_structured, repo_head_sha, resolve_task_scope, run_rigor, script_resp
 from onegov.cli_parser import build_parser
-from onegov.common import atomic_write_json, bounded_checkpoint_id, check_agent_out_path, effective_session_role, format_utc, is_agent_session, redact_obj, utc_now, validate_safe_id
+from onegov.common import atomic_write_json, bounded_checkpoint_id, check_agent_out_path, is_agent_session, read_json, redact_obj, resolve_repo_root, resolve_state_dir, resolve_worktree_anchor
 from onegov.ecosystem import check_slot_permission, probe_slot_availability, validate_slot_descriptor
-from onegov.gates import check_cli_root_hygiene, check_destructive_command, load_project_policy, run_bundled_script, run_v0_sync_governance, validate_project_policy
+from onegov.gates import check_cli_root_hygiene, check_destructive_command, run_bundled_script, run_v0_sync_governance, validate_project_policy
 from onegov.guard_tool import guard_tool_invocation
 from onegov.hardware import evaluate_headroom
-from onegov.integrity import verify_runtime_integrity
-from onegov.owner_profile import handle_profile_cli, handle_status_cli
-from onegov.roles_data import is_verifier_pre_seal_active, resolve_active_spike_workdir
-from onegov.roles_flow import enforce_cli_agent_boundary, record_debug_snapshot
+from onegov.integrity import verify_runtime_integrity, write_runtime_manifest
+from onegov.owner_profile import collect_stage_runtime_summary, handle_profile_cli, handle_status_cli
+from onegov.roles_data import is_verifier_pre_seal_active
+from onegov.roles_flow import enforce_cli_agent_boundary, record_debug_snapshot, resolve_runtime_session_role
+from onegov.roles_lease import bind_session_role, resolve_active_spike_workdirs, write_spike_meta
 from onegov.roles_project import build_capability_from_profile, is_project_slot_trusted, resolve_effective_role
+from onegov.roles_session import FORBIDDEN_SUBAGENT_ROLES, extract_session_identity, normalize_role_id
 from onegov.roles_sync import handle_budget_cli, handle_roles_cli
 from onegov.router import load_workflow_state, route_workflow_outcome
 from onegov.schema_check import validate_against_schema
 from onegov.state import add_inbox_item, add_waiver, list_inbox, load_latest_checkpoint, resolve_inbox_item, save_checkpoint, verify_waivers
 from onegov.targets import path_is_within
-from onegov.yamlish import load_yaml_file
+from onegov.unbinder import unbind_all
+
+_GOVERNED_INIT_CMDS = frozenset({"gate", "lint", "session", "worktree", "capsule", "handoff", "breaker", "ratchet", "review", "verify", "merge", "converge", "workflow", "codemap", "spike", "inbox", "waiver", "budget", "ecosystem"})
 
 
 def _emit(payload: Dict[str, Any], as_json: bool, code: int, as_markdown: bool = False) -> int:
@@ -45,62 +48,39 @@ def _emit(payload: Dict[str, Any], as_json: bool, code: int, as_markdown: bool =
     return code
 
 
-def _smoke_skills(target: str) -> Tuple[int, Dict[str, Any]]:
-    targets = ["1gov", *SKILL_TO_WF.keys()] if target == "all" else [target]
-    cap = int(load_project_policy(PLUGIN_ROOT).get("size_caps", {}).get("skill_md_max_lines", 80))
-    results, errors = [], []
-    for sk in targets:
-        smd = PLUGIN_ROOT / "skills" / sk / "SKILL.md"
-        if not smd.is_file():
-            errors.append(f"MISSING_SKILL_MD: {sk}")
-            continue
-        lines, scripts_ok = len(smd.read_text(encoding="utf-8").splitlines()), []
-        if lines > cap:
-            errors.append(f"SKILL_MD_OVER_CAP: {sk} ({lines}L > {cap}L)")
-        if sk == "1gov":
-            v0 = run_v0_sync_governance(PLUGIN_ROOT)
-            if not v0["passed"]:
-                errors.extend(v0["errors"])
-        elif sk in SKILL_TO_WF:
-            wf = load_yaml_file(PLUGIN_ROOT / "workflows" / SKILL_TO_WF[sk])
-            for a in (wf.get("bundled_body", {}) or {}).get("bundled_assets", []):
-                ap = str(a.get("asset_path", ""))
-                if not (PLUGIN_ROOT / ap).is_file():
-                    errors.append(f"MISSING_ASSET: {ap}")
-                elif a.get("asset_kind") == "script":
-                    r = run_bundled_script(ap, ["--help"], timeout=30)
-                    scripts_ok.append({"script": ap, "passed": r["passed"]})
-                    if not r["passed"]:
-                        errors.append(f"SCRIPT_SMOKE_FAIL: {ap} (exit={r['exit_code']})")
-        else:
-            errors.append(f"UNKNOWN_SKILL: {sk}")
-        results.append({"skill": sk, "lines": lines, "scripts": scripts_ok})
-    return (0 if not errors else 1), {
-        "command": "skill-smoke", "target": target, "passed": not errors, "checked": results, "errors": errors,
-    }
+def _sync_init_git_hook_manifest(repo: Path, state_dir: Path) -> Path:
+    mp = Path(os.path.realpath(str(state_dir))) / "runtime_manifest.json"
+    raw = read_json(mp, default={}) if (mp.is_file() and not mp.is_symlink()) else {}
+    prev = raw if isinstance(raw, dict) else {}
+    ta = [(Path(p), bool(m.get("allow_symlink"))) for p, m in prev["tier_a_files"].items() if isinstance(m, dict)] if isinstance(prev.get("tier_a_files"), dict) else []
+    sdirs = [Path(k) for k in prev["shared_dirs"].keys()] if isinstance(prev.get("shared_dirs"), dict) else []
+    hooks = list(prev["ide_hooks"]) if isinstance(prev.get("ide_hooks"), list) else []
+    return write_runtime_manifest(repo, state_dir, version=str(prev.get("version") or VERSION), tier_a_files=ta, shared_dirs=sdirs, ide_hooks=hooks, scope="project", allowed_hooks_path=prev.get("allowed_hooks_path"))
 
 
 def cmd_preflight_init_bind(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     if args.cmd == "preflight":
-        repo, policy, state_dir = ctx_from_args(args)
+        repo, policy, state_dir = ctx_from_args(args, require_initialized=False)
         v0 = run_v0_sync_governance(PLUGIN_ROOT, repo_root=repo, state_dir=state_dir)
-        proj_pol = validate_project_policy(repo)
+        proj_pol = validate_project_policy(repo, require_initialized=True)
         hyg = check_cli_root_hygiene(repo, policy)
         hw = evaluate_headroom(policy, repo, requested_workers=args.workers)
         rt = verify_runtime_integrity(repo, state_dir)
         cp = load_latest_checkpoint(state_dir)
         ok, err = evaluate_checks([
-            ("v0_sync", v0), ("project_policy", proj_pol), ("cli_root_hygiene", hyg),
+            ("project_policy", proj_pol), ("v0_sync", v0), ("cli_root_hygiene", hyg),
             ("hardware", hw), ("runtime_integrity", rt),
         ])
         return (0 if ok else 1), {
             "command": "preflight", "version": VERSION, "stage": args.stage, "passed": ok,
+            "initialized": bool(proj_pol.get("initialized", False)),
             **({"error": err} if err and not ok else {}), "state_dir": str(state_dir),
             "v0_sync": v0, "project_policy": proj_pol, "cli_root_hygiene": hyg,
             "hardware": hw, "runtime_integrity": rt, "latest_checkpoint": cp,
+            "stage_summary": collect_stage_runtime_summary(state_dir, repo),
         }
     if args.cmd == "init":
-        repo, _, state_dir = ctx_from_args(args)
+        repo, _, state_dir = ctx_from_args(args, require_initialized=False)
         dst, copied = repo / ".1gov" / "policy.yaml", False
         if is_agent_session():
             return 1, {"command": "init", "passed": False, "error": "AGENT_SESSION_FORBIDDEN (LAW-13.1): agents cannot run '1gov init'"}
@@ -110,16 +90,19 @@ def cmd_preflight_init_bind(args: argparse.Namespace) -> Tuple[int, Dict[str, An
             copied = True
         state_dir.mkdir(parents=True, exist_ok=True)
         ghook = wire_repo_git_hook(repo, force=bool(args.force)) if getattr(args, "with_git_hook", False) else None
+        gpush = ghook.get("pre_push") if isinstance(ghook, dict) and not ghook.get("skipped_custom_hooks_path") else ({**ghook, "manual_snippet": "1gov gate run --rigor V1 --public-release-check"} if isinstance(ghook, dict) and ghook.get("skipped_custom_hooks_path") else None)
+        if isinstance(ghook, dict) and (ghook.get("hook") or (isinstance(gpush, dict) and gpush.get("hook"))) and not ghook.get("skipped_custom_hooks_path"):
+            _sync_init_git_hook_manifest(repo, state_dir)
         cp = save_checkpoint(state_dir, "init", {"repo": str(repo), "policy_copied": copied, "git_hook_wired": bool(ghook)})
         note = f"init (custom hooksPath '{ghook['hooks_path']}' preserved; add '{ghook['manual_snippet']}' manually)" if isinstance(ghook, dict) and ghook.get("skipped_custom_hooks_path") else "init"
-        return 0, {"command": "init", "passed": True, "summary": note, "policy_path": str(dst), "policy_copied": copied, "git_pre_commit": ghook, "state_dir": str(state_dir), "checkpoint": str(cp)}
+        return 0, {"command": "init", "passed": True, "summary": note, "policy_path": str(dst), "policy_copied": copied, "git_pre_commit": ghook, "git_pre_push": gpush, "state_dir": str(state_dir), "checkpoint": str(cp)}
     if is_agent_session():
         return 1, {"command": args.cmd, "passed": False, "error": f"AGENT_SESSION_FORBIDDEN (LAW-13.1): agents cannot run '1gov {args.cmd}'"}
     eff_scope = getattr(args, "scope", None) or ("project" if getattr(args, "target", None) else "global")
     tgt_p = Path(args.target or ".").resolve()
     if args.cmd == "uninstall":
         rm_bin = True if getattr(args, "remove_bin", False) else (None if eff_scope == "global" else False)
-        res = unbind_all(tgt_p, cli=args.cli, dry_run=args.dry_run, state_dir_override=args.state_dir, install_bin=args.install_bin, purge_state=bool(args.purge_state), scope=eff_scope, remove_bin=rm_bin)
+        res = unbind_all(tgt_p, cli=args.cli, dry_run=args.dry_run, state_dir_override=args.state_dir, install_bin=args.install_bin, purge_state=bool(args.purge_state), scope=eff_scope, remove_bin=rm_bin, rebind_fn=bind_all)
         return (0 if res["passed"] else 1), {"command": "uninstall", **res}
     res = bind_all(tgt_p, cli=args.cli, dry_run=args.dry_run, state_dir_override=args.state_dir, scope=eff_scope, with_git_hook=bool(getattr(args, "with_git_hook", False)), force=bool(getattr(args, "force", False)))
     if args.cmd == "bind":
@@ -143,7 +126,7 @@ def cmd_preflight_init_bind(args: argparse.Namespace) -> Tuple[int, Dict[str, An
 
 
 def cmd_index_codemap_spike(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
-    repo, policy, state_dir = ctx_from_args(args)
+    repo, policy, state_dir = ctx_from_args(args, require_initialized=(args.cmd in _GOVERNED_INIT_CMDS))
     if args.cmd == "index":
         src_p = Path(args.file).resolve()
         if not src_p.is_file():
@@ -161,36 +144,27 @@ def cmd_index_codemap_spike(args: argparse.Namespace) -> Tuple[int, Dict[str, An
         if args.out and (oerr := check_agent_out_path(out_dir, repo)):
             return 1, {"command": "codemap", "passed": False, "error": oerr}
         tid = getattr(args, "task_id", None) or os.environ.get("ONEGOV_TASK_ID") or None
+        sid = (getattr(args, "stage_id", None) or os.environ.get("ONEGOV_STAGE_ID") or "").strip() or None
+        csha = repo_head_sha(repo) or None
         eff_tok = args.max_tokens if args.max_tokens is not None else int(policy.get("size_caps", {}).get("context_capsule_max_tokens", 16000))
-        pa = ["--repo", str(repo), "--out", str(out_dir), "--mode", args.mode, "--max-tokens", str(eff_tok), "--json"]
-        pa += (["--incremental"] if args.incremental else []) + (["--snapshot-baseline"] if args.snapshot_baseline else [])
-        da = ["--repo", str(repo), "--out", str(out_dir), "--json"]
-        da += (["--incremental"] if args.incremental else []) + (["--entrypoints", args.entrypoints] if args.entrypoints else [])
-        rp = run_bundled_script("skills/1gov-explore/scripts/codemap-pack.py", pa, state_dir=state_dir, task_id=tid)
-        rd = run_bundled_script("skills/1gov-explore/scripts/dep-graph.py", da, state_dir=state_dir, task_id=tid)
+        pa = ["--repo", str(repo), "--out", str(out_dir), "--mode", args.mode, "--max-tokens", str(eff_tok), "--json"] + (["--incremental"] if args.incremental else []) + (["--snapshot-baseline"] if args.snapshot_baseline else [])
+        da = ["--repo", str(repo), "--out", str(out_dir), "--json"] + (["--incremental"] if args.incremental else []) + (["--entrypoints", args.entrypoints] if args.entrypoints else [])
+        rp = run_bundled_script("skills/1gov-explore/scripts/codemap-pack.py", pa, state_dir=state_dir, task_id=tid, stage_id=sid, workflow_id="stage1/explore", commit_sha=csha)
+        rd = run_bundled_script("skills/1gov-explore/scripts/dep-graph.py", da, state_dir=state_dir, task_id=tid, stage_id=sid, workflow_id="stage1/explore", commit_sha=csha)
         ok = bool(rp["passed"] and rd["passed"])
         return (0 if ok else 1), {"command": "codemap", "passed": ok, "out_dir": str(out_dir), "codemap_pack": rp["parsed"] or rp, "dep_graph": rd["parsed"] or rd}
     if args.action == "check":
         chk = check_spike_expiry(state_dir, args.task_id)
         return (0 if chk["passed"] else 1), {"command": "spike", "action": "check", **chk}
-    safe_tid = validate_safe_id(args.task_id, "task_id")
-    cp_id = bounded_checkpoint_id("spike", safe_tid)
-    scratch = state_dir / "scratch" / safe_tid
-    work_dir = scratch / "work"
-    work_dir.mkdir(parents=True, exist_ok=True)
-    now, mins = utc_now(), max(1, int(args.timeout_min))
-    meta = {
-        "task_id": safe_tid, "scratch_dir": str(scratch), "work_dir": str(work_dir), "timeout_min": mins,
-        "isolated_scratch": True, "enforce_timeout": True,
-        "started_at_utc": format_utc(now), "expires_at_utc": format_utc(now + dt.timedelta(minutes=mins)),
-    }
-    atomic_write_json(scratch / "spike-meta.json", meta, secret_policy="redact")
-    save_checkpoint(state_dir, cp_id, meta)
+    meta = write_spike_meta(state_dir, args.task_id, repo_root=repo, timeout_min=int(args.timeout_min))
+    save_checkpoint(state_dir, bounded_checkpoint_id("spike", meta["task_id"]), meta)
     return 0, {"command": "spike", "passed": True, **meta}
 
 
 def cmd_gate_worktree_capsule(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
-    repo, policy, state_dir = ctx_from_args(args)
+    repo, policy, state_dir = ctx_from_args(args, require_initialized=(args.cmd in _GOVERNED_INIT_CMDS))
+    if args.cmd == "lint":
+        return handle_lint(args, repo, policy, state_dir)
     if args.cmd == "gate":
         rigors = [r.strip().upper() for r in args.rigor.split(",") if r.strip()]
         results = [run_rigor(r, args, repo, policy, state_dir) for r in rigors]
@@ -199,30 +173,79 @@ def cmd_gate_worktree_capsule(args: argparse.Namespace) -> Tuple[int, Dict[str, 
     return handle_worktree(args, repo, policy, state_dir) if args.cmd == "worktree" else handle_capsule(args, repo, policy, state_dir)
 
 
+def _handle_breaker(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
+    if args.action == "list":
+        res = run_bundled_script("skills/1gov-debug/scripts/breaker-triage.py", ["list", "--state-dir", str(state_dir), "--json"], state_dir=state_dir)
+        return script_resp("breaker", res, keep_code=True)
+    tid = (getattr(args, "task_id", None) or "").strip()
+    if not tid:
+        return 1, {"command": "breaker", "passed": False, "error": f"MISSING_TASK_ID: '1gov breaker {args.action}' requires --task-id"}
+    b = policy.get("budgets", {})
+    if args.action == "evaluate":
+        hid = (getattr(args, "handoff_id", "") or "").strip()
+        ba = ["evaluate", "--state-dir", str(state_dir), "--task-id", tid, "--error-class", args.error_class, "--max-infra", str(b.get("max_infra_retries", 3)), "--max-tech", str(b.get("max_tech_retries", 2)), "--backoff-sec", str(b.get("infra_backoff_initial_sec", 5)), "--repo", str(repo), "--json"] + (["--branch", args.branch] if args.branch else []) + (["--handoff-id", hid] if hid else [])
+    elif args.action == "reset-tech":
+        if is_agent_session():
+            return 1, {"command": "breaker", "passed": False, "error": "AGENT_BREAKER_RESET_FORBIDDEN: only Owner may run '1gov breaker reset-tech' (LAW-15.2)"}
+        ba = ["reset-tech", "--state-dir", str(state_dir), "--task-id", tid, "--json"] + (["--clear-infra"] if getattr(args, "clear_infra", False) else []) + (["--mark-resolved"] if getattr(args, "mark_resolved", False) else [])
+    elif args.action == "reset":
+        ba = ["reset", "--state-dir", str(state_dir), "--task-id", tid, "--reason", getattr(args, "reason", "") or "", "--json"]
+    elif args.action == "resume":
+        hid = (getattr(args, "handoff_id", "") or "").strip()
+        ba = ["resume", "--state-dir", str(state_dir), "--task-id", tid, "--repo", str(repo), "--json"] + (["--handoff-id", hid] if hid else [])
+    else:
+        ba = ["unlock-fraud", "--state-dir", str(state_dir), "--task-id", tid, "--owner-token", args.owner_token or "", "--json"]
+    res = run_bundled_script("skills/1gov-debug/scripts/breaker-triage.py", ba, state_dir=state_dir, task_id=tid, workflow_id="stage2/debug", commit_sha=(repo_head_sha(repo) or None))
+    code, body = script_resp("breaker", res, keep_code=True)
+    if args.action == "evaluate" and args.error_class == "honest_technical" and not body.get("idempotent_replay"):
+        record_debug_snapshot(repo, state_dir, tid)
+    if args.action == "evaluate" and args.quarantine_on_fraud and args.error_class == "confirmed_fraud" and not body.get("fraud_locked"):
+        return 2, {**body, "passed": False, "error": "FRAUD_QUARANTINE_NOT_LOCKED"}
+    return code, body
+
+
 def cmd_stage2_flows(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
-    repo, policy, state_dir = ctx_from_args(args)
-    if args.cmd == "breaker":
-        b = policy.get("budgets", {})
-        if args.action == "evaluate":
-            ba = [
-                "evaluate", "--state-dir", str(state_dir), "--task-id", args.task_id, "--error-class", args.error_class,
-                "--max-infra", str(b.get("max_infra_retries", 3)), "--max-tech", str(b.get("max_tech_retries", 2)),
-                "--backoff-sec", str(b.get("infra_backoff_initial_sec", 5)), "--repo", str(repo), "--json",
-            ] + (["--branch", args.branch] if args.branch else [])
-        else:
-            ba = ["unlock-fraud", "--state-dir", str(state_dir), "--task-id", args.task_id, "--owner-token", args.owner_token or "", "--json"]
-        res = run_bundled_script("skills/1gov-debug/scripts/breaker-triage.py", ba, state_dir=state_dir, task_id=args.task_id)
-        code, body = script_resp("breaker", res, keep_code=True)
-        if args.action == "evaluate" and args.error_class == "honest_technical":
-            record_debug_snapshot(repo, state_dir, args.task_id)
-        if args.action == "evaluate" and args.quarantine_on_fraud and args.error_class == "confirmed_fraud" and not body.get("fraud_locked"):
-            return 2, {**body, "passed": False, "error": "FRAUD_QUARANTINE_NOT_LOCKED"}
-        return code, body
+    repo, policy, state_dir = ctx_from_args(args, require_initialized=True)
     handlers = {
-        "handoff": handle_handoff, "ratchet": handle_ratchet, "review": handle_review,
-        "verify": handle_verify, "merge": handle_merge, "converge": handle_converge,
+        "breaker": _handle_breaker, "handoff": handle_handoff, "ratchet": handle_ratchet,
+        "review": handle_review, "verify": handle_verify, "merge": handle_merge, "converge": handle_converge,
     }
     return handlers[args.cmd](args, repo, policy, state_dir)
+
+
+def _handle_session_cli(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
+    if is_agent_session() and (berr := enforce_cli_agent_boundary(args, repo=repo, policy=policy, state_dir=state_dir)):
+        return 1, {"command": "session", "action": args.action, "passed": False, "error": berr}
+    sid_a, sid_b = (getattr(args, "session_id", "") or "").strip(), (getattr(args, "conversation_id", "") or "").strip()
+    if sid_a and sid_b and sid_a != sid_b:
+        return 1, {"command": "session", "action": args.action, "passed": False, "error": "CONFLICTING_SESSION_ID: --session-id and --conversation-id differ"}
+    raw_role = normalize_role_id(getattr(args, "role", None))
+    if raw_role in FORBIDDEN_SUBAGENT_ROLES:
+        return 1, {"command": "session", "action": args.action, "passed": False, "error": f"FORBIDDEN_SUBAGENT_ORCHESTRATOR_LEASE: subagent lease cannot target role '{raw_role}'"}
+    try:
+        rprof = resolve_effective_role(repo, state_dir, raw_role, PLUGIN_ROOT, policy=policy)
+    except (ValueError, FileNotFoundError) as exc:
+        return 1, {"command": "session", "action": args.action, "passed": False, "error": f"UNKNOWN_ROLE_FORBIDDEN: {exc}"}
+    if normalize_role_id(rprof.get("base_role_id")) in FORBIDDEN_SUBAGENT_ROLES:
+        return 1, {"command": "session", "action": args.action, "passed": False, "error": f"FORBIDDEN_SUBAGENT_ORCHESTRATOR_LEASE: subagent lease cannot target role '{raw_role}'"}
+    conv_id, root_id, _ = extract_session_identity()
+    parent_sid = (getattr(args, "parent_session", "") or "").strip() or (root_id or conv_id or "")
+    res = bind_session_role(state_dir, raw_role, session_id=(sid_a or sid_b), parent_session_id=parent_sid, task_id=(getattr(args, "task_id", "") or "").strip(), stage_id=(getattr(args, "stage_id", "") or "").strip(), ttl_min=int(getattr(args, "ttl_min", 60)))
+    return (0 if res.get("passed") else 1), {"command": "session", "action": args.action, **res}
+
+
+def _handle_guard_cmd(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
+    eff_role = resolve_runtime_session_role(state_dir, repo=repo, policy=policy, explicit=getattr(args, "role", None))
+    eff_tid = (getattr(args, "task_id", None) or os.environ.get("ONEGOV_TASK_ID") or "").strip()
+    eff_sc, eff_fb = resolve_task_scope(state_dir, eff_tid or None, getattr(args, "task_scope", None), "")
+    cap_ov, spike_wds = None, ()
+    if eff_role:
+        rprof = resolve_effective_role(repo, state_dir, eff_role, PLUGIN_ROOT, policy=policy)
+        cap_ov = build_capability_from_profile(rprof, policy, repo)
+        if cap_ov.base_role_id in ("architect", "orchestrator"):
+            spike_wds = resolve_active_spike_workdirs(state_dir, eff_tid)
+    res = check_destructive_command(args.cmd_text, repo, state_dir, role=eff_role, cap_override=cap_ov, policy=policy, stage_id=getattr(args, "stage_id", "") or "", spike_work_dirs=spike_wds, task_scope=[x.strip() for x in eff_sc.split(",") if x.strip()] or None, task_forbidden=[x.strip() for x in eff_fb.split(",") if x.strip()] or None)
+    return (0 if res["passed"] else 1), {"command": "guard-cmd", **res}
 
 
 def cmd_state_and_guards(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
@@ -234,15 +257,9 @@ def cmd_state_and_guards(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]
             repo_arg=args.repo, state_dir_override=args.state_dir, stdin_raw=stdin_raw,
             interactive_owner=bool(getattr(args, "interactive_owner", False)),
         )
-    repo, policy, state_dir = ctx_from_args(args)
-    if args.cmd == "profile":
-        return handle_profile_cli(args, repo, policy, state_dir)
-    if args.cmd == "status":
-        return handle_status_cli(args, repo, policy, state_dir)
-    if args.cmd == "roles":
-        return handle_roles_cli(args, repo, policy, state_dir)
-    if args.cmd == "budget":
-        return handle_budget_cli(args, repo, policy, state_dir)
+    repo, policy, state_dir = ctx_from_args(args, require_initialized=(args.cmd in _GOVERNED_INIT_CMDS))
+    if args.cmd in ("profile", "status", "roles", "budget", "session", "guard-cmd"):
+        return {"profile": handle_profile_cli, "status": handle_status_cli, "roles": handle_roles_cli, "budget": handle_budget_cli, "session": _handle_session_cli, "guard-cmd": _handle_guard_cmd}[args.cmd](args, repo, policy, state_dir)
     redact_non_git = bool(policy.get("security", {}).get("redact_non_git_outputs", True))
     if args.cmd == "inbox":
         if args.action == "list":
@@ -251,7 +268,7 @@ def cmd_state_and_guards(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]
         if args.action == "add":
             opts = [o.strip() for o in (args.options or "approve,reject").split(",") if o.strip()]
             path = add_inbox_item(state_dir, args.id, args.kind or "decision", args.summary or "", args.branch or "HEAD", opts, args.recommended or opts[0], redact=redact_non_git)
-            return 0, {"command": "inbox", "passed": True, "item_id": args.id, "path": str(path)}
+            return 0, {"command": "inbox", "passed": True, "item_id": path.stem, "path": str(path)}
         return 0, {"command": "inbox", "passed": True, "item": resolve_inbox_item(state_dir, args.id, args.decision or "approved", args.note or "", redact=redact_non_git)}
     if args.cmd == "waiver":
         if args.action == "add":
@@ -277,50 +294,69 @@ def cmd_state_and_guards(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]
         probe = probe_slot_availability(slot, policy) if args.probe and perm["allowed"] else None
         ok = bool(not errs and perm["allowed"] and (probe is None or probe["available"]))
         return (0 if ok else 1), {"command": "ecosystem", "passed": ok, "validation_errors": errs, "permission": perm, "probe": probe}
-    if args.cmd == "workflow":
-        if args.action == "state":
-            return 0, {"command": "workflow", "action": "state", "passed": True, "state": load_workflow_state(state_dir)}
-        res = route_workflow_outcome(state_dir, args.workflow, args.outcome, step_id=args.step_id)
-        return (0 if res["passed"] else 1), {"command": "workflow", "action": "next", **res}
-    eff_role = effective_session_role(getattr(args, "role", None))
-    eff_tid = getattr(args, "task_id", None) or os.environ.get("ONEGOV_TASK_ID") or None
-    eff_sc, eff_fb = resolve_task_scope(state_dir, eff_tid, getattr(args, "task_scope", None), "")
-    cap_ov, spike_wd = None, None
-    if eff_role:
-        rprof = resolve_effective_role(repo, state_dir, eff_role, PLUGIN_ROOT, policy=policy)
-        cap_ov = build_capability_from_profile(rprof, policy, repo)
-        if cap_ov.base_role_id == "architect" and eff_tid:
-            spike_wd = resolve_active_spike_workdir(state_dir, eff_tid)
-    res = check_destructive_command(
-        args.cmd_text, repo, state_dir, role=eff_role, cap_override=cap_ov, policy=policy,
-        stage_id=getattr(args, "stage_id", "") or "", spike_work_dir=spike_wd,
-        task_scope=[x.strip() for x in eff_sc.split(",") if x.strip()] or None,
-        task_forbidden=[x.strip() for x in eff_fb.split(",") if x.strip()] or None,
-    )
-    return (0 if res["passed"] else 1), {"command": "guard-cmd", **res}
+    if args.action == "state":
+        return 0, {"command": "workflow", "action": "state", "passed": True, "state": load_workflow_state(state_dir)}
+    wf_tid = (getattr(args, "task_id", None) or "").strip() or None
+    wf_sid = (getattr(args, "stage_id", None) or "").strip() or None
+    res = route_workflow_outcome(state_dir, args.workflow, args.outcome, step_id=args.step_id, require_receipt=is_agent_session(), receipt_ref=getattr(args, "receipt_ref", None), head_sha=repo_head_sha(repo) or "UNBORN", task_id=wf_tid, stage_id=wf_sid)
+    return (0 if res["passed"] else 1), {"command": "workflow", "action": "next", **res}
+
+
+def _record_cli_telemetry(args: argparse.Namespace, payload: Dict[str, Any]) -> None:
+    cmd, act = str(getattr(args, "cmd", "") or "").strip().lower(), str(getattr(args, "action", "") or "").strip().lower()
+    if bool(getattr(args, "dry_run", False)) or (cmd not in GOVERNED_TELEMETRY_CMDS and not (cmd == "workflow" and act == "next")):
+        return
+    try:
+        repo, policy, state_dir = ctx_from_args(args, require_initialized=False)
+        record_auto_step_telemetry(repo, state_dir, policy, source="cli", cmd=cmd, action=act, explicit_task_id=getattr(args, "task_id", None), stage_id=getattr(args, "stage_id", None), payload=payload)
+    except (OSError, ValueError):
+        return
+
+
+def _resolve_smoke_ctx(args: argparse.Namespace) -> Tuple[Optional[Path], Optional[Dict[str, Any]], Optional[Path]]:
+    raw_r, raw_sd = (getattr(args, "repo", None) or "").strip(), (getattr(args, "state_dir", None) or os.environ.get("ONEGOV_STATE_DIR") or "").strip()
+    try:
+        if raw_r:
+            return ctx_from_args(args, require_initialized=False)
+        cwd_r = resolve_repo_root(str(Path.cwd()))
+        if cwd_r != cwd_r.parent and (resolve_worktree_anchor(cwd_r)[0] / ".1gov" / "policy.yaml").is_file():
+            return cwd_r, None, resolve_state_dir(cwd_r, raw_sd or None)
+        return (None, None, Path(os.path.realpath(str(Path(raw_sd).expanduser())))) if raw_sd else (None, None, None)
+    except (OSError, ValueError):
+        return None, None, None
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = build_parser()
+    sub = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+    git_help = "Wire both .git/hooks/pre-commit (V1 staged) and .git/hooks/pre-push (V1 public-release-check) hooks (passive on repos without .1gov/policy.yaml)"
+    for act in (a for nm in ("init", "install", "bind") for sp in ([sub.choices.get(nm)] if sub else []) if sp for a in sp._actions if "--with-git-hook" in a.option_strings):
+        act.help = git_help
+    return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    args = build_parser().parse_args(raw_argv)
+    args = _build_cli_parser().parse_args(raw_argv)
     dispatch = {
         **dict.fromkeys(("preflight", "init", "install", "uninstall", "bind"), cmd_preflight_init_bind),
         "skill-smoke": lambda a: _smoke_skills(a.target),
         **dict.fromkeys(("index", "codemap", "spike"), cmd_index_codemap_spike),
-        **dict.fromkeys(("gate", "worktree", "capsule"), cmd_gate_worktree_capsule),
+        **dict.fromkeys(("gate", "lint", "worktree", "capsule"), cmd_gate_worktree_capsule),
         **dict.fromkeys(("handoff", "breaker", "ratchet", "review", "verify", "merge", "converge"), cmd_stage2_flows),
-        **dict.fromkeys(("profile", "status", "inbox", "waiver", "ecosystem", "budget", "roles", "workflow", "guard-cmd", "guard-tool"), cmd_state_and_guards),
+        **dict.fromkeys(("profile", "status", "inbox", "waiver", "ecosystem", "budget", "roles", "session", "workflow", "guard-cmd", "guard-tool"), cmd_state_and_guards),
     }
     try:
         if is_agent_session() and args.cmd != "guard-tool":
-            if args.cmd in ("install", "uninstall", "bind", "skill-smoke", "init"):
+            if args.cmd in ("install", "uninstall", "bind", "init"):
                 berr = enforce_cli_agent_boundary(args, raw_argv=raw_argv)
             else:
-                r, p, sd = ctx_from_args(args)
+                r, p, sd = _resolve_smoke_ctx(args) if args.cmd == "skill-smoke" else ctx_from_args(args, require_initialized=False)
                 berr = enforce_cli_agent_boundary(args, repo=r, policy=p, state_dir=sd, raw_argv=raw_argv)
             if berr:
                 return _emit({"command": args.cmd, "passed": False, "error": berr}, bool(getattr(args, "as_json", False)), 1)
         code, payload = dispatch[args.cmd](args)
+        _record_cli_telemetry(args, payload)
     except Exception as exc:
         code, payload = 1, {"command": args.cmd, "passed": False, "error": f"{type(exc).__name__}: {exc}"}
     return _emit(payload, bool(getattr(args, "as_json", False)), code, as_markdown=bool(getattr(args, "markdown", False)))

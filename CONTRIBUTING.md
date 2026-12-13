@@ -1,31 +1,25 @@
 # Contributing to 1GOV
 
-Thank you for contributing to **1GOV**. This guide covers local development, architecture guardrails, and verification commands for contributors modifying the `1gov` repository itself *(end users installing the plugin do **not** need to run these commands)*.
+Thank you for contributing to **1GOV** (`v2.3`). This guide covers local development, architecture guardrails, and verification commands for contributors modifying the `1gov` repository itself *(end users installing the plugin do **not** need to run these commands)*.
 
 ## Local Verification Checks
 
-Run all checks before opening a pull request:
+Run all five checks before opening a pull request — 6-axis `V0` governance & role sync, full-repo 0-token architecture & comment lint, code honesty gate (`0` violations), bundled skill & script smoke check, and Role / Book 05 sync check:
 
 ```bash
-# 1. 6-axis governance & role synchronization gate (V0)
-./bin/1gov gate run --rigor V0 --json
-
-# 2. Code honesty gate (must report 0 violations)
+./bin/1gov gate run --rigor V0 --use-default-policy --json
+./bin/1gov lint check --repo . --full-repo --use-default-policy --json
 python3 skills/1gov-build/scripts/honesty-gate.py --repo . --json
-
-# 3. Bundled skill & script smoke check
 ./bin/1gov skill-smoke all --json
-
-# 4. Role / Book 05 sync check
 ./bin/1gov roles sync-doc --check --json
 ```
 
 ## Architecture Guardrails
 
 - **Pure Python 3.9+ stdlib only** — zero third-party `pip` dependencies.
-- **File & function size caps:** keep core engine modules concise (`<= 380` lines), functions compact (`<= 75` lines), and avoid inline semicolons (`;`).
-- **Acyclic module graph:** zero circular imports under `engine/onegov/`.
-- **Self-contained PEP 420 shared closure:** `_SHARED_ENGINE_FILES` in `engine/onegov/binder.py` stays strictly 9 self-contained modules so bundled skill scripts run standalone.
+- **File & function size caps:** keep core engine modules concise (`<= 380` lines), functions compact (`<= 75` lines), and avoid inline Python semicolons (`;`, enforced at Tier 2 by `lint.block_inline_semicolons`).
+- **Acyclic 6-layer engine graph (`76` modules):** zero circular imports or upward layer edges across `engine/onegov/` (`ENGINE_LAYER_MAP` `L0`–`L5`).
+- **Self-contained PEP 420 shared closure:** `_SHARED_ENGINE_FILES` in `engine/onegov/binder.py` stays strictly `27` self-contained `L0`–`L2` modules so bundled skill scripts run standalone.
 - **Atomic writes & redaction funnel:** use `onegov.common.atomic_write_text` / `atomic_write_json` instead of raw `write_text` / `open(..., "w")`.
 - **No `shell=True`:** never invoke subprocesses with `shell=True`.
 - **No hardcoded vendor model names (`LAW-02.3`):** keep roles, prompts, docs, and code vendor-neutral.

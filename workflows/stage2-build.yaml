@@ -1,4 +1,4 @@
-schema_version: "2.2"
+schema_version: "2.3"
 workflow_id: "stage2/build"
 stage: "stage2_execution"
 title: "Thi Công Tự Trị Lát Cắt Dọc Trong Vùng Cô Lập"
@@ -98,7 +98,9 @@ steps:
       - "v1-write-scope-and-worktree"
       - "v1-risk-tier-and-salami"
       - "v1-typecheck-lint-contract"
+      - "v1-arch-and-comment-lint"
       - "v1-secret-and-spdx-scan"
+      - "v1-public-hygiene"
       - "v1-code-honesty-and-wiring"
       - "v1-brownfield-baseline-guard"
       - "v1-test-integrity-lock"
@@ -121,6 +123,22 @@ steps:
     layer5_command: "1gov gate run --rigor V3,V4 --impl-phase"
     gates: ["v3-model-check-gate", "v4-formal-proof-gate"]
     on_fail: "route_to_debug"
+
+  - step_id: "integrate_parallel_wave"
+    kind: "deterministic"
+    only_for_tiers: ["M", "L"]
+    when: "parallel_wave_source_tasks.length >= 2"
+    title: "Hợp nhất sóng tác vụ song song rời nhau vào nhánh 1gov/<wave-id> cô lập (không chạm main) & kiểm phạm vi"
+    layer5_command: "1gov worktree integrate --verify-scopes"
+    mandatory_internal_skills:
+      - skill_id: "1gov-build"
+        asset_ref: "skills/1gov-build/scripts/stack-worktree.py"
+        enforcement: "layer5_auto_run"
+    gates:
+      - "v1-write-scope-and-worktree"
+      - "v0-parallel-contract-schema"
+      - "guard-role-least-privilege"
+    on_fail: "pause_checkpoint"
 
   - step_id: "seal_build_handoff"
     kind: "deterministic"

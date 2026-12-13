@@ -1,4 +1,3 @@
-"""External waiver ledger & cryptographic verification for 1GOV (LAW-05)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -118,7 +117,7 @@ def add_waiver(
             {"signature_alg": None, "signature": None, "local_assurance": "pre_merge_confirm_only", "requires_pre_merge_confirm": True}
         )
         waivers.append(entry)
-        atomic_write_json(lp, {"schema_version": "2.2", "waivers": waivers}, secret_policy="reject")
+        atomic_write_json(lp, {"schema_version": "2.3", "waivers": waivers}, secret_policy="reject")
     return entry
 
 
@@ -214,7 +213,7 @@ def verify_waivers(state_dir: Path, current_milestone: int = 0, now_utc: Optiona
                 auto_c += 1
             (active if e.get("status") == "active" else expired if e.get("status") == "expired" else invalid).append(e)
         if auto_c:
-            atomic_write_json(lp, {"schema_version": "2.2", "waivers": waivers}, secret_policy="redact")
+            atomic_write_json(lp, {"schema_version": "2.3", "waivers": waivers}, secret_policy="redact")
     return {
         "ok": not invalid, "active": active, "expired": expired, "invalid": invalid,
         "requires_pre_merge_confirm": [e for e in active if e.get("requires_pre_merge_confirm")],

@@ -1,4 +1,3 @@
-"""Pure-stdlib YAML subset parser for 1GOV policies, workflows, and role files."""
 from __future__ import annotations
 
 import re
@@ -45,19 +44,21 @@ def _unescape_double(raw: str) -> str:
     out, i, n = [], 0, len(raw)
     while i < n:
         if raw[i] != "\\":
-            out.append(raw[i]); i += 1; continue
+            out.append(raw[i])
+            i += 1
+            continue
         i += 1
         if i >= n:
             raise ValueError("Unterminated escape in double-quoted string")
         c = raw[i]
-        if c in _ESCAPES:
-            out.append(_ESCAPES[c]); i += 1
-        elif c == "u" and i + 4 < n:
-            out.append(chr(int(raw[i + 1 : i + 5], 16))); i += 5
-        elif c == "x" and i + 2 < n:
-            out.append(chr(int(raw[i + 1 : i + 3], 16))); i += 3
-        else:
-            out.append(c); i += 1
+        ch, step = (
+            (_ESCAPES[c], 1) if c in _ESCAPES
+            else (chr(int(raw[i + 1 : i + 5], 16)), 5) if (c == "u" and i + 4 < n)
+            else (chr(int(raw[i + 1 : i + 3], 16)), 3) if (c == "x" and i + 2 < n)
+            else (c, 1)
+        )
+        out.append(ch)
+        i += step
     return "".join(out)
 
 
@@ -67,7 +68,8 @@ def _read_quoted(text: str, pos: int) -> Tuple[str, int]:
         while i < n:
             if text[i] == "'":
                 if i + 1 < n and text[i + 1] == "'":
-                    i += 2; continue
+                    i += 2
+                    continue
                 return text[pos + 1 : i].replace("''", "'"), i + 1
             i += 1
         raise ValueError("UNTERMINATED_QUOTED_SCALAR: single-quoted string")
@@ -103,7 +105,9 @@ class _FlowParser:
             self.pos += 1
 
     def parse(self) -> Any:
-        self._ws(); val = self._val(); self._ws()
+        self._ws()
+        val = self._val()
+        self._ws()
         if self.pos != self.n:
             raise ValueError(f"Trailing flow tokens: {self.text[self.pos:]!r}")
         return val
@@ -114,7 +118,8 @@ class _FlowParser:
             return None
         ch = self.text[self.pos]
         if ch in ('"', "'"):
-            val, self.pos = _read_quoted(self.text, self.pos); return val
+            val, self.pos = _read_quoted(self.text, self.pos)
+            return val
         if ch in "[{":
             return self._list() if ch == "[" else self._dict()
         start = self.pos
@@ -125,32 +130,47 @@ class _FlowParser:
             self.pos += 1
         return _parse_plain(self.text[start : self.pos].strip())
 
+    def _sep_done(self, close: str) -> bool:
+        if self.pos < self.n and self.text[self.pos] == ",":
+            self.pos += 1
+            self._ws()
+            if self.pos < self.n and self.text[self.pos] == close:
+                self.pos += 1
+                return True
+            return False
+        if self.pos < self.n and self.text[self.pos] == close:
+            self.pos += 1
+            return True
+        raise ValueError(f"Expected ',' or {close!r} at pos {self.pos}")
+
     def _list(self) -> List[Any]:
-        self.pos += 1; items: List[Any] = []; self._ws()
+        self.pos += 1
+        items: List[Any] = []
+        self._ws()
         if self.pos < self.n and self.text[self.pos] == "]":
-            self.pos += 1; return items
+            self.pos += 1
+            return items
         while self.pos < self.n:
             if self.text[self.pos] == ",":
                 raise ValueError(f"Empty item before ',' at pos {self.pos}")
-            items.append(self._val(allow_colon=True)); self._ws()
-            if self.pos < self.n and self.text[self.pos] == ",":
-                self.pos += 1; self._ws()
-                if self.pos < self.n and self.text[self.pos] == "]":
-                    self.pos += 1; return items
-            elif self.pos < self.n and self.text[self.pos] == "]":
-                self.pos += 1; return items
-            else:
-                raise ValueError(f"Expected ',' or ']' at pos {self.pos}")
+            items.append(self._val(allow_colon=True))
+            self._ws()
+            if self._sep_done("]"):
+                return items
         raise ValueError("Unterminated flow list '['")
 
     def _dict(self) -> Dict[Any, Any]:
-        self.pos += 1; mapping: Dict[Any, Any] = {}; self._ws()
+        self.pos += 1
+        mapping: Dict[Any, Any] = {}
+        self._ws()
         if self.pos < self.n and self.text[self.pos] == "}":
-            self.pos += 1; return mapping
+            self.pos += 1
+            return mapping
         while self.pos < self.n:
             if self.text[self.pos] == ":":
                 raise ValueError(f"Empty flow mapping key at pos {self.pos}")
-            key = self._val(allow_colon=False); self._ws()
+            key = self._val(allow_colon=False)
+            self._ws()
             if key is None or (isinstance(key, str) and not key):
                 raise ValueError(f"Invalid empty flow mapping key at pos {self.pos}")
             if self.pos >= self.n or self.text[self.pos] != ":":
@@ -158,15 +178,10 @@ class _FlowParser:
             self.pos += 1
             if key in mapping:
                 raise ValueError(f"DUPLICATE_YAML_KEY: duplicate flow mapping key {key!r}")
-            mapping[key] = self._val(allow_colon=True); self._ws()
-            if self.pos < self.n and self.text[self.pos] == ",":
-                self.pos += 1; self._ws()
-                if self.pos < self.n and self.text[self.pos] == "}":
-                    self.pos += 1; return mapping
-            elif self.pos < self.n and self.text[self.pos] == "}":
-                self.pos += 1; return mapping
-            else:
-                raise ValueError(f"Expected ',' or '}}' at pos {self.pos}")
+            mapping[key] = self._val(allow_colon=True)
+            self._ws()
+            if self._sep_done("}"):
+                return mapping
         raise ValueError("Unterminated flow mapping '{'")
 
 
@@ -186,15 +201,19 @@ def _fold_block_lines(lines: List[str]) -> str:
     parts, empty_cnt, seen, prev_ind = [], 0, False, False
     for ln in lines:
         if ln == "":
-            empty_cnt += 1; continue
+            empty_cnt += 1
+            continue
         more_ind = ln[0] in (" ", "\t")
         if not seen:
-            parts.append("\n" * empty_cnt) if empty_cnt else None; seen = True
+            if empty_cnt:
+                parts.append("\n" * empty_cnt)
+            seen = True
         elif empty_cnt:
             parts.append("\n" * (empty_cnt + 1 if (prev_ind or more_ind) else empty_cnt))
         else:
             parts.append("\n" if (prev_ind or more_ind) else " ")
-        parts.append(ln); empty_cnt, prev_ind = 0, more_ind
+        parts.append(ln)
+        empty_cnt, prev_ind = 0, more_ind
     return "".join(parts)
 
 
@@ -208,13 +227,15 @@ class _BlockParser:
             raw = self.raw_lines[self.idx]
             stripped = _strip_comment(raw).strip()
             if not stripped:
-                self.idx += 1; continue
+                self.idx += 1
+                continue
             if stripped == "---" and not raw.startswith(" "):
                 if self.started or self.seen_doc_start or self.ended:
                     raise ValueError(f"Line {self.idx + 1}: MULTI_DOC_YAML_UNSUPPORTED: unexpected '---' mid-document")
-                self.seen_doc_start = True; self.idx += 1; continue
+                self.seen_doc_start, self.idx = True, self.idx + 1
+                continue
             if stripped == "..." and not raw.startswith(" "):
-                self.ended = True; self.idx += 1
+                self.ended, self.idx = True, self.idx + 1
                 while self.idx < self.n:
                     rem = _strip_comment(self.raw_lines[self.idx]).strip()
                     if rem:
@@ -261,7 +282,9 @@ class _BlockParser:
         while self.idx < self.n:
             raw = self.raw_lines[self.idx]
             if not raw.strip():
-                out.append(""); self.idx += 1; continue
+                out.append("")
+                self.idx += 1
+                continue
             ws_len = len(raw) - len(raw.lstrip(" \t"))
             ind = len(raw) - len(raw.lstrip(" "))
             if "\t" in raw[:ws_len] and (b_ind is None or ind < b_ind):
@@ -272,10 +295,12 @@ class _BlockParser:
                 b_ind = ind
             elif ind < b_ind:
                 break
-            out.append(raw[b_ind:]); self.idx += 1
+            out.append(raw[b_ind:])
+            self.idx += 1
         blanks = 0
         while out and out[-1] == "":
-            out.pop(); blanks += 1
+            out.pop()
+            blanks += 1
         body = "\n".join(out) if style == "|" else _fold_block_lines(out)
         return body if chomp == "-" else (((body + "\n" * (1 + blanks)) if out else ("\n" * blanks)) if chomp == "+" else ((body + "\n") if out else ""))
 
@@ -314,7 +339,8 @@ class _BlockParser:
             stripped, col = after.strip(), base_indent + 1 + ws_a
             self.idx += 1
             if not stripped:
-                nxt = self._peek(); items.append(self._node(nxt[0]) if nxt and nxt[0] > base_indent else None)
+                nxt = self._peek()
+                items.append(self._node(nxt[0]) if nxt and nxt[0] > base_indent else None)
             elif _BLOCK_HDR_RE.match(stripped):
                 items.append(self._block_scalar(stripped, base_indent))
             elif (c := _scan_unquoted(stripped, "colon")) != -1:

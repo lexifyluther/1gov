@@ -39,7 +39,8 @@ def _format_chunks(items: List[Tuple[int, int, str]]) -> str:
     for s, e, t in (by_s[k] for k in sorted(by_s)):
         if prev is not None and s > prev + 1:
             out.append(CHUNK_SEPARATOR)
-        out.append(t); prev = max(prev or e, e)
+        out.append(t)
+        prev = max(prev or e, e)
     return "\n".join(out)
 
 
@@ -64,22 +65,32 @@ def _find_brace_end(lines: List[str], start_idx: int) -> int:
             ch, nxt = ln[i], ln[i + 1] if i + 1 < n else ""
             if in_blk:
                 if ch == "*" and nxt == "/":
-                    in_blk = False; i += 2; continue
-                i += 1; continue
+                    in_blk = False
+                    i += 2
+                    continue
+                i += 1
+                continue
             if in_s is not None:
                 if ch == "\\":
-                    i += 2; continue
+                    i += 2
+                    continue
                 if ch == in_s:
                     in_s = None
-                i += 1; continue
+                i += 1
+                continue
             if ch == "/" and nxt == "/":
                 break
             if ch == "/" and nxt == "*":
-                in_blk = True; i += 2; continue
+                in_blk = True
+                i += 2
+                continue
             if ch in ("'", '"', "`"):
-                in_s = ch; i += 1; continue
+                in_s = ch
+                i += 1
+                continue
             if ch == "{":
-                depth += 1; opened = True
+                depth += 1
+                opened = True
             elif ch == "}":
                 depth -= 1
                 if opened and depth <= 0:
@@ -98,18 +109,24 @@ def _extract_brace(lines: List[str], lang: str, max_fn: int) -> Tuple[str, List[
     while idx < n:
         raw, st = lines[idx], lines[idx].strip()
         if in_blk:
-            in_blk = "*/" not in st; idx += 1; continue
+            in_blk = "*/" not in st
+            idx += 1
+            continue
         if st.startswith("/*") and "*/" not in st:
-            in_blk = True; idx += 1; continue
+            in_blk = True
+            idx += 1
+            continue
         if not st or st.startswith("//") or (lang in ("bash", "zsh") and st.startswith("#")):
-            idx += 1; continue
+            idx += 1
+            continue
         if lang == "go" and re.match(r"^\s*import\s*\(", raw):
             end = idx
             while end < n and ")" not in lines[end]:
                 end += 1
             el = min(end + 1, n)
             chunks.append((idx + 1, el, f"[L{idx + 1}-L{el}]\n" + "\n".join(lines[idx:el]).rstrip()))
-            idx = el; continue
+            idx = el
+            continue
         for kind, pat in pats:
             m = pat.match(raw)
             if not m:
@@ -150,7 +167,8 @@ def _extract_python(text: str, lines: List[str], max_fn: int) -> Tuple[str, List
         for idx, ln in enumerate(lines, 1):
             m = re.match(r"^\s*(?:async\s+)?(def|class)\s+([A-Za-z_]\w*)", ln)
             if m:
-                syms.append({"kind": m.group(1), "name": m.group(2), "start_line": idx, "end_line": idx}); out.append(f"L{idx}: {ln.rstrip()}")
+                syms.append({"kind": m.group(1), "name": m.group(2), "start_line": idx, "end_line": idx})
+                out.append(f"L{idx}: {ln.rstrip()}")
             elif re.match(r"^\s*(?:import|from)\s+", ln):
                 out.append(f"L{idx}: {ln.rstrip()}")
         return ("\n".join(out) if out else _head_fallback(lines)), syms, []
@@ -170,7 +188,8 @@ def _extract_python(text: str, lines: List[str], max_fn: int) -> Tuple[str, List
             elif isinstance(st, ast.ClassDef):
                 lbl = f"{pref}{st.name}"
                 syms.append({"kind": "class", "name": lbl, "start_line": s, "end_line": e})
-                chunks.append((s, s, f"[L{s}-L{e}]\n{_hdr(st)}")); _visit(st.body, f"{lbl}.")
+                chunks.append((s, s, f"[L{s}-L{e}]\n{_hdr(st)}"))
+                _visit(st.body, f"{lbl}.")
             elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 lbl, length = f"{pref}{st.name}", e - s + 1
                 syms.append({"kind": "method" if pref else "function", "name": lbl, "start_line": s, "end_line": e})
@@ -202,9 +221,11 @@ def build_skeleton(text: str, lang: str, max_func_lines: int) -> Tuple[str, List
                 if fm:
                     mk = fm.group(1)
                     if not in_f:
-                        in_f, fc, fl = True, mk[0], len(mk); continue
+                        in_f, fc, fl = True, mk[0], len(mk)
+                        continue
                     if mk[0] == fc and len(mk) >= fl and not st[len(mk):].strip():
-                        in_f = False; continue
+                        in_f = False
+                        continue
             if not in_f:
                 m = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+|$)(.*?)(?:[ \t]+#+[ \t]*)?$", ln)
                 if m and m.group(2).strip():

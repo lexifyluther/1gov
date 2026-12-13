@@ -82,7 +82,8 @@ class GitIgnoreMatcher:
 
     def load_dir(self, dir_path: Path, rel_dir: str) -> None:
         if rel_dir in self._loaded or not (dir_path / ".gitignore").is_file():
-            self._loaded.add(rel_dir); return
+            self._loaded.add(rel_dir)
+            return
         self._loaded.add(rel_dir)
         with contextlib.suppress(OSError):
             for raw in (dir_path / ".gitignore").read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -145,7 +146,8 @@ def discover_files(repo: Path, out_dir: Path) -> Tuple[List[Path], List[str]]:
         if fp.name in DEFAULT_IGNORE_FILES or any(fnmatch.fnmatchcase(fp.name, g) for g in DEFAULT_IGNORE_GLOBS):
             continue
         if is_sensitive_path(tuple(rel.split("/"))):
-            sens.append(rel); continue
+            sens.append(rel)
+            continue
         files.append(fp)
     return files, sens
 
@@ -241,7 +243,8 @@ def load_manifest_entrypoints(repo: Path, known: Set[str], resolve_js: Callable[
             for ln in (repo / "pyproject.toml").read_text(encoding="utf-8", errors="ignore").splitlines():
                 s = ln.strip()
                 if s.startswith("["):
-                    in_sc = s in ("[project.scripts]", "[tool.poetry.scripts]"); continue
+                    in_sc = s in ("[project.scripts]", "[tool.poetry.scripts]")
+                    continue
                 if in_sc and "=" in s and not s.startswith("#"):
                     mod = s.split("=", 1)[1].strip().strip("\"'").split(":", 1)[0].strip().replace(".", "/")
                     hit = next((c for c in (f"{mod}.py", f"{mod}/__init__.py", f"src/{mod}.py", f"src/{mod}/__init__.py") if c in known), None)

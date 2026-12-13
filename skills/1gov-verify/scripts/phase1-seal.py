@@ -1,23 +1,12 @@
 #!/usr/bin/env python3
-"""1GOV Stage 2.4 — Two-Phase Blind Verification Isolation & SHA-256 Evidence Sealer."""
 from __future__ import annotations
 
-import argparse
-import hashlib
-import hmac
-import json
-import os
-import re
-import sys
+import argparse, hmac, json, os, re, sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 _PS = Path(__file__).resolve().parents
-for _p in (
-    *([_PS[3] / "engine"] if len(_PS) > 3 else []),
-    *([_PS[2] / "_shared"] if len(_PS) > 2 else []),
-    Path(os.environ.get("ONEGOV_PLUGIN_ROOT", "")) / "engine",
-):
+for _p in (*([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared"] if len(_PS) > 2 else []), Path(os.environ.get("ONEGOV_PLUGIN_ROOT", "")) / "engine"):
     if (_p / "onegov" / "common.py").is_file():
         sys.path.insert(0, str(_p))
         break
@@ -25,25 +14,17 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import _verify_resume
 import _visual_audit
 from onegov.common import (
-    atomic_write_json,
-    canonical_sha256,
-    file_sha256,
-    hmac_sha256_hex,
-    load_signing_key,
-    read_text_with_bom,
-    redact_obj,
-    redact_secrets,
-    run_git,
-    utc_now_iso,
-    validate_state_dir,
-    write_exclusive_json,
+    atomic_write_json, canonical_sha256, file_sha256, hmac_sha256_hex, load_signing_key,
+    read_text_with_bom, redact_obj, redact_secrets, utc_now_iso, validate_state_dir, write_exclusive_json,
 )
+from onegov.receipt_auth import compute_repo_snapshot_sha, sign_record, verify_record_hmac
+from onegov.session_attest import evaluate_maker_checker_assurance
 
 STAGE_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{2,32}\Z")
 ACC_ID_RE = re.compile(r"\AACC-[A-Za-z0-9._-]+\Z")
-ACC_FIND_RE = re.compile(r"\bACC-[A-Za-z0-9._-]+\b")
 SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 COMMIT_SHA_RE = re.compile(r"\A[0-9a-fA-F]{7,64}\Z")
 EXT_TO_KIND = {
@@ -55,49 +36,24 @@ EXT_TO_KIND = {
     ".webm": "media_clip", ".wav": "media_clip", ".mp3": "media_clip",
 }
 
-
 def _load_seal_key() -> Optional[bytes]:
     return load_signing_key(("ONEGOV_SEAL_SIGNING_KEY", "ONEGOV_WAIVER_SIGNING_KEY"))
-
 
 def _validate_stage(sid: str) -> str:
     if not STAGE_ID_RE.match(sid) or ".." in sid:
         raise ValueError(f"INVALID_STAGE_ID: '{sid}'")
     return sid
 
-
 def _scan_file_secrets(path: Path) -> List[str]:
     text = read_text_with_bom(path)
     return [] if text is None else sorted({h["kind"] for h in redact_secrets(text)[1]})
 
-
 def _infer_kind(rel: Path) -> str:
     ln = rel.name.lower()
-    rules = (
-        (("eval", "metric"), "eval_metrics"),
-        (("api", "http", "trace"), "api_trace"),
-        (("plan", "dryrun", "policy"), "infra_plan"),
-        (("console", "network", "screen", "visual"), "screenshot_and_log"),
-    )
-    for kws, kind in rules:
+    for kws, kind in ((("eval", "metric"), "eval_metrics"), (("api", "http", "trace"), "api_trace"), (("plan", "dryrun", "policy"), "infra_plan"), (("console", "network", "screen", "visual"), "screenshot_and_log")):
         if any(k in ln for k in kws):
             return kind
     return EXT_TO_KIND.get(rel.suffix.lower(), "cli_output")
-
-
-def _compute_repo_snapshot_sha(repo: Path) -> str:
-    head = run_git(repo, ["rev-parse", "HEAD"])
-    head_s = (head.stdout or "").strip() if head.returncode == 0 and (head.stdout or "").strip() else "UNBORN"
-    st = (run_git(repo, ["status", "--porcelain"]).stdout or "")
-    d_wt = hashlib.sha256(run_git(repo, ["diff", "--binary"], text=False).stdout or b"").hexdigest()
-    d_idx = hashlib.sha256(run_git(repo, ["diff", "--cached", "--binary"], text=False).stdout or b"").hexdigest()
-    ut_raw = run_git(repo, ["ls-files", "--others", "--exclude-standard", "-z"], text=False).stdout or b""
-    untracked: Dict[str, str] = {}
-    for ent in sorted(x.decode("utf-8", errors="surrogateescape") for x in ut_raw.split(b"\x00") if x):
-        fp = Path(repo) / ent
-        untracked[ent] = f"link:{os.readlink(fp)}" if fp.is_symlink() else (file_sha256(fp) if fp.is_file() else "nonfile")
-    return canonical_sha256({"head": head_s, "status": st, "diff_wt": d_wt, "diff_idx": d_idx, "untracked": untracked})
-
 
 def _verify_repo_snapshot(ctx_doc: Dict[str, Any], args: argparse.Namespace) -> Optional[str]:
     exp = str(ctx_doc.get("repo_snapshot_sha") or "").strip().lower()
@@ -105,15 +61,16 @@ def _verify_repo_snapshot(ctx_doc: Dict[str, Any], args: argparse.Namespace) -> 
         return None
     act = (getattr(args, "repo_snapshot_sha", "") or "").strip().lower()
     if not act and (raw_r := (getattr(args, "repo", "") or "").strip()):
-        act = _compute_repo_snapshot_sha(Path(raw_r).resolve())
+        act = compute_repo_snapshot_sha(Path(raw_r).resolve())
     if not act:
         return "MISSING_REPO_SNAPSHOT_SHA: phase1-context requires --repo-snapshot-sha or --repo (LAW-02.4)"
     if not hmac.compare_digest(exp, act):
         return f"READ_ONLY_ROLE_MUTATION_DETECTED: repo changed during read-only verification ({exp[:12]} != {act[:12]})"
     return None
 
-
-def _load_verified_context(ctx_p: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+def _load_verified_context(ctx_p: Path, state_dir: Optional[Path] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+    if ctx_p.is_symlink():
+        return None, None, "PHASE1_CONTEXT_TAMPERED: phase1-context.json cannot be a symlink"
     if not ctx_p.is_file():
         return None, None, f"PHASE1_NOT_PREPARED: missing {ctx_p}"
     try:
@@ -126,8 +83,11 @@ def _load_verified_context(ctx_p: Path) -> Tuple[Optional[Dict[str, Any]], Optio
     body = {k: v for k, v in ctx_doc.items() if k != "context_hash"}
     if not st_ctx_h or not hmac.compare_digest(st_ctx_h, canonical_sha256(body)):
         return None, None, "PHASE1_CONTEXT_TAMPERED: phase1-context.json hash mismatch"
+    if state_dir is not None and (body.get("hmac_signed") is True or "receipt_hmac" in body or body.get("schema_version") == "2.3"):
+        rok, rerr = verify_record_hmac(body, state_dir, sig_field="receipt_hmac")
+        if not rok:
+            return None, None, f"PHASE1_CONTEXT_HMAC_INVALID: {rerr}"
     return ctx_doc, st_ctx_h, None
-
 
 def cmd_prepare(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     sid = _validate_stage(args.stage_id)
@@ -144,81 +104,63 @@ def cmd_prepare(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     state_dir = Path(args.state_dir).resolve()
     if serr := validate_state_dir(state_dir):
         return 1, {"error": serr}
+    min_tier = (getattr(args, "min_maker_checker_tier", "") or "").strip().upper() or None
+    mc = evaluate_maker_checker_assurance(state_dir, b, v, phase="prepare", min_tier_override=min_tier)
+    if not mc["passed"]:
+        return 1, {"error": mc["error"], "stage_id": sid, "maker_checker_assurance": mc}
     acc_p = Path(args.acc_file).resolve()
     if not acc_p.is_file():
         return 1, {"error": f"ACC_FILE_NOT_FOUND: {acc_p}"}
-    hits = _scan_file_secrets(acc_p)
-    if hits:
+    if hits := _scan_file_secrets(acc_p):
         return 1, {"error": "SECRET_LEAK_IN_ACC_FILE", "kinds": hits, "acc_file": str(acc_p)}
     acc_text = read_text_with_bom(acc_p) or ""
-    locked_acc = sorted(set(ACC_FIND_RE.findall(acc_text)))
+    locked_acc = _visual_audit.extract_locked_acc_ids(acc_text)
     if not locked_acc:
         return 1, {"error": "NO_ACC_IDS_FOUND: acc-file must contain at least one locked ACC-* identifier"}
     visual_acc = _visual_audit.extract_visual_acc_ids(acc_text)
-    ctx_p = state_dir / "verify" / sid / "phase1-context.json"
+    visual_ref_acc = _visual_audit.extract_visual_reference_acc_ids(acc_text)
+    acc_sha = file_sha256(acc_p)
+    rnum, paths, resume_info = _verify_resume.allocate_or_resume_round(state_dir, sid, target_commit_sha=tsha, acc_sha=acc_sha)
+    iso = _verify_resume.record_prepared_progress(state_dir, sid, rnum, commit_sha=tsha, acc_sha=acc_sha)
     body: Dict[str, Any] = {
-        "schema_version": "2.2",
-        "phase": "phase1_blind",
-        "stage_id": sid,
-        "prepared_at_utc": utc_now_iso(),
-        "maker_checker_verified": True,
-        "builder_session": b,
-        "verifier_session": v,
-        "target_ref": args.target_ref.strip(),
-        "acc_source_sha256": file_sha256(acc_p),
-        "locked_acc_ids": locked_acc,
-        "visual_acc_ids": visual_acc,
-        "locked_acc_content": acc_text,
-        "blind_isolation_verified": True,
+        "schema_version": "2.3", "phase": "phase1_blind", "stage_id": sid, "round": rnum,
+        "prepared_at_utc": utc_now_iso(), "maker_checker_verified": True, "builder_session": b, "verifier_session": v,
+        "assurance_tier": mc["assurance_tier"], "assurance_label": mc["assurance_label"], "maker_checker_assurance": mc,
+        "target_ref": args.target_ref.strip(), "acc_source_sha256": acc_sha, "locked_acc_ids": locked_acc,
+        "visual_acc_ids": visual_acc, "visual_reference_acc_ids": visual_ref_acc, "locked_acc_content": acc_text,
+        "blind_isolation_verified": True, "display_isolation": iso,
         "withheld_artifacts": ["builder_logs", "build_handoff", "review_handoff", "builder_narrative"],
     }
     if tsha:
         body["target_commit_sha"] = tsha
-    rsnap = (getattr(args, "repo_snapshot_sha", "") or "").strip().lower()
-    if rsnap:
+    if rsnap := (getattr(args, "repo_snapshot_sha", "") or "").strip().lower():
         if not SHA256_HEX_RE.match(rsnap):
             return 1, {"error": f"INVALID_REPO_SNAPSHOT_SHA: '{rsnap}' must be 64 hex chars"}
         body["repo_snapshot_sha"] = rsnap
-    ctx_h = canonical_sha256(body)
-    atomic_write_json(ctx_p, {**body, "context_hash": ctx_h}, secret_policy="reject")
+    signed_ctx = {**body, "hmac_signed": True, "receipt_hmac": sign_record(body, state_dir)}
+    ctx_h = canonical_sha256(signed_ctx)
+    atomic_write_json(paths["ctx"], {**signed_ctx, "context_hash": ctx_h}, secret_policy="reject")
+    _verify_resume.update_round_entry(state_dir, sid, rnum, status="prepared", commit_sha=tsha, display_isolation=iso)
     res: Dict[str, Any] = {
-        "stage_id": sid, "blind_isolation_verified": True, "maker_checker_verified": True,
-        "locked_acc_ids": locked_acc, "visual_acc_ids": visual_acc, "context_path": str(ctx_p), "context_hash": ctx_h,
+        "stage_id": sid, "round": rnum, "resumed": bool(resume_info),
+        "blind_isolation_verified": True, "maker_checker_verified": True,
+        "assurance_tier": mc["assurance_tier"], "assurance_label": mc["assurance_label"], "maker_checker_assurance": mc,
+        "locked_acc_ids": locked_acc, "visual_acc_ids": visual_acc, "visual_reference_acc_ids": visual_ref_acc,
+        "display_isolation": iso, "context_path": str(paths["ctx"]), "context_hash": ctx_h,
     }
     if tsha:
         res["target_commit_sha"] = tsha
+    if resume_info:
+        res["valid_evidence"] = resume_info.get("valid_evidence", {})
+        res["re_capture_required_acc_ids"] = resume_info.get("re_capture_required_acc_ids", [])
     return 0, res
 
-
-def cmd_seal(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
-    sid = _validate_stage(args.stage_id)
-    tested = list(dict.fromkeys(x.strip() for x in (args.tested_acc or "").split(",") if x.strip()))
-    if not tested or any(not ACC_ID_RE.match(a) for a in tested):
-        raise ValueError("INVALID_OR_EMPTY_TESTED_ACC: require comma-separated ACC-* IDs")
-    state_dir = Path(args.state_dir).resolve()
-    if serr := validate_state_dir(state_dir):
-        return 1, {"error": serr}
-    ev_dir = Path(args.evidence_dir).resolve()
-    if any(redact_secrets(val)[1] for val in (sid, str(ev_dir))):
-        return 1, {"error": "SECRET_LEAK_IN_METADATA: secrets detected in stage_id or evidence_dir path (LAW-03.1)"}
-    seal_p = (state_dir / "evidence" / sid / "phase1-seal.json").resolve()
-    if seal_p.exists():
-        return 1, {"error": f"SEAL_ALREADY_EXISTS: Phase 1 seal is immutable at {seal_p}"}
-    ctx_doc, st_ctx_h, cerr = _load_verified_context(state_dir / "verify" / sid / "phase1-context.json")
-    if cerr or ctx_doc is None or st_ctx_h is None:
-        return 1, {"error": cerr or "PHASE1_NOT_PREPARED"}
-    if serr := _verify_repo_snapshot(ctx_doc, args):
-        return 1, {"error": serr, "stage_id": sid}
-    locked_acc = ctx_doc.get("locked_acc_ids")
-    if not isinstance(locked_acc, list) or not locked_acc:
-        return 1, {"error": "INVALID_PHASE1_CONTEXT: locked_acc_ids missing or empty"}
-    missing_acc = sorted(set(locked_acc) - set(tested))
-    if missing_acc:
-        return 1, {"error": "MISSING_LOCKED_ACC: --tested-acc must cover every locked ACC-* ID", "missing_acc_ids": missing_acc, "locked_acc_ids": sorted(set(locked_acc))}
-    if not ev_dir.is_dir():
-        return 1, {"error": f"EVIDENCE_DIR_NOT_FOUND: {ev_dir}"}
+def _collect_seal_evidence(ev_dir: Path, seal_p: Path, tested: List[str]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     ev_files, ev_refs, leaks = [], [], []
-    candidates = sorted(p for p in ev_dir.rglob("*") if p.is_file() and p.resolve() != seal_p)
+    candidates = sorted(
+        p for p in ev_dir.rglob("*")
+        if p.is_file() and not p.is_symlink() and p.resolve() != seal_p and p.relative_to(ev_dir).as_posix() != "capture-manifest.json"
+    )
     for idx, fp in enumerate(candidates):
         rel = fp.relative_to(ev_dir)
         hits = list(dict.fromkeys(_scan_file_secrets(fp) + [h["kind"] for h in redact_secrets(rel.as_posix())[1]]))
@@ -228,43 +170,114 @@ def cmd_seal(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         dig, kind = file_sha256(fp), _infer_kind(rel)
         ev_files.append({"rel_path": rel.as_posix(), "size_bytes": fp.stat().st_size, "sha256": dig, "kind": kind, "secret_scanned": True})
         ev_refs.append({"subject_id": tested[idx % len(tested)], "kind": kind, "path": rel.as_posix()[:260], "sha256": dig, "secret_scanned": True})
+    return ev_files, ev_refs, leaks
+
+def _write_phase1_seal(
+    *, state_dir: Path, sid: str, rnum: int, seal_p: Path, ev_dir: Path, st_ctx_h: str, ctx_doc: Dict[str, Any],
+    verdict: str, tested: List[str], ev_files: List[Dict[str, Any]], ev_refs: List[Dict[str, Any]],
+    vis_res: Optional[Dict[str, Any]], mc: Dict[str, Any], tsha: str, verifier_session: str = "",
+) -> Tuple[int, Dict[str, Any]]:
+    sealed_ts = utc_now_iso()
+    body: Dict[str, Any] = {
+        "schema_version": "2.3", "handoff_type": "verify_phase1_seal", "stage_id": sid, "round": rnum,
+        "sealed_at_utc": sealed_ts, "phase1_context_hash": st_ctx_h, "evidence_dir": str(ev_dir),
+        "evidence_files": ev_files, "evidence_refs": ev_refs,
+        "payload": {"verdict": verdict, "tested_acc_ids": tested, "blind_isolation_verified": True},
+    }
+    if mc.get("passed"):
+        body.update({"maker_checker_verified": True, "assurance_tier": mc["assurance_tier"], "assurance_label": mc["assurance_label"], "maker_checker_assurance": mc})
+    if isinstance(ctx_doc.get("display_isolation"), dict):
+        body["display_isolation"] = ctx_doc["display_isolation"]
+    if vis_res is not None:
+        body["payload"]["visual_audit"] = {
+            "visual_acc_ids": vis_res["visual_acc_ids"], "visual_reference_acc_ids": vis_res.get("visual_reference_acc_ids", []),
+            "audits_verified": vis_res["audits_verified"], "validated_images": len(vis_res["validated_images"]),
+            "reference_parity_checked": int(vis_res.get("reference_parity_checked", 0)),
+        }
+    if verifier_session:
+        body["verifier_session"] = verifier_session
+    if tsha:
+        body["target_commit_sha"] = tsha
+    r_hmac = sign_record(body, state_dir)
+    signed_body = {**body, "hmac_signed": True, "receipt_hmac": r_hmac}
+    s_hash, key = canonical_sha256(signed_body), _load_seal_key()
+    s_hmac = hmac_sha256_hex(signed_body, key) if key else None
+    if not write_exclusive_json(seal_p, {**signed_body, "seal_hash": s_hash, **({"seal_hmac": s_hmac} if s_hmac else {})}, secret_policy="reject"):
+        return 1, {"error": f"SEAL_ALREADY_EXISTS: Phase 1 seal is immutable at {seal_p}", "round": rnum}
+    st_lbl = "quarantined_fraud" if verdict == "quarantined_fraud" else "sealed"
+    _verify_resume.update_round_entry(state_dir, sid, rnum, status=st_lbl, verdict=verdict, commit_sha=tsha, seal_hash=s_hash, sealed_at_utc=sealed_ts)
+    _verify_resume.mark_progress_sealed(state_dir, sid, rnum, verdict=verdict, commit_sha=tsha, acc_sha=str(ctx_doc.get("acc_source_sha256") or ""))
+    out: Dict[str, Any] = {
+        "stage_id": sid, "round": rnum, "verdict": verdict, "tested_acc_ids": tested, "evidence_count": len(ev_files),
+        "seal_hash": s_hash, "hmac_signed": True, "receipt_hmac": r_hmac, "seal_path": str(seal_p),
+        **({"seal_hmac": s_hmac} if s_hmac else {}),
+        **({"visual_audit": body["payload"]["visual_audit"]} if vis_res is not None else {}),
+        **({"verifier_session": verifier_session} if verifier_session else {}),
+        **({"maker_checker_verified": True, "assurance_tier": mc["assurance_tier"], "assurance_label": mc["assurance_label"], "maker_checker_assurance": mc} if mc.get("passed") else {}),
+    }
+    return (2 if verdict == "quarantined_fraud" else 0), out
+
+def cmd_seal(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
+    sid = _validate_stage(args.stage_id)
+    tested = list(dict.fromkeys(x.strip() for x in (args.tested_acc or "").split(",") if x.strip()))
+    if not tested or any(not ACC_ID_RE.match(a) for a in tested):
+        raise ValueError("INVALID_OR_EMPTY_TESTED_ACC: require comma-separated ACC-* IDs")
+    state_dir = Path(args.state_dir).resolve()
+    if serr := validate_state_dir(state_dir):
+        return 1, {"error": serr}
+    raw_ev_dir = Path(args.evidence_dir)
+    ev_dir = raw_ev_dir.resolve()
+    if any(redact_secrets(val)[1] for val in (sid, str(ev_dir))):
+        return 1, {"error": "SECRET_LEAK_IN_METADATA: secrets detected in stage_id or evidence_dir path (LAW-03.1)"}
+    rnum, paths = _verify_resume.resolve_round_for_seal(state_dir, sid, getattr(args, "round", 0) or None)
+    seal_p = paths["seal"].resolve()
+    if seal_p.exists():
+        return 1, {"error": f"SEAL_ALREADY_EXISTS: Phase 1 seal is immutable at {seal_p}", "round": rnum}
+    ctx_doc, st_ctx_h, cerr = _load_verified_context(paths["ctx"], state_dir)
+    if cerr or ctx_doc is None or st_ctx_h is None:
+        return 1, {"error": cerr or "PHASE1_NOT_PREPARED"}
+    if serr := _verify_repo_snapshot(ctx_doc, args):
+        return 1, {"error": serr, "stage_id": sid}
+    min_tier = (getattr(args, "min_maker_checker_tier", "") or "").strip().upper() or None
+    prep_tier = str(ctx_doc.get("assurance_tier") or "").strip() or None
+    maker_s = str(ctx_doc.get("builder_session") or "").strip()
+    checker_s = (getattr(args, "verifier_session", "") or "").strip() or str(ctx_doc.get("verifier_session") or "").strip()
+    mc = evaluate_maker_checker_assurance(state_dir, maker_s, checker_s, phase="seal", min_tier_override=min_tier, prepared_assurance_tier=prep_tier)
+    if args.verdict != "quarantined_fraud" and not mc["passed"]:
+        return 1, {"error": mc["error"], "stage_id": sid, "maker_checker_assurance": mc}
+    locked_acc = ctx_doc.get("locked_acc_ids")
+    if not isinstance(locked_acc, list) or not locked_acc:
+        return 1, {"error": "INVALID_PHASE1_CONTEXT: locked_acc_ids missing or empty"}
+    if missing_acc := sorted(set(locked_acc) - set(tested)):
+        return 1, {"error": "MISSING_LOCKED_ACC: --tested-acc must cover every locked ACC-* ID", "missing_acc_ids": missing_acc, "locked_acc_ids": sorted(set(locked_acc))}
+    if raw_ev_dir.is_symlink():
+        return 1, {"error": f"EVIDENCE_OUTSIDE_DIR_FORBIDDEN: symlink evidence_dir '{raw_ev_dir}'", "stage_id": sid, "round": rnum}
+    if not ev_dir.is_dir():
+        return 1, {"error": f"EVIDENCE_DIR_NOT_FOUND: {ev_dir}"}
+    if merr := _verify_resume.validate_staging_evidence_manifest(raw_ev_dir, state_dir, sid, rnum, seal_p):
+        return 1, {"error": merr, "stage_id": sid, "round": rnum}
+    ev_files, ev_refs, leaks = _collect_seal_evidence(ev_dir, seal_p, tested)
     if leaks:
         return 1, {"error": "SECRET_LEAK_BLOCKED: secrets detected in evidence directory (LAW-03.1)", "stage_id": sid, "leaks": leaks}
     if not ev_files:
         return 1, {"error": f"EMPTY_EVIDENCE_DIR: no evidence files found in {ev_dir}"}
-    vis_acc = ctx_doc.get("visual_acc_ids")
-    vis_res = _visual_audit.validate_visual_evidence(ev_dir, vis_acc, args.verdict) if isinstance(vis_acc, list) and vis_acc else None
+    vis_acc = ctx_doc.get("visual_acc_ids") if isinstance(ctx_doc.get("visual_acc_ids"), list) else []
+    vis_ref_acc = ctx_doc.get("visual_reference_acc_ids") if isinstance(ctx_doc.get("visual_reference_acc_ids"), list) else []
+    vis_res = _visual_audit.validate_visual_evidence(ev_dir, vis_acc, args.verdict, visual_reference_acc_ids=vis_ref_acc) if (args.verdict != "quarantined_fraud" and (vis_acc or vis_ref_acc)) else None
     if vis_res is not None and not vis_res["passed"]:
         return 1, {"stage_id": sid, **vis_res}
     tsha = str(ctx_doc.get("target_commit_sha") or "").strip()
     if tsha and not COMMIT_SHA_RE.match(tsha):
         return 1, {"error": f"INVALID_TARGET_COMMIT_SHA: '{tsha}' must be 7-64 hex characters"}
-    body: Dict[str, Any] = {
-        "schema_version": "2.2", "handoff_type": "verify_phase1_seal", "stage_id": sid,
-        "sealed_at_utc": utc_now_iso(), "phase1_context_hash": st_ctx_h, "evidence_dir": str(ev_dir),
-        "evidence_files": ev_files, "evidence_refs": ev_refs,
-        "payload": {"verdict": args.verdict, "tested_acc_ids": tested, "blind_isolation_verified": True},
-    }
-    if vis_res is not None:
-        body["payload"]["visual_audit"] = {"visual_acc_ids": vis_res["visual_acc_ids"], "audits_verified": vis_res["audits_verified"], "validated_images": len(vis_res["validated_images"])}
-    if tsha:
-        body["target_commit_sha"] = tsha
-    s_hash, key = canonical_sha256(body), _load_seal_key()
-    s_hmac = hmac_sha256_hex(body, key) if key else None
-    if not write_exclusive_json(seal_p, {**body, "seal_hash": s_hash, **({"seal_hmac": s_hmac} if s_hmac else {})}, secret_policy="reject"):
-        return 1, {"error": f"SEAL_ALREADY_EXISTS: Phase 1 seal is immutable at {seal_p}"}
-    out: Dict[str, Any] = {
-        "stage_id": sid, "verdict": args.verdict, "tested_acc_ids": tested, "evidence_count": len(ev_files),
-        "seal_hash": s_hash, "hmac_signed": bool(s_hmac), "seal_path": str(seal_p),
-        **({"seal_hmac": s_hmac} if s_hmac else {}),
-        **({"visual_audit": body["payload"]["visual_audit"]} if vis_res is not None else {}),
-    }
-    return 0, out
-
+    return _write_phase1_seal(
+        state_dir=state_dir, sid=sid, rnum=rnum, seal_p=seal_p, ev_dir=ev_dir, st_ctx_h=st_ctx_h, ctx_doc=ctx_doc,
+        verdict=args.verdict, tested=tested, ev_files=ev_files, ev_refs=ev_refs, vis_res=vis_res, mc=mc, tsha=tsha, verifier_session=checker_s,
+    )
 
 def cmd_verify_seal(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     sid, state_dir = _validate_stage(args.stage_id), Path(args.state_dir).resolve()
-    seal_p = (state_dir / "evidence" / sid / "phase1-seal.json").resolve()
+    rnum, paths = _verify_resume.resolve_round_for_verify(state_dir, sid, getattr(args, "round", 0) or None, args.expected_seal_hash or "")
+    seal_p = paths["seal"].resolve()
     if not seal_p.is_file():
         return 1, {"verified": False, "error": f"SEAL_NOT_FOUND: {seal_p}"}
     try:
@@ -287,62 +300,56 @@ def cmd_verify_seal(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         return 1, {"verified": False, "error": "SEAL_HMAC_MISSING"}
     if st_hmac and not key:
         return 1, {"verified": False, "error": "SEAL_SIGNING_KEY_MISSING"}
-    hmac_ok = False
-    if key and st_hmac:
-        if not hmac.compare_digest(st_hmac, hmac_sha256_hex(body, key)):
-            return 1, {"verified": False, "error": "SEAL_HMAC_MISMATCH"}
-        hmac_ok = True
-    ctx_p = state_dir / "verify" / sid / "phase1-context.json"
-    if not ctx_p.is_file():
-        return 1, {"verified": False, "error": f"PHASE1_CONTEXT_MISSING: {ctx_p}"}
-    try:
-        ctx_doc = json.loads(ctx_p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return 1, {"verified": False, "error": f"CORRUPT_PHASE1_CONTEXT: {exc}"}
-    if not isinstance(ctx_doc, dict):
-        return 1, {"verified": False, "error": "CORRUPT_PHASE1_CONTEXT: expected JSON object"}
-    ctx_body = {k: v for k, v in ctx_doc.items() if k != "context_hash"}
-    if not hmac.compare_digest(doc.get("phase1_context_hash", ""), canonical_sha256(ctx_body)):
+    if key and st_hmac and not hmac.compare_digest(st_hmac, hmac_sha256_hex(body, key)):
+        return 1, {"verified": False, "error": "SEAL_HMAC_MISMATCH"}
+    rok, rerr = verify_record_hmac(body, state_dir, sig_field="receipt_hmac")
+    if not rok:
+        return 1, {"verified": False, "error": f"SEAL_HMAC_MISSING_OR_INVALID: {rerr}"}
+    ctx_doc, st_ctx_h, cerr = _load_verified_context(paths["ctx"], state_dir)
+    if cerr or ctx_doc is None or st_ctx_h is None:
+        return 1, {"verified": False, "error": cerr or f"PHASE1_CONTEXT_MISSING: {paths['ctx']}"}
+    if not hmac.compare_digest(doc.get("phase1_context_hash", ""), st_ctx_h):
         return 1, {"verified": False, "error": "PHASE1_CONTEXT_HASH_MISMATCH"}
     ev_dir = Path(doc.get("evidence_dir", "")).resolve()
     if not ev_dir.is_dir():
         return 1, {"verified": False, "error": f"EVIDENCE_DIR_MISSING: {ev_dir}"}
+    if any(p.is_symlink() for p in ev_dir.rglob("*")):
+        return 1, {"verified": False, "error": "EVIDENCE_TAMPER_DETECTED: symlink found in evidence_dir (EVIDENCE_OUTSIDE_DIR_FORBIDDEN)"}
     rec = {x["rel_path"]: x for x in doc.get("evidence_files", [])}
-    act = {p.relative_to(ev_dir).as_posix(): p for p in sorted(ev_dir.rglob("*")) if p.is_file() and p.resolve() != seal_p}
+    act = {
+        p.relative_to(ev_dir).as_posix(): p for p in sorted(ev_dir.rglob("*"))
+        if p.is_file() and not p.is_symlink() and p.resolve() != seal_p
+        and (p.relative_to(ev_dir).as_posix() != "capture-manifest.json" or "capture-manifest.json" in rec)
+    }
     miss, unexp = sorted(set(rec) - set(act)), sorted(set(act) - set(rec))
-    tamp = sorted(
-        r for r, it in rec.items()
-        if r in act and (act[r].stat().st_size != it["size_bytes"] or not hmac.compare_digest(file_sha256(act[r]), it["sha256"]))
-    )
+    tamp = sorted(r for r, it in rec.items() if r in act and (act[r].stat().st_size != it["size_bytes"] or not hmac.compare_digest(file_sha256(act[r]), it["sha256"])))
     if miss or unexp or tamp:
         return 1, {"verified": False, "error": "EVIDENCE_TAMPER_DETECTED", "missing_files": miss, "unexpected_files": unexp, "tampered_files": tamp}
     res: Dict[str, Any] = {
-        "verified": True, "stage_id": sid, "verdict": doc["payload"]["verdict"],
-        "seal_hash": st_hash, "hmac_verified": hmac_ok, "evidence_files_verified": len(rec),
+        "verified": True, "stage_id": sid, "round": rnum, "verdict": doc["payload"]["verdict"],
+        "seal_hash": st_hash, "seal_path": str(seal_p), "hmac_verified": True, "evidence_files_verified": len(rec),
     }
     if doc.get("target_commit_sha"):
         res["target_commit_sha"] = doc["target_commit_sha"]
     return 0, res
 
-
 def main() -> int:
     ap = argparse.ArgumentParser(description="1GOV Phase 1 Blind Verification & SHA-256 Sealer", allow_abbrev=False)
     sub = ap.add_subparsers(dest="command", required=True)
     jf = ("--json", {"action": "store_true", "dest": "as_json"})
-    prep_req = tuple((f, {"required": True}) for f in (
-        "--state-dir", "--stage-id", "--acc-file", "--target-ref", "--builder-session", "--verifier-session"
-    ))
+    prep_req = tuple((f, {"required": True}) for f in ("--state-dir", "--stage-id", "--acc-file", "--target-ref", "--builder-session", "--verifier-session"))
     specs = {
-        "prepare": (*prep_req, ("--target-commit-sha", {"default": ""}), ("--repo-snapshot-sha", {"default": ""}), jf),
+        "prepare": (*prep_req, ("--target-commit-sha", {"default": ""}), ("--repo-snapshot-sha", {"default": ""}), ("--min-maker-checker-tier", {"default": ""}), jf),
         "seal": (
             ("--state-dir", {"required": True}), ("--stage-id", {"required": True}),
-            ("--verdict", {"required": True, "choices": ("pass", "fail")}),
+            ("--verdict", {"required": True, "choices": ("pass", "fail", "quarantined_fraud")}),
             ("--evidence-dir", {"required": True}), ("--tested-acc", {"required": True}),
-            ("--repo-snapshot-sha", {"default": ""}), ("--repo", {"default": ""}), jf,
+            ("--round", {"type": int, "default": 0}), ("--repo-snapshot-sha", {"default": ""}), ("--repo", {"default": ""}),
+            ("--min-maker-checker-tier", {"default": ""}), ("--verifier-session", {"default": ""}), jf,
         ),
         "verify-seal": (
             ("--state-dir", {"required": True}), ("--stage-id", {"required": True}),
-            ("--expected-seal-hash", {"default": ""}), jf,
+            ("--round", {"type": int, "default": 0}), ("--expected-seal-hash", {"default": ""}), jf,
         ),
     }
     for name, fls in specs.items():

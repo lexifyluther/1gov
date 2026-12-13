@@ -1,4 +1,4 @@
-schema_version: "2.2"
+schema_version: "2.3"
 workflow_id: "stage1/plan"
 stage: "stage1_sdd"
 title: "Đặc tả SDD Cuốn Chiếu Theo Chặng (REQ -> [V0] -> DES -> [V0] -> TASK & Contracts -> [V0])"
@@ -65,7 +65,7 @@ steps:
   - step_id: "gate_v0_requirements"
     kind: "deterministic"
     title: "Cổng V0 (1/3): Chạy sdd-trace-check đóng gói sẵn kiểm REQ-*, bắt buộc dùng skill lõi & quét bí mật"
-    layer5_command: "1gov gate run --rigor V0 --phase requirements --verify-mandatory-skills"
+    layer5_command: "1gov gate run --rigor V0 --phase requirements --strict-quality --verify-mandatory-skills"
     handoff_type: "plan_packet"
     mandatory_internal_skills:
       - skill_id: "1gov-plan"
@@ -97,7 +97,7 @@ steps:
   - step_id: "gate_v0_design_and_formal_labels"
     kind: "deterministic"
     title: "Cổng V0 (2/3): Kiểm 100% REQ->DES, áp cứng nhãn V3/V4 trên đường dẫn thiết kế & phân cỡ sơ bộ"
-    layer5_command: "1gov gate run --rigor V0 --phase design --resolve-formal-labels --classify-risk --verify-mandatory-skills"
+    layer5_command: "1gov gate run --rigor V0 --phase design --resolve-formal-labels --classify-risk --strict-quality --verify-mandatory-skills"
     handoff_type: "plan_packet"
     mandatory_internal_skills:
       - skill_id: "1gov-plan"
@@ -122,13 +122,13 @@ steps:
   - step_id: "gate_v0_tasks_and_contracts"
     kind: "deterministic"
     title: "Cổng V0 (3/3): Kiểm 100% REQ->DES->TASK->ACC, hợp đồng song song, sinh INDEX, đồng bộ tiến độ & quét bí mật"
-    layer5_command: "1gov gate run --rigor V0 --phase tasks --check-traceability --check-parallel-contracts --build-index --verify-mandatory-skills"
+    layer5_command: "1gov gate run --rigor V0 --phase tasks --check-traceability --check-parallel-contracts --build-index --strict-quality --verify-mandatory-skills"
     handoff_type: "plan_packet"
     mandatory_internal_skills:
       - skill_id: "1gov-plan"
         asset_ref: "skills/1gov-plan/scripts/sdd-trace-check.py"
         enforcement: "layer5_auto_run"
-    gates: ["v0-mandatory-skill-usage", "v0-sdd-traceability", "v0-parallel-contract-schema", "v0-policy-v3-v4-label-lock", "v0-capsule-and-index-guard", "v0-handoff-schema-guard", "v0-progress-table-sync", "v1-secret-and-spdx-scan"]
+    gates: ["v0-mandatory-skill-usage", "v0-sdd-traceability", "v0-parallel-contract-schema", "v0-policy-v3-v4-label-lock", "v0-capsule-and-index-guard", "v0-handoff-schema-guard", "v0-progress-table-sync", "v1-secret-and-spdx-scan", "v0-four-tier-prevention-gate"]
     on_fail: "block_step"
 
   - step_id: "optional_v3_v4_spec_check"
@@ -179,6 +179,7 @@ steps:
     gates: ["v0-mandatory-skill-usage", "v0-handoff-schema-guard", "guard-lifecycle-breaker", "guard-state-checkpoint"]
     on_outcome:
       approved: "continue"
+      approved_with_residual_waiver: "continue"
       rejected_technical: "block_step"
       route_to_inbox: "route_to_inbox"
       ask_owner: "ask_owner"

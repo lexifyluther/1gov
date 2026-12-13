@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://1gov.dev/schemas/policy.schema.json",
-  "title": "1GOV Project Policy Configuration Schema (.1gov/policy.yaml, v2.2)",
-  "description": "Per-project configurable thresholds, autonomy mode, protected zones, model tier mapping, hardware floors, and ecosystem permissions for 1GOV v2.2.",
+  "title": "1GOV Project Policy Configuration Schema (.1gov/policy.yaml, v2.3)",
+  "description": "Per-project configurable thresholds, autonomy mode, protected zones, model tier mapping, hardware floors, and ecosystem permissions for 1GOV v2.3.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -23,35 +23,79 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "pattern": "^\\d+\\.\\d+(\\.\\d+)?$"
+      "enum": [
+        "2.2",
+        "2.3"
+      ]
     },
     "autonomy": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["mode", "macro_convergence_every_stages", "auto_restore_tag_on_boundary"],
+      "required": [
+        "mode",
+        "macro_convergence_every_stages",
+        "auto_restore_tag_on_boundary"
+      ],
       "properties": {
-        "mode": { "type": "string", "enum": ["A1", "A2", "A3", "A4"] },
-        "macro_convergence_every_stages": { "type": "integer", "minimum": 1, "maximum": 20 },
-        "auto_restore_tag_on_boundary": { "type": "boolean" }
+        "mode": {
+          "type": "string",
+          "enum": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ]
+        },
+        "macro_convergence_every_stages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "auto_restore_tag_on_boundary": {
+          "type": "boolean"
+        }
       }
     },
     "models": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tiers", "escalate_tier_on_debug", "arbitrator_tier_a4"],
+      "required": [
+        "tiers",
+        "escalate_tier_on_debug",
+        "arbitrator_tier_a4"
+      ],
       "properties": {
         "tiers": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["fast", "standard", "deep"],
+          "required": [
+            "fast",
+            "standard",
+            "deep"
+          ],
           "properties": {
-            "fast": { "$ref": "#/$defs/modelBinding" },
-            "standard": { "$ref": "#/$defs/modelBinding" },
-            "deep": { "$ref": "#/$defs/modelBinding" }
+            "fast": {
+              "$ref": "#/$defs/modelBinding"
+            },
+            "standard": {
+              "$ref": "#/$defs/modelBinding"
+            },
+            "deep": {
+              "$ref": "#/$defs/modelBinding"
+            }
           }
         },
-        "escalate_tier_on_debug": { "type": "string", "enum": ["standard", "deep"] },
-        "arbitrator_tier_a4": { "type": "string", "const": "deep" }
+        "escalate_tier_on_debug": {
+          "type": "string",
+          "enum": [
+            "standard",
+            "deep"
+          ]
+        },
+        "arbitrator_tier_a4": {
+          "type": "string",
+          "const": "deep"
+        }
       }
     },
     "budgets": {
@@ -69,23 +113,91 @@
         "tier_multipliers"
       ],
       "properties": {
-        "max_tokens_per_task": { "type": "integer", "minimum": 10000, "maximum": 5000000 },
-        "max_cost_usd_per_session": { "type": "number", "minimum": 0.5, "maximum": 10000 },
-        "max_wall_minutes_per_task": { "type": "integer", "minimum": 5, "maximum": 1440 },
-        "max_tool_steps_per_task": { "type": "integer", "minimum": 10, "maximum": 1000 },
-        "max_tech_retries": { "type": "integer", "minimum": 1, "maximum": 5 },
-        "max_infra_retries": { "type": "integer", "minimum": 1, "maximum": 10 },
-        "infra_backoff_initial_sec": { "type": "integer", "minimum": 1, "maximum": 120 },
-        "task_cost_share": { "type": "number", "minimum": 0.1, "maximum": 0.45 },
+        "max_tokens_per_task": {
+          "type": "integer",
+          "minimum": 10000,
+          "maximum": 5000000
+        },
+        "max_cost_usd_per_session": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 10000
+        },
+        "max_wall_minutes_per_task": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 1440
+        },
+        "max_tool_steps_per_task": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 1000
+        },
+        "max_tech_retries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "max_infra_retries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "infra_backoff_initial_sec": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "task_cost_share": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 0.45
+        },
         "tier_multipliers": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["S", "M", "L"],
+          "required": [
+            "S",
+            "M",
+            "L"
+          ],
           "properties": {
-            "S": { "type": "number", "minimum": 0.1, "maximum": 0.75 },
-            "M": { "type": "number", "minimum": 0.35, "maximum": 1.0 },
-            "L": { "type": "number", "minimum": 1.0, "maximum": 1.0 }
+            "S": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 0.75
+            },
+            "M": {
+              "type": "number",
+              "minimum": 0.35,
+              "maximum": 1.0
+            },
+            "L": {
+              "type": "number",
+              "minimum": 1.0,
+              "maximum": 1.0
+            }
           }
+        },
+        "max_review_rounds_per_subsystem": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 6
+        },
+        "saturation_residual_round_threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "estimated_usd_per_1k_tokens": {
+          "type": "number",
+          "minimum": 0.0001,
+          "maximum": 0.5
+        },
+        "hard_minutes_extended_max": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 1440
         }
       }
     },
@@ -102,13 +214,59 @@
         "handoff_summary_max_chars"
       ],
       "properties": {
-        "bound_agent_prompt_max_lines": { "type": "integer", "minimum": 30, "maximum": 300 },
-        "skill_md_max_lines": { "type": "integer", "minimum": 20, "maximum": 150 },
-        "cli_root_instruction_max_lines": { "type": "integer", "minimum": 20, "maximum": 200 },
-        "context_capsule_max_tokens": { "type": "integer", "minimum": 2000, "maximum": 200000 },
-        "index_sharding_min_lines": { "type": "integer", "minimum": 100, "maximum": 2000 },
-        "trap_memory_max_injected": { "type": "integer", "minimum": 1, "maximum": 20 },
-        "handoff_summary_max_chars": { "type": "integer", "minimum": 60, "maximum": 500 }
+        "bound_agent_prompt_max_lines": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 300
+        },
+        "skill_md_max_lines": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 150
+        },
+        "cli_root_instruction_max_lines": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 200
+        },
+        "context_capsule_max_tokens": {
+          "type": "integer",
+          "minimum": 2000,
+          "maximum": 200000
+        },
+        "index_sharding_min_lines": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 2000
+        },
+        "trap_memory_max_injected": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "handoff_summary_max_chars": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 500
+        },
+        "max_clauses_per_req": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 25
+        },
+        "max_reqs_per_task": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "max_write_files_per_task": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "allow_multi_milestone_stage_spec": {
+          "type": "boolean"
+        }
       }
     },
     "risk_tiers": {
@@ -126,15 +284,45 @@
         "v4_formal_proof_paths"
       ],
       "properties": {
-        "tier_s_max_files": { "type": "integer", "minimum": 1, "maximum": 10 },
-        "tier_s_max_gross_churn_lines": { "type": "integer", "minimum": 10, "maximum": 300 },
-        "tier_m_max_files": { "type": "integer", "minimum": 2, "maximum": 100 },
-        "tier_m_max_gross_churn_lines": { "type": "integer", "minimum": 50, "maximum": 5000 },
-        "anti_salami_max_consecutive_s": { "type": "integer", "minimum": 2, "maximum": 15 },
-        "anti_salami_cumulative_churn_lines": { "type": "integer", "minimum": 50, "maximum": 2000 },
-        "protected_zones": { "$ref": "#/$defs/globList" },
-        "v3_model_check_paths": { "$ref": "#/$defs/globList" },
-        "v4_formal_proof_paths": { "$ref": "#/$defs/globList" }
+        "tier_s_max_files": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "tier_s_max_gross_churn_lines": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 300
+        },
+        "tier_m_max_files": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 100
+        },
+        "tier_m_max_gross_churn_lines": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 5000
+        },
+        "anti_salami_max_consecutive_s": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 15
+        },
+        "anti_salami_cumulative_churn_lines": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 2000
+        },
+        "protected_zones": {
+          "$ref": "#/$defs/globList"
+        },
+        "v3_model_check_paths": {
+          "$ref": "#/$defs/globList"
+        },
+        "v4_formal_proof_paths": {
+          "$ref": "#/$defs/globList"
+        }
       }
     },
     "code_quality": {
@@ -148,13 +336,29 @@
         "live_code_map_refresh"
       ],
       "properties": {
-        "new_file_max_lines": { "type": "integer", "minimum": 100, "maximum": 2000 },
-        "new_function_max_lines": { "type": "integer", "minimum": 20, "maximum": 300 },
-        "brownfield_baseline_mode": { "type": "boolean" },
-        "require_characterization_test_for_legacy": { "type": "boolean" },
+        "new_file_max_lines": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 2000
+        },
+        "new_function_max_lines": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 300
+        },
+        "brownfield_baseline_mode": {
+          "type": "boolean"
+        },
+        "require_characterization_test_for_legacy": {
+          "type": "boolean"
+        },
         "live_code_map_refresh": {
           "type": "string",
-          "enum": ["incremental_per_commit", "incremental_per_stage", "on_demand"]
+          "enum": [
+            "incremental_per_commit",
+            "incremental_per_stage",
+            "on_demand"
+          ]
         }
       }
     },
@@ -168,12 +372,33 @@
         "local_waiver_signing"
       ],
       "properties": {
-        "secret_scanner": { "type": "string", "minLength": 2 },
-        "spdx_license_check": { "type": "boolean" },
-        "redact_non_git_outputs": { "const": true },
+        "secret_scanner": {
+          "type": "string",
+          "minLength": 2
+        },
+        "spdx_license_check": {
+          "type": "boolean"
+        },
+        "redact_non_git_outputs": {
+          "const": true
+        },
         "local_waiver_signing": {
           "type": "string",
-          "enum": ["auto", "os_sandbox", "ssh_gpg_keychain", "pre_merge_confirm"]
+          "enum": [
+            "auto",
+            "os_sandbox",
+            "ssh_gpg_keychain",
+            "pre_merge_confirm"
+          ]
+        },
+        "min_maker_checker_tier": {
+          "type": "string",
+          "enum": [
+            "MC-1",
+            "MC-2",
+            "MC-3"
+          ],
+          "default": "MC-3"
         }
       }
     },
@@ -199,7 +424,9 @@
             "infra_dryrun_policy"
           ]
         },
-        "allow_media_clip_only_when_core": { "type": "boolean" },
+        "allow_media_clip_only_when_core": {
+          "type": "boolean"
+        },
         "require_ratchet_fail_before_pass": {
           "const": true,
           "description": "LAW-09.3: Mandatory fail-before/pass-after Ratchet proof; per-case exemptions require Reviewer sign-off or LAW-05 waiver, never global toggle-off."
@@ -207,23 +434,59 @@
         "gate_timeouts_sec": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["v0", "v1", "v2", "v3", "v4"],
+          "required": [
+            "v0",
+            "v1",
+            "v2",
+            "v3",
+            "v4"
+          ],
           "properties": {
-            "v0": { "type": "integer", "minimum": 5, "maximum": 300 },
-            "v1": { "type": "integer", "minimum": 10, "maximum": 1200 },
-            "v2": { "type": "integer", "minimum": 10, "maximum": 1800 },
-            "v3": { "type": "integer", "minimum": 30, "maximum": 3600 },
-            "v4": { "type": "integer", "minimum": 30, "maximum": 3600 }
+            "v0": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 300
+            },
+            "v1": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 1200
+            },
+            "v2": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 1800
+            },
+            "v3": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 3600
+            },
+            "v4": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 3600
+            }
           }
         },
         "optional_toolchains": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["model_check", "formal_proof"],
+          "required": [
+            "model_check",
+            "formal_proof"
+          ],
           "properties": {
-            "model_check": { "$ref": "#/$defs/tagList" },
-            "formal_proof": { "$ref": "#/$defs/tagList" }
+            "model_check": {
+              "$ref": "#/$defs/tagList"
+            },
+            "formal_proof": {
+              "$ref": "#/$defs/tagList"
+            }
           }
+        },
+        "external_test_harness_dir": {
+          "type": "string"
         }
       }
     },
@@ -238,11 +501,31 @@
         "temp_worktree_retention_mb"
       ],
       "properties": {
-        "min_free_ram_mb": { "type": "integer", "minimum": 256, "maximum": 65536 },
-        "min_free_disk_mb": { "type": "integer", "minimum": 512, "maximum": 500000 },
-        "max_cpu_load_ratio": { "type": "number", "minimum": 0.2, "maximum": 1.0 },
-        "max_parallel_workers": { "type": "integer", "minimum": 1, "maximum": 32 },
-        "temp_worktree_retention_mb": { "type": "integer", "minimum": 128, "maximum": 100000 }
+        "min_free_ram_mb": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 65536
+        },
+        "min_free_disk_mb": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 500000
+        },
+        "max_cpu_load_ratio": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 1.0
+        },
+        "max_parallel_workers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "temp_worktree_retention_mb": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 100000
+        }
       }
     },
     "ecosystem": {
@@ -254,11 +537,19 @@
         "missing_slot_default_behavior"
       ],
       "properties": {
-        "auto_discover_read_only_slots": { "type": "boolean" },
-        "allowed_external_side_effect_slots": { "$ref": "#/$defs/externalSlotAllowlist" },
+        "auto_discover_read_only_slots": {
+          "type": "boolean"
+        },
+        "allowed_external_side_effect_slots": {
+          "$ref": "#/$defs/externalSlotAllowlist"
+        },
         "missing_slot_default_behavior": {
           "type": "string",
-          "enum": ["degrade_to_core", "warn_and_skip", "block_and_ask_owner"]
+          "enum": [
+            "degrade_to_core",
+            "warn_and_skip",
+            "block_and_ask_owner"
+          ]
         }
       }
     },
@@ -272,19 +563,209 @@
         "archive_dir"
       ],
       "properties": {
-        "overview_roadmap_path": { "type": "string", "minLength": 3 },
-        "current_stage_path": { "type": "string", "minLength": 3 },
-        "decisions_traps_path": { "type": "string", "minLength": 3 },
-        "archive_dir": { "type": "string", "minLength": 2 }
+        "overview_roadmap_path": {
+          "type": "string",
+          "minLength": 3
+        },
+        "current_stage_path": {
+          "type": "string",
+          "minLength": 3
+        },
+        "decisions_traps_path": {
+          "type": "string",
+          "minLength": 3
+        },
+        "archive_dir": {
+          "type": "string",
+          "minLength": 2
+        }
       }
     },
     "telemetry": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["zero_tax_eval_window_milestones", "max_governance_overhead_ratio"],
+      "required": [
+        "zero_tax_eval_window_milestones",
+        "max_governance_overhead_ratio"
+      ],
       "properties": {
-        "zero_tax_eval_window_milestones": { "type": "integer", "minimum": 1, "maximum": 10 },
-        "max_governance_overhead_ratio": { "type": "number", "minimum": 0.05, "maximum": 0.5 }
+        "zero_tax_eval_window_milestones": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "max_governance_overhead_ratio": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 0.5
+        }
+      }
+    },
+    "public_hygiene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "block_personal_paths",
+        "scan_commit_history",
+        "forbidden_paths",
+        "redaction_terms"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "block_personal_paths": {
+          "type": "boolean"
+        },
+        "scan_commit_history": {
+          "type": "boolean"
+        },
+        "forbidden_paths": {
+          "$ref": "#/$defs/globList"
+        },
+        "redaction_terms": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "block_internal_tokens": {
+          "type": "boolean"
+        },
+        "block_internal_test_refs": {
+          "type": "boolean"
+        },
+        "block_personal_emails_on_release": {
+          "type": "boolean"
+        },
+        "allowed_author_emails": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "forbidden_author_patterns": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "lint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "write_hook_enabled",
+        "comment_max_ratio",
+        "block_narrating_comments",
+        "banned_apis_enabled",
+        "banned_apis_allowlist",
+        "layer_boundaries_enabled",
+        "canonical_layer_pairs",
+        "custom_layer_rules",
+        "layer_hierarchy",
+        "enforce_four_tier_prevention"
+      ],
+      "properties": {
+        "write_hook_enabled": {
+          "type": "boolean"
+        },
+        "comment_max_ratio": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 0.25
+        },
+        "block_narrating_comments": {
+          "type": "boolean"
+        },
+        "banned_apis_enabled": {
+          "type": "boolean"
+        },
+        "banned_apis_allowlist": {
+          "$ref": "#/$defs/globList"
+        },
+        "layer_boundaries_enabled": {
+          "type": "boolean"
+        },
+        "canonical_layer_pairs": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "custom_layer_rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from_glob",
+              "forbid_glob",
+              "guidance"
+            ],
+            "properties": {
+              "from_glob": {
+                "type": "string",
+                "minLength": 1
+              },
+              "forbid_glob": {
+                "type": "string",
+                "minLength": 1
+              },
+              "guidance": {
+                "type": "string",
+                "minLength": 5,
+                "maxLength": 200
+              }
+            }
+          }
+        },
+        "layer_hierarchy": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "level",
+              "name",
+              "globs"
+            ],
+            "properties": {
+              "level": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 20
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "globs": {
+                "$ref": "#/$defs/globList"
+              }
+            }
+          }
+        },
+        "enforce_four_tier_prevention": {
+          "type": "boolean"
+        },
+        "block_inline_semicolons": {
+          "type": "boolean"
+        }
       }
     }
   },
@@ -292,16 +773,28 @@
     "modelBinding": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["provider", "model"],
+      "required": [
+        "provider",
+        "model"
+      ],
       "properties": {
-        "provider": { "type": "string", "minLength": 2 },
-        "model": { "type": "string", "minLength": 2 }
+        "provider": {
+          "type": "string",
+          "minLength": 2
+        },
+        "model": {
+          "type": "string",
+          "minLength": 2
+        }
       }
     },
     "globList": {
       "type": "array",
       "uniqueItems": true,
-      "items": { "type": "string", "minLength": 1 }
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
     },
     "tagList": {
       "type": "array",

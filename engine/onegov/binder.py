@@ -1,4 +1,3 @@
-"""1GOV Layer 5 Multi-CLI Runtime Binder (Global-First & Project Scope), Hardened Shims & Barrier B+."""
 from __future__ import annotations
 
 import os
@@ -10,10 +9,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from onegov import PLUGIN_ROOT, VERSION
 from onegov.binder_specs import (
-    ANTIGRAVITY_HOOK_KEY, CLI_ADAPTERS, PRE_COMMIT_HOOK_TEMPLATE, PRE_TOOL_GUARD_TEMPLATE,
-    _EXCLUDE_MARKER, _MANAGED_PRE_COMMIT_MARKER, global_cli_adapters, legacy_exclude_entries,
-    render_antigravity_plugin_files, resolve_git_hooks_dir, resolve_stable_python,
-    scoped_exclude_entries, upsert_hook,
+    ANTIGRAVITY_HOOK_KEY, CLI_ADAPTERS, PRE_COMMIT_HOOK_TEMPLATE, PRE_PUSH_HOOK_TEMPLATE,
+    PRE_TOOL_GUARD_TEMPLATE, _EXCLUDE_MARKER, global_cli_adapters, legacy_exclude_entries,
+    render_antigravity_plugin_files, render_git_hook_wrapper, render_inline_git_hook,
+    resolve_stable_python, scoped_exclude_entries, upsert_hook,
 )
 from onegov.common import atomic_write_json, atomic_write_text, resolve_state_dir, run_git
 from onegov.gates import load_project_policy
@@ -21,11 +20,25 @@ from onegov.integrity import canonical_global_manifest_path, resolve_worktree_an
 from onegov.jsonc import has_jsonc_comments, loads_jsonc
 from onegov.roles_data import ROLE_ORDER, load_role_profile as _load_role_profile
 from onegov.roles_render import SUPPORTED_CLIS, render_bound_agent
+from onegov.shared_consts import (
+    _MANAGED_PRE_COMMIT_MARKER, _MANAGED_PRE_PUSH_MARKER, project_cli_configs,
+    resolve_cli_list as _resolve_cli_list, resolve_git_hooks_dir, write_user_json,
+)
 
 _SHARED_ENGINE_FILES: Tuple[str, ...] = (
-    "glob_algebra.py", "yamlish.py", "roles_data.py", "targets.py",
-    "common.py", "guard_lex.py", "guard_flags.py", "guard_role.py", "guard_cmd.py",
+    "glob_algebra.py", "yamlish.py", "targets.py", "roles_session.py",
+    "receipt_auth.py", "common.py", "lint_lex.py", "shared_consts.py",
+    "roles_data.py", "guard_lex.py", "guard_flags.py", "guard_runners.py",
+    "guard_role.py", "guard_cmd.py", "public_hygiene.py", "lint_rules.py",
+    "display_isolation.py", "targets_patch.py", "roles_lease.py", "guard_shell_tools.py",
+    "public_hygiene_git.py", "session_attest.py", "common_git.py", "guard_git_flags.py",
+    "lint_lex_polyglot.py", "jsonc.py", "lint_rules_js.py",
 )
+
+_GIT_HOOK_META: Dict[str, Tuple[str, str, str]] = {
+    "pre-commit": (_MANAGED_PRE_COMMIT_MARKER, "# 1GOV Fail-Closed Pre-Commit Hook", "1gov gate run --rigor V1 --staged"),
+    "pre-push": (_MANAGED_PRE_PUSH_MARKER, "# 1GOV Fail-Closed Pre-Push Hook", "1gov gate run --rigor V1 --public-release-check"),
+}
 
 
 def load_role_profile(role_id: str, plugin_root: Path = PLUGIN_ROOT) -> Dict[str, Any]:
@@ -35,20 +48,6 @@ def load_role_profile(role_id: str, plugin_root: Path = PLUGIN_ROOT) -> Dict[str
 def _write_exec(path: Path, content: str, dry_run: bool) -> None:
     if not dry_run:
         atomic_write_text(path, content, mode=0o755, secret_policy="reject")
-
-
-def write_user_json(path: Path, data: Dict[str, Any]) -> None:
-    mode = stat.S_IMODE(path.stat().st_mode) if (path.is_file() and not path.is_symlink()) else 0o644
-    atomic_write_json(path, data, secret_policy="raw_user_config")
-    os.chmod(path, mode)
-
-
-def _resolve_cli_list(cli: str) -> List[str]:
-    cleaned = (cli or "all").strip().lower()
-    clis = list(SUPPORTED_CLIS) if cleaned == "all" else list(dict.fromkeys(c.strip() for c in cleaned.split(",") if c.strip()))
-    if not clis or any(c not in SUPPORTED_CLIS for c in clis):
-        raise ValueError(f"UNSUPPORTED_CLI: {[c for c in clis if c not in SUPPORTED_CLIS] or [cli]} (supported: {', '.join(SUPPORTED_CLIS)})")
-    return clis
 
 
 def _safe_copy2(src: Path, dst: Path) -> None:
@@ -105,32 +104,28 @@ def _copy_core_skills(p_root: Path, dest_dir: Path, dry_run: bool) -> Tuple[List
     return copied, assets, shared_roles
 
 
-def _backup_pre_commit(hdir: Path, dry_run: bool) -> Tuple[Path, Path, bool]:
-    hf, bf, backed = hdir / "pre-commit", hdir / "pre-commit.user-backup", False
+def _backup_git_hook(hdir: Path, hook_name: str, marker: str, legacy: str, dry_run: bool) -> Tuple[Path, Path, bool]:
+    hf, bf, backed = hdir / hook_name, hdir / f"{hook_name}.user-backup", False
     if hf.is_file() and not hf.is_symlink():
         ex = hf.read_text(encoding="utf-8", errors="replace")
-        if _MANAGED_PRE_COMMIT_MARKER not in ex and "# 1GOV Fail-Closed Pre-Commit Hook" not in ex:
+        if marker not in ex and legacy not in ex:
             backed = True
             if not dry_run and not bf.exists():
                 _safe_copy2(hf, bf)
     return hf, bf, backed
 
 
-def _wire_git_pre_commit(root: Path, first_pc: Optional[Path], dry_run: bool, force: bool = False) -> Optional[Dict[str, Any]]:
-    if not first_pc or not (root / ".git").exists():
+def _wire_git_hook(root: Path, hook_name: str, script_path: Optional[Path], dry_run: bool, force: bool = False) -> Optional[Dict[str, Any]]:
+    if not script_path or not (root / ".git").exists():
         return None
     hdir, local_hp, is_custom = resolve_git_hooks_dir(root)
     if hdir is None:
         return None
-    if is_custom and not force:
-        return {"skipped_custom_hooks_path": True, "hooks_path": local_hp, "manual_snippet": "1gov gate run --rigor V1 --staged"}
-    hf, bf, backed = _backup_pre_commit(hdir, dry_run)
-    wrap = (
-        f"#!/bin/sh\n{_MANAGED_PRE_COMMIT_MARKER} (v{VERSION})\nset -eu\n"
-        f'HOOK_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\n{shlex.quote(str(first_pc))}\n'
-        f'if [ -x "$HOOK_DIR/pre-commit.user-backup" ]; then\n  "$HOOK_DIR/pre-commit.user-backup" "$@"\nfi\n'
-    )
-    _write_exec(hf, wrap, dry_run)
+    marker, legacy, snippet = _GIT_HOOK_META[hook_name]
+    if (is_custom or local_hp) and not force:
+        return {"skipped_custom_hooks_path": True, "hooks_path": local_hp, "manual_snippet": snippet}
+    hf, bf, backed = _backup_git_hook(hdir, hook_name, marker, legacy, dry_run)
+    _write_exec(hf, render_git_hook_wrapper(hook_name, marker, VERSION, shlex.quote(str(script_path))), dry_run)
     return {"hook": str(hf), "backup": str(bf) if (backed or bf.exists()) else None, "chained_backup": backed}
 
 
@@ -148,6 +143,9 @@ def _build_hook_specs(
         if cn == "claude-code":
             cmd = f"{shlex.quote(py_bin)} -I {shlex.quote(str(hp))} {repo_flag}"
             out[cn] = (cfg_paths[cn], None, None, None, [("PreToolUse", claude_m, True, {"matcher": claude_m, "hooks": [{"type": "command", "command": cmd}]}, cmd)])
+        elif cn == "codex":
+            cmd = f"{shlex.quote(py_bin)} -I {shlex.quote(str(hp))} {repo_flag}"
+            out[cn] = (cfg_paths[cn], None, None, None, [("PreToolUse", ".*", True, {"matcher": ".*", "hooks": [{"type": "command", "command": cmd}]}, cmd)])
         elif cn == "cursor":
             cmd = f"{shlex.quote(py_bin)} -I {shlex.quote(str(hp))} {repo_flag}"
             out[cn] = (cfg_paths[cn], 1, None, None, [("beforeShellExecution", None, False, {"command": cmd, "failClosed": True}, cmd), ("beforeMCPExecution", None, False, {"command": cmd, "failClosed": True}, cmd)])
@@ -204,11 +202,11 @@ def _wire_hooks(
 
 
 def _ensure_git_info_excludes(root: Path, clis: List[str], dry_run: bool) -> Optional[str]:
-    """Idempotently register scoped 1GOV-only paths in .git/info/exclude (never hiding user .claude/.cursor files)."""
     p = run_git(root, ["rev-parse", "--git-path", "info/exclude"])
-    if p.returncode != 0 or not (p.stdout or "").strip():
+    raw_ex = (p.stdout or "").rstrip("\r\n")
+    if p.returncode != 0 or not raw_ex.strip():
         return None
-    ex_p = Path((p.stdout or "").strip())
+    ex_p = Path(raw_ex)
     ex_p = ex_p if ex_p.is_absolute() else (root / ex_p).resolve()
     scoped, legacy = scoped_exclude_entries(clis), set(legacy_exclude_entries(SUPPORTED_CLIS))
     if not dry_run:
@@ -254,7 +252,7 @@ def _write_antigravity_plugin(pdir: Path, dry_run: bool) -> Tuple[Path, Path]:
 def _emit_cli_hooks(
     cn: str, cfg: Dict[str, Path], is_global: bool, py_bin: str, pbin: str, dry_run: bool,
     seen_h: set, tier_a: List[Tuple[Path, bool]], hooks: List[str],
-) -> Path:
+) -> Tuple[Path, Path]:
     if cn == "antigravity" and "plugin_dir" in cfg:
         pm, rm = _write_antigravity_plugin(cfg["plugin_dir"], dry_run)
         tier_a.extend([(pm, False), (rm, False)])
@@ -266,33 +264,27 @@ def _emit_cli_hooks(
             tier_a.append((pt, False))
             hooks.append(str(pt))
     hdir = cfg["hooks_dir"]
-    pc, pt = hdir / "1gov-pre-commit.sh", hdir / "1gov-pre-tool-guard.py"
+    pc, pp, pt = hdir / "1gov-pre-commit.sh", hdir / "1gov-pre-push.sh", hdir / "1gov-pre-tool-guard.py"
     if hdir not in seen_h:
         seen_h.add(hdir)
         if not is_global:
-            _write_exec(pc, PRE_COMMIT_HOOK_TEMPLATE.format(version=VERSION, py_q=shlex.quote(py_bin), pbin_q=shlex.quote(pbin)), dry_run)
-            tier_a.append((pc, False))
-            hooks.append(str(pc))
+            py_q, pbin_q = shlex.quote(py_bin), shlex.quote(pbin)
+            _write_exec(pc, PRE_COMMIT_HOOK_TEMPLATE.format(version=VERSION, py_q=py_q, pbin_q=pbin_q), dry_run)
+            _write_exec(pp, PRE_PUSH_HOOK_TEMPLATE.format(version=VERSION, py_q=py_q, pbin_q=pbin_q), dry_run)
+            tier_a.extend([(pc, False), (pp, False)])
+            hooks.extend([str(pc), str(pp)])
         _write_exec(pt, PRE_TOOL_GUARD_TEMPLATE.format(version=VERSION, py_repr=repr(py_bin), pbin_repr=repr(pbin)), dry_run)
         tier_a.append((pt, False))
         hooks.append(str(pt))
-    return pc
+    return pc, pp
 
 
 def _resolve_adapters(scope: str, root: Path, home: Optional[Path]) -> Tuple[Dict[str, Dict[str, Path]], Dict[str, Path]]:
     if scope == "global":
         gad = global_cli_adapters(home)
         return gad, {cn: cfg["config_path"] for cn, cfg in gad.items() if "config_path" in cfg}
-    ad: Dict[str, Dict[str, Path]] = {}
-    for cn, cfg in CLI_ADAPTERS.items():
-        ad[cn] = {k: root / v for k, v in cfg.items()}
-    cfgs = {
-        "claude-code": root / ".claude" / "settings.json",
-        "cursor": root / ".cursor" / "hooks.json",
-        "gemini-cli": root / ".gemini" / "settings.json",
-        "antigravity": root / CLI_ADAPTERS["antigravity"]["plugin_dir"] / "hooks.json",
-    }
-    return ad, cfgs
+    ad = {cn: {k: root / v for k, v in cfg.items()} for cn, cfg in CLI_ADAPTERS.items()}
+    return ad, project_cli_configs(root)
 
 
 def bind_all(
@@ -300,13 +292,11 @@ def bind_all(
     plugin_root: Path = PLUGIN_ROOT, state_dir_override: Optional[str] = None,
     *, scope: str = "project", with_git_hook: Optional[bool] = None, force: bool = False, home: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Bind 8 agents, 9 core skills (+21 assets), hardened hooks & Barrier B+ manifest (global or project scope)."""
     if scope not in ("global", "project"):
         raise ValueError(f"UNSUPPORTED_SCOPE: '{scope}' (expected 'global' or 'project')")
     is_global = scope == "global"
     eff_git_hook = (False if is_global else True) if with_git_hook is None else bool(with_git_hook)
-    clis = _resolve_cli_list(cli)
-    root, p_root = Path(target_root).resolve(), Path(plugin_root).resolve()
+    clis, root, p_root = _resolve_cli_list(cli), Path(target_root).resolve(), Path(plugin_root).resolve()
     adapters, cfg_paths = _resolve_adapters(scope, root, home)
     hmap_preview = {cn: (adapters[cn]["plugin_dir"] / "hooks" / "1gov-pre-tool-guard.py" if cn == "antigravity" else adapters[cn]["hooks_dir"] / "1gov-pre-tool-guard.py") for cn in clis}
     pman_preview = {cn: (adapters[cn]["plugin_dir"] / "plugin.json") for cn in clis if "plugin_dir" in adapters[cn]}
@@ -314,13 +304,13 @@ def bind_all(
     hook_specs = _build_hook_specs(clis, hmap_preview, cfg_paths, py_bin, root=(None if is_global else root), is_global=is_global, plug_manifests=pman_preview)
     parsed_cfgs, jsonc_warn = _prevalidate_ide_cfgs(hook_specs)
     max_l = 120 if is_global else int(load_project_policy(root).get("size_caps", {}).get("bound_agent_prompt_max_lines", 120))
-    agents, targets, hooks, seen_h, first_pc, max_obs = [], [], [], set(), None, 0
+    agents, targets, hooks, seen_h, first_pc, first_pp, max_obs = [], [], [], set(), None, None, 0
     tier_a: List[Tuple[Path, bool]] = [(Path(pbin), True)] if Path(pbin).is_file() else []
     tier_a.extend((p_root / "roles" / f"{rid}.yaml", False) for rid in ROLE_ORDER)
     shared_dirs, shared_roles = [], []
     for cn in clis:
         cfg = adapters[cn]
-        adir, sdir, hdir = cfg["agents_dir"], cfg["skills_dir"], cfg["hooks_dir"]
+        adir, sdir = cfg["agents_dir"], cfg["skills_dir"]
         for rid in ROLE_ORDER:
             cp = p_root / "prompts" / f"{rid}.core.md"
             if not cp.is_file():
@@ -335,46 +325,38 @@ def bind_all(
         shared_dirs.extend([sdir / "_shared" / "onegov", sdir / "_shared" / "roles"])
         shared_roles.extend(sroles)
         targets.append({"cli": cn, "skills_dir": str(sdir), "skills_count": len(copied), "bundled_assets_count": assets, "skills": copied, "shared_roles_dir": str(sdir / "_shared" / "roles")})
-        pc = _emit_cli_hooks(cn, cfg, is_global, py_bin, pbin, dry_run, seen_h, tier_a, hooks)
-        first_pc = first_pc or pc
+        pc, pp = _emit_cli_hooks(cn, cfg, is_global, py_bin, pbin, dry_run, seen_h, tier_a, hooks)
+        first_pc, first_pp = first_pc or pc, first_pp or pp
     wired, ide_recs = _wire_hooks(hook_specs, parsed_cfgs, dry_run)
-    ghook = _wire_git_pre_commit(root, first_pc, dry_run, force=force) if (eff_git_hook and not is_global) else None
+    ghook = _wire_git_hook(root, "pre-commit", first_pc, dry_run, force=force) if (eff_git_hook and not is_global) else None
+    gpush = _wire_git_hook(root, "pre-push", first_pp, dry_run, force=force) if (eff_git_hook and not is_global) else None
     gex = None if is_global else _ensure_git_info_excludes(root, clis, dry_run)
     manifest_p: Optional[str] = None
     if not dry_run:
-        if is_global:
-            gsd = Path(state_dir_override).resolve() if state_dir_override else canonical_global_manifest_path(home).parent
-            manifest_p = str(write_runtime_manifest(root, gsd, version=VERSION, tier_a_files=tier_a, shared_dirs=list(dict.fromkeys(shared_dirs)), ide_hooks=ide_recs, scope="global"))
-        else:
-            main_root, _ = resolve_worktree_anchor(root)
-            sd = resolve_state_dir(main_root, state_dir_override)
-            manifest_p = str(write_runtime_manifest(root, sd, version=VERSION, tier_a_files=tier_a, shared_dirs=list(dict.fromkeys(shared_dirs)), ide_hooks=ide_recs, scope="project"))
+        sd = (Path(state_dir_override).resolve() if state_dir_override else canonical_global_manifest_path(home).parent) if is_global else resolve_state_dir(resolve_worktree_anchor(root)[0], state_dir_override)
+        manifest_p = str(write_runtime_manifest(root, sd, version=VERSION, tier_a_files=tier_a, shared_dirs=list(dict.fromkeys(shared_dirs)), ide_hooks=ide_recs, scope=scope))
     eff_root_str = str((home or Path.home()).expanduser().resolve()) if is_global else str(root)
     return {
         "passed": True, "version": VERSION, "scope": scope, "target_root": eff_root_str, "clis": clis, "dry_run": dry_run,
         "cap_lines": max_l, "max_agent_lines": max_obs, "bound_agents_count": len(agents), "bound_agents": agents,
         "skill_targets": targets, "shared_roles": shared_roles, "hooks": hooks, "wired_configs": wired,
-        "jsonc_comments_normalized": jsonc_warn, "git_pre_commit": ghook, "git_info_exclude": gex, "runtime_manifest": manifest_p,
+        "jsonc_comments_normalized": jsonc_warn, "git_pre_commit": ghook, "git_pre_push": gpush,
+        "git_info_exclude": gex, "runtime_manifest": manifest_p,
     }
 
 
 def wire_repo_git_hook(repo: Path, dry_run: bool = False, force: bool = False, plugin_root: Path = PLUGIN_ROOT) -> Optional[Dict[str, Any]]:
-    """Opt-in helper for `1gov init --with-git-hook` — embeds V1 check directly in .git/hooks/pre-commit (zero working-tree files)."""
     if not (repo / ".git").exists():
         return None
     hdir, local_hp, is_custom = resolve_git_hooks_dir(repo)
     if hdir is None:
         return None
-    if is_custom and not force:
+    if (is_custom or local_hp) and not force:
         return {"skipped_custom_hooks_path": True, "hooks_path": local_hp, "manual_snippet": "1gov gate run --rigor V1 --staged"}
-    py_bin, pbin = resolve_stable_python(), str((Path(plugin_root).resolve() / "bin" / "1gov").resolve())
-    hf, bf, backed = _backup_pre_commit(hdir, dry_run)
-    body = PRE_COMMIT_HOOK_TEMPLATE.format(version=VERSION, py_q=shlex.quote(py_bin), pbin_q=shlex.quote(pbin))
-    wrap = (
-        f"#!/bin/sh\n{_MANAGED_PRE_COMMIT_MARKER} (v{VERSION})\nset -eu\n"
-        f'HOOK_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\n'
-        + "\n".join(body.splitlines()[3:])
-        + '\nif [ -x "$HOOK_DIR/pre-commit.user-backup" ]; then\n  "$HOOK_DIR/pre-commit.user-backup" "$@"\nfi\n'
-    )
-    _write_exec(hf, wrap, dry_run)
-    return {"hook": str(hf), "backup": str(bf) if (backed or bf.exists()) else None, "chained_backup": backed}
+    py_q, pbin_q = shlex.quote(resolve_stable_python()), shlex.quote(str((Path(plugin_root).resolve() / "bin" / "1gov").resolve()))
+    res: Dict[str, Dict[str, Any]] = {}
+    for name, (marker, legacy, _) in _GIT_HOOK_META.items():
+        hf, bf, backed = _backup_git_hook(hdir, name, marker, legacy, dry_run)
+        _write_exec(hf, render_inline_git_hook(name, marker, VERSION, py_q, pbin_q), dry_run)
+        res[name] = {"hook": str(hf), "backup": str(bf) if (backed or bf.exists()) else None, "chained_backup": backed}
+    return {**res["pre-commit"], "pre_push": res["pre-push"]}

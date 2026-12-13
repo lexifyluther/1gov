@@ -1,4 +1,3 @@
-"""1GOV Fail-Closed PEP 420 Role Loader, Specialist Capability, Pre-Seal/Spike/Read & RBAC."""
 from __future__ import annotations
 
 import hmac, os, re, shutil
@@ -8,7 +7,15 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from onegov.common import (
     canonical_sha256, file_sha256, glob_is_subset, glob_match, hmac_sha256_hex,
-    load_signing_key, parse_utc, paths_overlap, read_json, utc_now, validate_safe_id,
+    load_signing_key, normalize_role_id, paths_overlap, read_json,
+    resolve_worktree_anchor, validate_safe_id,
+)
+from onegov.receipt_auth import verify_record_hmac
+from onegov.roles_lease import (
+    ROLE_1GOV_RBAC, _BASE_1GOV, _BOOL_FLAGS, _ONE_WORD, _OP_1GOV, _OWNER_PAIRS, _OWNER_SINGLE,
+    bind_session_role, check_1gov_role_rbac, extract_1gov_sub_pos, is_pure_1gov_help_or_version,
+    record_pending_delegation, resolve_active_spike_workdir, resolve_active_spike_workdirs,
+    resolve_session_role_lease, write_spike_meta,
 )
 from onegov.targets import (
     PROTECTED_PATTERNS_LOW, CanonicalTarget, is_protected_governance_ancestor,
@@ -28,36 +35,10 @@ _DEFAULT_DOCS = {"overview_roadmap_path": "docs/PROJECT-OVERVIEW.md", "current_s
 _PY_EXE_RE, _SAFE_PY_1GOV = re.compile(r"\Apython\d*(?:\.\d+)*\Z"), frozenset("BvquIEs")
 _TRUST_ENV, _TRUST_KEY = ("ONEGOV_WAIVER_SIGNING_KEY", "ONEGOV_SEAL_SIGNING_KEY"), Path.home() / ".config" / "1gov" / "waiver.key"
 _SEAL_ENV = ("ONEGOV_SEAL_SIGNING_KEY", "ONEGOV_WAIVER_SIGNING_KEY")
-_OWNER_SINGLE = frozenset({"init", "bind", "install", "uninstall", "unlock-fraud", "set-owner-unlock-token"})
-_OWNER_PAIRS = frozenset({("breaker", "unlock-fraud"), ("waiver", "add"), ("inbox", "resolve"), ("roles", "trust"), ("profile", "set")})
-_ONE_WORD = _OWNER_SINGLE | frozenset({"preflight", "skill-smoke", "guard-cmd", "guard-tool", "status"})
-_BOOL_FLAGS = frozenset({
-    "--json", "--dry-run", "--check", "--check-parallel-contracts", "--build-index", "--strict-quality", "--strip-narrative",
-    "--verify-maker-checker", "--verify-mandatory-skills", "--enforce-fraud-breaker", "--blind-to-builder-logs", "--scan-secrets",
-    "--hash-evidence", "--reap-children", "--verify-all-gates", "--enforce-anti-salami", "--update-overview-doc", "--owner-approved",
-    "--confirm-unsigned-waivers", "--require-signing-key", "--force", "--no-capsule", "--strict", "--verbose", "--markdown", "--require-five-whys", "--help", "-h", "-v",
-})
-_SENS_STATE = frozenset({"owner-unlock.sha256", "runtime_manifest.json", "trusted-roles.json", "waivers", "waivers.json", "stage1_spec_approval.json"})
+_SENS_STATE = frozenset({"owner-unlock.sha256", "runtime_manifest.json", "trusted-roles.json", "waivers", "waivers.json", "stage1_spec_approval.json", ".hmac_key", "sessions"})
 _PRE_SEAL_FILES = frozenset({"handoffs/build_packet.json", "handoffs/debug_packet.json", "handoffs/review_packet.json"})
 _ARB_STATE = frozenset({"handoffs/review_packet.json", "handoffs/verify_phase1_seal.json", "handoffs/verify_phase2_report.json", "handoffs/appeal_packet.json"})
 _ARB_BUNDLED = frozenset({"skills/1gov-converge/templates/milestone-brief.md", "prompts/on-error/scope-appeal.md"})
-_BASE_1GOV = frozenset({("preflight",), ("gate", "run"), ("workflow", "state"), ("guard-cmd",), ("roles", "check"), ("status",), ("profile", "get")})
-_OP_1GOV = _BASE_1GOV | frozenset({("handoff", "seal"), ("budget", "check")})
-ROLE_1GOV_RBAC: Dict[str, FrozenSet[Tuple[str, ...]]] = {
-    "orchestrator": _OP_1GOV | frozenset({
-        ("skill-smoke",), ("index", "build"), ("codemap", "refresh"), ("spike", "prepare"), ("spike", "check"), ("worktree", "prepare"),
-        ("worktree", "verify-scope"), ("worktree", "status"), ("worktree", "teardown"), ("capsule", "build"), ("breaker", "evaluate"),
-        ("review", "dispatch"), ("verify", "prepare-phase1"), ("verify", "seal-phase1"), ("verify", "verify-seal"), ("verify", "finalize"),
-        ("merge", "precheck"), ("merge", "complete"), ("converge", "finalize"), ("inbox", "list"), ("inbox", "add"), ("waiver", "list"),
-        ("waiver", "verify"), ("ecosystem", "check"), ("budget", "record"), ("budget", "extend"), ("workflow", "next"), ("roles", "sync-doc"),
-    }),
-    "architect": _OP_1GOV | frozenset({("index", "build"), ("codemap", "refresh"), ("spike", "prepare"), ("spike", "check"), ("inbox", "list")}),
-    "builder": _OP_1GOV | frozenset({("worktree", "verify-scope"), ("worktree", "status"), ("worktree", "teardown"), ("ratchet", "verify"), ("breaker", "evaluate")}),
-    "debugger": _OP_1GOV | frozenset({("codemap", "refresh"), ("worktree", "status"), ("breaker", "evaluate")}),
-    "verifier": _OP_1GOV | frozenset({("verify", "capture"), ("verify", "seal-phase1"), ("verify", "verify-seal"), ("verify", "finalize")}),
-    "reviewer": _BASE_1GOV | frozenset({("worktree", "status"), ("inbox", "list")}),
-    "scout": frozenset(), "arbitrator": frozenset(),
-}
 
 @dataclass(frozen=True)
 class RoleCapability:
@@ -92,32 +73,37 @@ def resolve_roles_dir(plugin_root: Optional[Path] = None) -> Path:
     return rdir
 
 def load_role_profile(role_id: str, plugin_root: Optional[Path] = None) -> Dict[str, Any]:
-    if role_id not in ROLE_ORDER:
+    rid = normalize_role_id(role_id)
+    if rid not in ROLE_ORDER:
         raise ValueError(f"UNKNOWN_ROLE_ID: '{role_id}' (expected one of {', '.join(ROLE_ORDER)})")
-    rf = resolve_roles_dir(plugin_root) / f"{role_id}.yaml"
+    rf = resolve_roles_dir(plugin_root) / f"{rid}.yaml"
     if rf.is_symlink() or not rf.is_file():
         raise FileNotFoundError(f"MISSING_ROLES_SOURCE: role file '{rf}' missing or symlinked")
     loaded = load_yaml_file(rf)
-    if not isinstance(loaded, dict) or loaded.get("role_id") != role_id:
+    if not isinstance(loaded, dict) or loaded.get("role_id") != rid:
         raise ValueError(f"CORRUPT_ROLE_PROFILE: '{rf}' invalid or mismatched role_id")
     return dict(loaded)
 
 def load_policy_docs_safe(repo_root: Optional[Path] = None, policy: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     docs, src = dict(_DEFAULT_DOCS), (policy.get("docs") if isinstance(policy, dict) else None)
-    if not isinstance(src, dict) and repo_root is not None and (pf := Path(repo_root) / ".1gov" / "policy.yaml").is_file() and not pf.is_symlink():
-        try:
-            ld = load_yaml_file(pf)
-            src = ld.get("docs") if isinstance(ld, dict) else None
-        except (OSError, ValueError):
-            src = None
+    if not isinstance(src, dict) and repo_root is not None:
+        anc, _ = resolve_worktree_anchor(Path(repo_root))
+        pf = next((p for p in (anc / ".1gov" / "policy.yaml", Path(repo_root) / ".1gov" / "policy.yaml") if p.is_file() and not p.is_symlink()), None)
+        if pf is not None:
+            try:
+                ld = load_yaml_file(pf)
+                src = ld.get("docs") if isinstance(ld, dict) else None
+            except (OSError, ValueError):
+                src = None
     if isinstance(src, dict):
         docs.update({k: src[k].strip() for k in _DEFAULT_DOCS if isinstance(src.get(k), str) and src[k].strip()})
     return docs
 
 def resolve_sdd_doc_globs(policy: Optional[Dict[str, Any]] = None, repo_root: Optional[Path] = None) -> Tuple[str, ...]:
     d = load_policy_docs_safe(repo_root, policy)
-    arch = norm_rel(d["archive_dir"]).rstrip("/")
-    gs = [norm_rel(d[k]) for k in ("overview_roadmap_path", "current_stage_path", "decisions_traps_path")] + ([f"{arch}/**"] if arch else [])
+    arch, cs = norm_rel(d["archive_dir"]).rstrip("/"), norm_rel(d["current_stage_path"])
+    specs = f"{cs.rsplit('/', 1)[0]}/specs/**" if "/" in cs else "docs/specs/**"
+    gs = [norm_rel(d[k]) for k in ("overview_roadmap_path", "current_stage_path", "decisions_traps_path")] + [specs] + ([f"{arch}/**"] if arch else [])
     return tuple(dict.fromkeys(g for g in gs if g))
 
 def resolve_write_globs(write_scope: Sequence[str], policy: Optional[Dict[str, Any]] = None, *, repo_root: Optional[Path] = None) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
@@ -131,12 +117,13 @@ def resolve_write_globs(write_scope: Sequence[str], policy: Optional[Dict[str, A
     return tuple(dict.fromkeys(allow)), tuple(dict.fromkeys(forb))
 
 def load_role_capability(role_id: str, plugin_root: Optional[Path] = None, *, policy: Optional[Dict[str, Any]] = None, repo_root: Optional[Path] = None) -> RoleCapability:
-    rp = load_role_profile(role_id, plugin_root)
+    rid = normalize_role_id(role_id)
+    rp = load_role_profile(rid, plugin_root)
     ws, ef = resolve_write_globs(rp.get("write_scope") or [], policy, repo_root=repo_root)
     sec, ind, mnt = (str(rp.get("max_side_effect_class") or "read_only").strip() or "read_only"), (rp.get("independence") or {}), (rp.get("mounts") or {})
     tup = lambda xs: tuple(str(x).strip() for x in (xs or []) if str(x).strip())
     return RoleCapability(
-        role_id=role_id, base_role_id=role_id, role_class=str(rp.get("role_class") or "scout"),
+        role_id=rid, base_role_id=rid, role_class=str(rp.get("role_class") or "scout"),
         side_effect_class=sec, read_only=(sec == "read_only" or not ws), write_scope=ws, extra_forbidden=ef,
         read_scope=tup(rp.get("read_scope")), allowed_tools=tup(rp.get("allowed_tools")),
         shell_policy=str(rp.get("shell_policy") or "none").strip() or "none",
@@ -156,14 +143,16 @@ def _verify_trust_doc(state_dir: Path) -> Dict[str, Any]:
     return doc
 
 def load_effective_capability(role_id: str, *, repo_root: Optional[Path] = None, state_dir: Optional[Path] = None, policy: Optional[Dict[str, Any]] = None, plugin_root: Optional[Path] = None) -> RoleCapability:
-    rid = (role_id or "").strip()
+    rid = normalize_role_id(role_id)
     if rid in ROLE_ORDER:
         return load_role_capability(rid, plugin_root, policy=policy, repo_root=repo_root)
     if not rid or repo_root is None or state_dir is None:
         raise ValueError(f"UNKNOWN_ROLE_ID: '{rid}'")
     validate_safe_id(rid, "role_id")
-    rdir, rf = Path(repo_root) / ".1gov" / "roles", Path(repo_root) / ".1gov" / "roles" / f"{rid}.yaml"
-    if (Path(repo_root) / ".1gov").is_symlink() or rdir.is_symlink() or not rdir.is_dir() or rf.is_symlink() or not rf.is_file() or any(p.is_symlink() for p in rdir.rglob("*")):
+    anc, _ = resolve_worktree_anchor(Path(repo_root))
+    base_repo = anc if ((anc / ".1gov" / "roles").exists() or (anc / ".1gov").is_symlink()) else Path(repo_root)
+    rdir, rf = base_repo / ".1gov" / "roles", base_repo / ".1gov" / "roles" / f"{rid}.yaml"
+    if (base_repo / ".1gov").is_symlink() or rdir.is_symlink() or not rdir.is_dir() or rf.is_symlink() or not rf.is_file() or any(p.is_symlink() for p in rdir.rglob("*")):
         raise ValueError(f"UNTRUSTED_PROJECT_ROLE: '{rid}' missing or symlinked")
     if str(_verify_trust_doc(state_dir)["roles"].get(rf.name) or "") != file_sha256(rf):
         raise ValueError(f"UNTRUSTED_PROJECT_ROLE: SHA-256 mismatch for '{rf.name}'")
@@ -202,9 +191,9 @@ def load_effective_capability(role_id: str, *, repo_root: Optional[Path] = None,
         blind_to_inputs=pcap.blind_to_inputs, mounts_write=pcap.mounts_write,
     )
 
-def _stage_seal_valid(state_dir: Path, sid: str, ctx_p: Path, key: Optional[bytes]) -> bool:
+def _stage_seal_valid(state_dir: Path, sid: str, ctx_p: Path, key: Optional[bytes], round_dir: str = "") -> bool:
     ctx = read_json(ctx_p, default=None) if ctx_p.is_file() and not ctx_p.is_symlink() else None
-    sp = Path(state_dir) / "evidence" / sid / "phase1-seal.json"
+    sp = (Path(state_dir) / "evidence" / sid / "rounds" / round_dir / "phase1-seal.json") if round_dir else (Path(state_dir) / "evidence" / sid / "phase1-seal.json")
     seal = read_json(sp, default=None) if sp.is_file() and not sp.is_symlink() else None
     if not isinstance(ctx, dict) or not isinstance(seal, dict):
         return False
@@ -215,35 +204,29 @@ def _stage_seal_valid(state_dir: Path, sid: str, ctx_p: Path, key: Optional[byte
     if not hmac.compare_digest(st_h, canonical_sha256(body)) or not hmac.compare_digest(str(seal.get("phase1_context_hash") or ""), ctx_h):
         return False
     st_hmac = str(seal.get("seal_hmac") or "").strip().lower()
-    return (not st_hmac) if not key else (bool(st_hmac) and hmac.compare_digest(st_hmac, hmac_sha256_hex(body, key)))
+    if (key and (not st_hmac or not hmac.compare_digest(st_hmac, hmac_sha256_hex(body, key)))) or (st_hmac and not key):
+        return False
+    return verify_record_hmac(body, state_dir, sig_field="receipt_hmac")[0]
 
 def is_verifier_pre_seal_active(state_dir: Path, stage_id: str = "") -> bool:
     vdir = Path(state_dir) / "verify"
-    ctx_files = sorted(vdir.glob("*/phase1-context.json")) if vdir.is_dir() else []
-    if not ctx_files:
+    entries: List[Tuple[str, str, Path]] = []
+    if vdir.is_dir():
+        entries.extend((cp.parent.name, "", cp) for cp in sorted(vdir.glob("*/phase1-context.json")))
+        entries.extend((cp.parents[2].name, cp.parent.name, cp) for cp in sorted(vdir.glob("*/rounds/round-*/phase1-context.json")))
+    if not entries:
         return True
     key = load_signing_key(_SEAL_ENV)
-    for cp in ctx_files:
+    for csid, rdir, cp in entries:
         fin_p = cp.parent / "phase2-finalized.json"
         fin = read_json(fin_p, default=None) if fin_p.is_file() and not fin_p.is_symlink() else None
-        if not (isinstance(fin, dict) and fin.get("passed") is True) and not _stage_seal_valid(state_dir, cp.parent.name, cp, key):
+        if not (isinstance(fin, dict) and fin.get("passed") is True) and not _stage_seal_valid(state_dir, csid, cp, key, rdir):
             return True
-    sid = stage_id.strip()
-    return bool(sid) and not _stage_seal_valid(state_dir, sid, vdir / sid / "phase1-context.json", key)
-
-def resolve_active_spike_workdir(state_dir: Path, task_id: str) -> Optional[Path]:
-    try:
-        safe_tid = validate_safe_id(task_id.strip(), "task_id") if (task_id or "").strip() else ""
-    except ValueError:
-        return None
-    base = Path(state_dir) / "scratch" / safe_tid if safe_tid else None
-    if base is None or (base / "spike-meta.json").is_symlink() or (base / "work").is_symlink() or not (base / "work").is_dir():
-        return None
-    meta = read_json(base / "spike-meta.json", default=None)
-    try:
-        return Path(os.path.realpath(str(base / "work"))) if (isinstance(meta, dict) and meta.get("enforce_timeout") is True and utc_now() < parse_utc(meta.get("expires_at_utc"))) else None
-    except ValueError:
-        return None
+    if sid := stage_id.strip():
+        r_hits = [(csid, rdir, cp) for csid, rdir, cp in entries if csid == sid and rdir]
+        target = r_hits[-1] if r_hits else (sid, "", vdir / sid / "phase1-context.json")
+        return not _stage_seal_valid(state_dir, target[0], target[2], key, target[1])
+    return False
 
 def _resolve_authentic_plugin_root(repo_real: Path) -> Optional[Path]:
     for cand_fn in (lambda: resolve_roles_dir().parent, lambda: Path(os.environ.get("ONEGOV_PLUGIN_ROOT", "").strip()) if os.environ.get("ONEGOV_PLUGIN_ROOT", "").strip() else None):
@@ -294,36 +277,6 @@ def is_authentic_1gov_invocation(toks: Sequence[str], cur: Sequence[Path], repo_
     auth = {Path(os.path.realpath(str(proot / p))) for p in ("bin/1gov", "engine/onegov/cli.py")}
     return (True, list(toks[i + 1 :]), None) if all(Path(os.path.realpath(str(Path(toks[i]) if Path(toks[i]).is_absolute() else (c / toks[i])))) in auth for c in cur) else (False, None, None)
 
-def extract_1gov_sub_pos(args: Sequence[str]) -> Tuple[List[str], Optional[str]]:
-    i, n = 0, len(args)
-    while i < n and args[i].startswith("-"):
-        if args[i] != "--json":
-            return [], f"FORBIDDEN_1GOV_LEADING_FLAG: leading flag '{args[i]}' before subcommand blocked"
-        i += 1
-    if i >= n:
-        return [], None
-    sub, j = args[i], i + 1
-    if sub in _ONE_WORD:
-        return [sub], None
-    while j < n:
-        if args[j] == "--":
-            return ([sub, args[j + 1]] if j + 1 < n else [sub]), None
-        if not args[j].startswith("-"):
-            return [sub, args[j]], None
-        j += 1 if ("=" in args[j] or args[j] in _BOOL_FLAGS) else 2
-    return [sub], None
-
-def check_1gov_role_rbac(base_role_id: str, sub_pos: Sequence[str], args: Sequence[str] = ()) -> Optional[str]:
-    if not sub_pos:
-        return f"FORBIDDEN_1GOV_SUBCMD: empty 1gov subcommand for '{base_role_id}'"
-    sub, act = sub_pos[0], (sub_pos[1] if len(sub_pos) >= 2 else "")
-    if sub in _OWNER_SINGLE or (act and (sub, act) in _OWNER_PAIRS):
-        return f"FORBIDDEN_OWNER_ONLY_COMMAND: '1gov {' '.join(sub_pos[:2])}' is Owner-only (LAW-05/13.1/15)"
-    if (sub, act) == ("roles", "sync-doc") and not any(a == "--check" and (k == 0 or not args[k - 1].startswith("--") or "=" in args[k - 1] or args[k - 1] in _BOOL_FLAGS) for k, a in enumerate(args)):
-        return "FORBIDDEN_OWNER_ONLY_COMMAND: '1gov roles sync-doc' without --check is Owner-only"
-    allowed = ROLE_1GOV_RBAC.get(base_role_id, frozenset())
-    return None if ((sub,) in allowed or (act and (sub, act) in allowed)) else f"FORBIDDEN_ROLE_1GOV_SUBCMD: role '{base_role_id}' cannot run '1gov {' '.join(sub_pos[:2])}'"
-
 def check_1gov_out_target(sub_pos: Sequence[str], out_path: Path, repo_real: Path, state_real: Path, policy: Optional[Dict[str, Any]], *, is_doc_flag: bool = False) -> Optional[str]:
     log_p, phys_p = Path(os.path.normpath(str(out_path))), Path(os.path.realpath(str(out_path)))
     if is_doc_flag:
@@ -347,21 +300,29 @@ def check_1gov_out_target(sub_pos: Sequence[str], out_path: Path, repo_real: Pat
     )
     return None if ok else f"FORBIDDEN_1GOV_OUT_TARGET: '{rsp}' disallowed for '1gov {' '.join(key)}'"
 
-def check_read_path_policy(ct: CanonicalTarget, cap: RoleCapability, repo_real: Path, state_real: Path, policy: Optional[Dict[str, Any]], *, pre_seal_active: bool = True) -> Optional[str]:
+def check_read_path_policy(ct: CanonicalTarget, cap: RoleCapability, repo_real: Path, state_real: Path, policy: Optional[Dict[str, Any]], *, pre_seal_active: bool = True, is_dir_list: bool = False) -> Optional[str]:
     if any(b == ".env" or b.startswith(".env.") or b.endswith((".pem", ".key")) or b.startswith("id_rsa") for b in (ct.logical_path.name.lower(), ct.physical_path.name.lower())):
         return f"FORBIDDEN_SECRET_READ: reading secret file '{ct.raw}' blocked (LAW-03.1)"
     rel_low = (ct.rel_path or "").lower()
     if ct.in_repo and "secrets" in rel_low.split("/"):
         return f"FORBIDDEN_SECRET_READ: reading secrets path '{ct.rel_path}' blocked (LAW-03.1)"
     in_st, srel = path_is_within(ct.physical_path, state_real, strict_allow=True)
-    srel_l = (srel or "").lower()
-    if in_st and (srel_l == "" or srel_l in _SENS_STATE or srel_l.startswith("waivers/") or srel_l == "scratch" or (srel_l.startswith("scratch/") and srel_l.endswith("/spike-meta.json"))):
-        return f"FORBIDDEN_SENSITIVE_STATE_READ: reading internal state '{srel or '<state_dir>'}' blocked (LAW-13.2)"
-    base, probe = cap.base_role_id, f"{rel_low} {srel_l} {ct.logical_path.name.lower()} {ct.physical_path.name.lower()}"
-    if base == "reviewer" and any(kw in probe for kw in NARRATIVE_KEYWORDS):
+    in_stl, srel_log = path_is_within(ct.logical_path, state_real, strict_allow=True, follow_symlinks=False)
+    srel_l, base = (srel or "").lower(), cap.base_role_id
+    is_blind = base in ("reviewer", "arbitrator") or (base == "verifier" and pre_seal_active)
+    for in_s, raw_s in ((in_st, srel), (in_stl, srel_log)):
+        if not in_s:
+            continue
+        sl = (raw_s or "").lower()
+        if (sl == "" and (not is_dir_list or is_blind)) or sl in _SENS_STATE or sl.startswith(("waivers/", "sessions/")) or sl == "scratch" or (sl.startswith("scratch/") and sl.endswith("/spike-meta.json")):
+            return f"FORBIDDEN_SENSITIVE_STATE_READ: reading internal state '{raw_s or '<state_dir>'}' blocked (LAW-13.2)"
+    in_staging = any(in_s and ((raw_s or "").lower() == "staging_handoffs" or (raw_s or "").lower().startswith("staging_handoffs/")) for in_s, raw_s in ((in_st, srel), (in_stl, srel_log)))
+    probe = f"{rel_low} {srel_l} {ct.logical_path.name.lower()} {ct.physical_path.name.lower()}"
+    if base == "reviewer" and (in_staging or any(kw in probe for kw in NARRATIVE_KEYWORDS)):
         return f"FORBIDDEN_REVIEWER_NARRATIVE_READ: reviewer cannot read persuasion note '{ct.raw}' (LAW-14.1)"
     if base == "verifier" and pre_seal_active and (
-        (in_st and (srel_l in _PRE_SEAL_FILES or srel_l == "handoffs" or srel_l.startswith("handoffs/") or srel_l == "capsules" or srel_l.startswith("capsules/review")))
+        in_staging
+        or (in_st and (srel_l in _PRE_SEAL_FILES or srel_l == "handoffs" or srel_l.startswith("handoffs/") or srel_l == "capsules" or srel_l.startswith("capsules/review")))
         or any(kw in probe for kw in (*NARRATIVE_KEYWORDS, "diff-capsule", "review-capsule")) or bool(re.search(r"(?:build|test)[^/\s]*log", probe))
     ):
         return f"FORBIDDEN_VERIFIER_PRE_SEAL_READ: verifier blocked from '{ct.raw}' before Phase 1 seal (LAW-14.2)"
@@ -374,3 +335,13 @@ def check_read_path_policy(ct: CanonicalTarget, cap: RoleCapability, repo_real: 
             return None
         return f"FORBIDDEN_ARBITRATOR_READ_SCOPE: arbitrator restricted to 4 appeal sources ('{ct.raw}') (LAW-15.3)"
     return None
+
+__all__ = [
+    "EXTENDABLE_ROLES", "NARRATIVE_KEYWORDS", "ROLE_1GOV_RBAC", "ROLE_ORDER", "RoleCapability", "TIER_ORDER",
+    "_BASE_1GOV", "_BOOL_FLAGS", "_DEFAULT_DOCS", "_ONE_WORD", "_OP_1GOV", "_OWNER_PAIRS", "_OWNER_SINGLE", "_SENS_STATE",
+    "bind_session_role", "check_1gov_out_target", "check_1gov_role_rbac", "check_read_path_policy",
+    "extract_1gov_sub_pos", "is_authentic_1gov_invocation", "is_pure_1gov_help_or_version",
+    "is_verifier_pre_seal_active", "load_effective_capability", "load_policy_docs_safe", "load_role_capability",
+    "load_role_profile", "record_pending_delegation", "resolve_active_spike_workdir", "resolve_active_spike_workdirs",
+    "resolve_roles_dir", "resolve_sdd_doc_globs", "resolve_session_role_lease", "resolve_write_globs", "write_spike_meta",
+]

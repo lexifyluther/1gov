@@ -1,23 +1,23 @@
-"""1GOV Layer 5 Single-Pass Closed-EBNF POSIX Lexer, Env & Python/Node Guards (PEP 420)."""
 from __future__ import annotations
 
-import re
+import os, re, subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
-from onegov.guard_flags import check_dev_runner_safe, validate_runner_path_arg
+from onegov.display_isolation import run_guarded_argv
+from onegov.guard_flags import validate_runner_path_arg
+from onegov.guard_shell_tools import check_dev_runner_safe, check_node_dev_safe, check_python_stdlib_module_safe, extract_python_json_tool_args, require_architect_spike_cwd
 
 _SAFE_INLINE_ENV_VARS = frozenset({"CI", "TZ", "LANG", "LC_ALL", "LC_CTYPE", "NO_COLOR", "FORCE_COLOR", "TERM", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "DEBUG", "VERBOSE"})
 _FORBIDDEN_EXP_VARS = frozenset({"ENV", "PATH", "HOME", "IFS", "OLDPWD"})
 _RAW_SENSITIVE_ENV_RE = re.compile(
-    r"\b(?:ONEGOV_[A-Za-z0-9_]+|BASH_ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_[A-Za-z0-9_]+|"
-    r"PYTHON(?!DONTWRITEBYTECODE\b|UNBUFFERED\b)[A-Za-z0-9_]*|IFS|OLDPWD|NODE_[A-Za-z0-9_]+|NPM_[A-Za-z0-9_]+|"
-    r"CARGO_[A-Za-z0-9_]+|GOFLAGS|SHELLOPTS|BASHOPTS|PROMPT_COMMAND|CDPATH|ZDOTDIR|FPATH|XDG_[A-Za-z0-9_]+|"
-    r"RIPGREP_[A-Za-z0-9_]+|LESS(?:OPEN|CLOSE|CHARSET|HISTFILE)|GIT_[A-Za-z0-9_]+)\b"
+    r"\b(?:ONEGOV_[A-Za-z0-9_]+|BASH_ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_[A-Za-z0-9_]+|PYTHON(?!DONTWRITEBYTECODE\b|UNBUFFERED\b)[A-Za-z0-9_]*|IFS|OLDPWD|NODE_[A-Za-z0-9_]+|NPM_[A-Za-z0-9_]+|"
+    r"CARGO_[A-Za-z0-9_]+|GOFLAGS|SHELLOPTS|BASHOPTS|PROMPT_COMMAND|CDPATH|ZDOTDIR|FPATH|XDG_[A-Za-z0-9_]+|RIPGREP_[A-Za-z0-9_]+|LESS(?:OPEN|CLOSE|CHARSET|HISTFILE)|GIT_[A-Za-z0-9_]+)\b"
 )
 _ARITH_ASSIGN_RE, _PARAM_ASSIGN_RE = re.compile(r"\(\([^)]*[A-Za-z_][A-Za-z0-9_]*\s*(?:[+\-*/%&|^]?=(?!=)|\+\+|--)[^)]*\)\)"), re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?=")
-_SAFE_PY_MODULES, _PY_RUNNER_MODULES = frozenset({"unittest", "pytest", "mypy", "ruff", "flake8", "onegov.cli"}), frozenset({"unittest", "pytest", "mypy", "ruff", "flake8"})
+_PY_RUNNER_MODULES, _PY_STDLIB_MODULES = frozenset({"unittest", "pytest", "mypy", "ruff", "flake8"}), frozenset({"json.tool", "py_compile"})
+_SAFE_PY_MODULES = _PY_RUNNER_MODULES | _PY_STDLIB_MODULES | frozenset({"onegov.cli"})
 _SAFE_PY_SHORT, _PY_EXE_RE = frozenset("uBOEsSIqvV"), re.compile(r"^python\d*(?:\.\d+)*$")
 _ASSIGN_KEY_RE, _FUNC_DEF_RE = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)="), re.compile(r"(?:^|[\s;&|\n\r({])[^\s;&|()<>='\"`]+\s*\(\s*\)")
 _SAFE_PARAM_EXP_RE = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)(?:(?::-|-|:\+|\+)[A-Za-z0-9_./+%-]*)?\Z")
@@ -41,9 +41,7 @@ class ParsedSegment:
     op_after: str
     in_redirs: Tuple[WordToken, ...] = ()
 
-
 def iter_posix_unquoted(text: str) -> Iterator[Tuple[int, str, bool]]:
-    """Canonical POSIX quote/escape scanner yielding (idx, ch, in_double_quotes) for active syntax."""
     in_s = in_d = esc = False
     i, n = 0, len(text)
     while i < n:
@@ -66,9 +64,7 @@ def iter_posix_unquoted(text: str) -> Iterator[Tuple[int, str, bool]]:
             yield i, ch, False
         i += 1
 
-
 def strip_posix_comments(raw: str) -> str:
-    """Canonical POSIX pre-pass: strip word-start # comments (to \\n) and collapse \\\\+\\n outside '...'."""
     out: List[str] = []
     in_s = in_d = esc = False
     at_ws, i, n = True, 0, len(raw)
@@ -100,7 +96,6 @@ def strip_posix_comments(raw: str) -> str:
         i += 1
     return "".join(out)
 
-
 def has_unquoted_ansi_c_quote(text: str) -> bool:
     return any(not in_d and ch == "$" and text[i : i + 2] == "$'" for i, ch, in_d in iter_posix_unquoted(text))
 def _is_dangerous_param_at(text: str, i: int) -> bool:
@@ -115,13 +110,14 @@ def has_unquoted_arith_or_cr(text: str) -> bool:
     return any((not in_d and (ch == "\r" or text[i : i + 2] == "((")) or (in_d and ch == "$" and text[i : i + 3] == "$((") for i, ch, in_d in iter_posix_unquoted(text))
 def _is_valid_double_amp(text: str, i: int) -> bool:
     n = len(text)
-    return (text[i : i + 2] == "&&" and text[i : i + 3] != "&&&" and (i == 0 or text[i - 1] != "&")) or (
-        i > 0 and text[i - 1 : i + 1] == "&&" and (i + 1 == n or text[i + 1] != "&") and (i < 2 or text[i - 2] != "&")
-    )
-
+    return (text[i : i + 2] == "&&" and text[i : i + 3] != "&&&" and (i == 0 or text[i - 1] != "&")) or (i > 0 and text[i - 1 : i + 1] == "&&" and (i + 1 == n or text[i + 1] != "&") and (i < 2 or text[i - 2] != "&"))
+def _is_ro_safe_stderr_redir(cleaned: str, i: int, ch: str) -> bool:
+    n = len(cleaned)
+    if ch == ">":
+        return (i >= 1 and cleaned[i - 1 : i + 10] == "2>/dev/null" and (i == 1 or cleaned[i - 2] in " \t;|&") and (i + 10 == n or cleaned[i + 10] in " \t;|&")) or (i >= 1 and cleaned[i - 1 : i + 3] == "2>&1" and (i == 1 or cleaned[i - 2] in " \t;|&") and (i + 3 == n or cleaned[i + 3] in " \t;|&"))
+    return ch == "&" and i >= 2 and cleaned[i - 2 : i + 2] == "2>&1" and (i == 2 or cleaned[i - 3] in " \t;|&") and (i + 2 == n or cleaned[i + 2] in " \t;|&")
 
 def _scan_forbidden_syntax(raw_cmd: str, cleaned: str, *, ro_mode: bool, violations: List[str]) -> bool:
-    """Enforce priority-ordered closed-EBNF syntax gate."""
     active = list(iter_posix_unquoted(cleaned))
     unq = "".join(ch if idx in {i for i, _, d in active if not d} else " " for idx, ch in enumerate(cleaned))
     checks = (
@@ -143,11 +139,10 @@ def _scan_forbidden_syntax(raw_cmd: str, cleaned: str, *, ro_mode: bool, violati
     safe_braces = {p for i, ch, d in active if not ro_mode and not d and ch == "$" and cleaned[i : i + 2] == "${" for e in (cleaned.find("}", i + 2),) if e != -1 for p in (i + 1, e)}
     for i, ch, d in active:
         if ro_mode:
-            ok_dn = ch == ">" and i >= 1 and cleaned[i - 1 : i + 10] == "2>/dev/null" and (i == 1 or cleaned[i - 2] in " \t;|&") and (i + 10 == len(cleaned) or cleaned[i + 10] in " \t;|&")
             if ch == "$":
                 violations.append("READ_ONLY_FORBIDDEN_EXPANSION: '$' blocked for read-only role (LAW-02.4)")
                 return True
-            if not d and ((ch in "\n><(){}" and not ok_dn) or (ch == "&" and not _is_valid_double_amp(cleaned, i))):
+            if not d and ((ch in "\n><(){}" and not _is_ro_safe_stderr_redir(cleaned, i, ch)) or (ch == "&" and not _is_valid_double_amp(cleaned, i) and not _is_ro_safe_stderr_redir(cleaned, i, ch))):
                 violations.append(f"READ_ONLY_FORBIDDEN_SYNTAX: '{ch}' blocked for read-only role (LAW-02.4)")
                 return True
         elif not d:
@@ -159,7 +154,6 @@ def _scan_forbidden_syntax(raw_cmd: str, cleaned: str, *, ro_mode: bool, violati
                 return True
     return False
 
-
 def _read_word_token(seg: str, i: int) -> Tuple[WordToken, int]:
     buf: List[str] = []
     started = has_exp = has_brace = has_glob = saw_q_eq = val_unsafe = False
@@ -168,8 +162,7 @@ def _read_word_token(seg: str, i: int) -> Tuple[WordToken, int]:
     while i < n:
         ch = seg[i]
         if in_d and ch == "\\" and i + 1 < n and seg[i + 1] in ('"', "\\", "$", "`", "\n"):
-            if seg[i + 1] != "\n":
-                buf.append(seg[i + 1])
+            buf.append(seg[i + 1]) if seg[i + 1] != "\n" else None
             i += 2
             continue
         if in_s or in_d or esc:
@@ -180,8 +173,7 @@ def _read_word_token(seg: str, i: int) -> Tuple[WordToken, int]:
                 in_s = in_d = False
             else:
                 if in_d and ch in ("$", "`"):
-                    has_exp = True
-                    val_unsafe |= eq_idx != -1
+                    has_exp, val_unsafe = True, (val_unsafe or eq_idx != -1)
                 buf.append(ch)
         elif ch in " \t\n\r<>" or (ch == "&" and i + 1 < n and seg[i + 1] == ">"):
             break
@@ -206,7 +198,6 @@ def _read_word_token(seg: str, i: int) -> Tuple[WordToken, int]:
     m = _ASSIGN_KEY_RE.match(text) if (started and eq_idx > 0 and not saw_q_eq) else None
     return (WordToken(text, has_exp, has_brace, has_glob, m.group(1) if m else None, val_unsafe) if started else WordToken("", False, False, False)), i
 
-
 def _parse_segment_tokens(seg: str, *, ro_mode: bool) -> Tuple[Tuple[WordToken, ...], Tuple[WordToken, ...], Tuple[WordToken, ...], bool]:
     words, redirs, in_redirs, has_in, i, n = [], [], [], False, 0, len(seg)
     while i < n:
@@ -216,6 +207,9 @@ def _parse_segment_tokens(seg: str, *, ro_mode: bool) -> Tuple[Tuple[WordToken, 
             break
         if ro_mode and seg[i : i + 11] == "2>/dev/null" and (i + 11 == n or seg[i + 11] in " \t"):
             i += 11
+            continue
+        if ro_mode and seg[i : i + 4] == "2>&1" and (i + 4 == n or seg[i + 4] in " \t"):
+            i += 4
             continue
         fd_j = i
         while fd_j < n and seg[fd_j].isdigit():
@@ -242,9 +236,7 @@ def _parse_segment_tokens(seg: str, *, ro_mode: bool) -> Tuple[Tuple[WordToken, 
         words.append(wt)
     return tuple(words), tuple(redirs), tuple(in_redirs), has_in
 
-
 def lex_and_split_segments(raw_cmd: str, *, ro_mode: bool, violations: List[str]) -> List[ParsedSegment]:
-    """Single-pass POSIX comment strip, closed-EBNF syntax gate & operator splitter."""
     cleaned = strip_posix_comments(raw_cmd)
     if _scan_forbidden_syntax(raw_cmd, cleaned, ro_mode=ro_mode, violations=violations):
         return []
@@ -260,8 +252,7 @@ def lex_and_split_segments(raw_cmd: str, *, ro_mode: bool, violations: List[str]
             op = (ch + ch) if (ch in "&|" and nxt == ch) else ch
             if seg := cleaned[start:i].strip():
                 raw_segs.append((seg, next_piped, op))
-            start = skip_until = i + len(op)
-            next_piped = op == "|"
+            start, skip_until, next_piped = i + len(op), i + len(op), (op == "|")
     if tail := cleaned[start:].strip():
         raw_segs.append((tail, next_piped, ""))
     out: List[ParsedSegment] = []
@@ -275,7 +266,6 @@ def lex_and_split_segments(raw_cmd: str, *, ro_mode: bool, violations: List[str]
             out.append(ParsedSegment(words=words, redirs=redirs, has_in_redir=has_in, piped_in=piped_in, op_after=op_after, in_redirs=in_redirs))
     return out
 
-
 def check_raw_env_tamper(raw_cmd: str, violations: List[str]) -> None:
     if m := _RAW_SENSITIVE_ENV_RE.search(raw_cmd):
         violations.append(f"FORBIDDEN_AGENT_SESSION_TAMPER: sensitive env var '{m.group(0)}' is blocked (LAW-03.2)")
@@ -283,14 +273,25 @@ def check_raw_env_tamper(raw_cmd: str, violations: List[str]) -> None:
         violations.append("FORBIDDEN_AGENT_SESSION_TAMPER: arithmetic variable assignment is blocked (LAW-03.2)")
     if _PARAM_ASSIGN_RE.search(raw_cmd):
         violations.append("FORBIDDEN_AGENT_SESSION_TAMPER: parameter-expansion assignment is blocked (LAW-03.2)")
+
 def check_inline_env_key(key: str, unsafe_val: bool, violations: List[str]) -> None:
     if key.strip() not in _SAFE_INLINE_ENV_VARS or unsafe_val:
         violations.append(f"FORBIDDEN_AGENT_SESSION_TAMPER: inline env override '{key}' not in safe allowlist (LAW-03.2)")
 def _is_1gov_script(path_tok: str, include_scripts: bool) -> bool:
-    an = path_tok.replace("\\", "/").lower()
-    nm = Path(an).name
+    an, nm = path_tok.replace("\\", "/").lower(), Path(path_tok.replace("\\", "/").lower()).name
     return nm in ("1gov", "cli.py") or an.endswith("onegov/cli.py") or (include_scripts and (nm in _BUNDLED_SCRIPT_NAMES or ("/scripts/" in an and an.endswith(".py"))))
-
+def _extract_path_cands(args: Sequence[str]) -> List[str]:
+    vals = (x.split("=", 1)[1] if (x.startswith("-") and "=" in x) else (x[2:] if (x.startswith("-") and not x.startswith("--") and len(x) > 2) else ("" if x.startswith("-") else x)) for x in args)
+    return [v for v in vals if v and (v.startswith(("/", "~", "./", "../")) or any(t in v for t in ("/", "\\", "..", "\x00")))]
+def _is_probe_harness_runner(script_arg: str, runner_extra_roots: Sequence[Path]) -> bool:
+    if not script_arg or not runner_extra_roots or "\x00" in script_arg or script_arg.startswith("~"):
+        return False
+    p = Path(script_arg)
+    try:
+        ok = p.is_absolute() and ".." not in p.parts and p.name == "run_tests.py" and not p.is_symlink() and not p.parent.is_symlink() and p.is_file()
+    except OSError:
+        return False
+    return ok and any(Path(os.path.realpath(str(p))) == Path(os.path.realpath(str(rr))) / "run_tests.py" for rr in runner_extra_roots)
 
 def extract_python_1gov_args(toks: List[str], *, include_scripts: bool = False) -> Optional[List[str]]:
     if not toks:
@@ -312,66 +313,61 @@ def extract_python_1gov_args(toks: List[str], *, include_scripts: bool = False) 
             return toks[i + 1 :] if _is_1gov_script(a, include_scripts) else None
     return None
 
-
-def check_python_node_safe(
-    exe: str, toks: List[str], has_in: bool, violations: List[str], *,
-    repo_root: Optional[Path] = None, cur_cwds: Optional[Sequence[Path]] = None,
-    extra_roots: Sequence[Path] = (), probe_only: bool = False,
-) -> None:
-    """Post-CWD positive flag, module, script-containment & runner-delegation guard."""
-    if has_in or "-" in toks[1:]:
-        violations.append(f"FORBIDDEN_PIPED_INTERPRETER_EXEC: piped/stdin execution via '{exe}' is blocked (LAW-03.2)")
-        return
+def check_python_node_safe(exe: str, toks: List[str], has_in: bool, violations: List[str], *, repo_root: Optional[Path] = None, cur_cwds: Optional[Sequence[Path]] = None, extra_roots: Sequence[Path] = (), runner_extra_roots: Sequence[Path] = (), probe_only: bool = False, arch_spike_only: bool = False, allow_1gov_stdin: bool = False) -> None:
     if exe.startswith("node"):
-        if probe_only:
-            violations.append(f"FORBIDDEN_RUNTIME_PROBE_CMD: '{exe}' is blocked in runtime_probe mode (LAW-02.4)")
-            return
-        i = 1
-        while i < len(toks) and toks[i].startswith("-"):
-            if toks[i] not in ("--check", "--version", "-v"):
-                violations.append(f"FORBIDDEN_NODE_FLAG: node flag '{toks[i]}' is blocked (LAW-03.2)")
-                return
-            i += 1
-        if i >= len(toks) and not any(a in ("--version", "-v") for a in toks[1:]):
-            violations.append("FORBIDDEN_NODE_REPL: bare node invocation without script is blocked (LAW-03.2)")
-        elif i < len(toks):
-            validate_runner_path_arg(exe, toks[i], repo_root, cur_cwds, violations, extra_roots=extra_roots)
-        return
+        return check_node_dev_safe(exe, toks, has_in, violations, repo_root=repo_root, cur_cwds=cur_cwds, extra_roots=extra_roots, runner_extra_roots=runner_extra_roots, probe_only=probe_only, arch_spike_only=arch_spike_only)
+    is_jtool = extract_python_json_tool_args(toks) is not None
+    m_pos = next((k for k in range(1, len(toks)) if toks[k] == "-m" or (toks[k].startswith("-") and not toks[k].startswith("--") and "m" in toks[k][1:])), len(toks))
+    if (has_in and not is_jtool) or "-" in (toks[1:m_pos] if (allow_1gov_stdin or is_jtool) else toks[1:]):
+        return violations.append(f"FORBIDDEN_PIPED_INTERPRETER_EXEC: piped/stdin execution via '{exe}' is blocked (LAW-03.2)")
     i, saw_ver, has_iso = 1, False, False
     ok_short = frozenset("BvquIV") if probe_only else _SAFE_PY_SHORT
-    ok_mods = frozenset({"unittest", "pytest"}) if probe_only else _SAFE_PY_MODULES
+    ok_mods = frozenset({"unittest", "pytest", "json.tool"}) if probe_only else _SAFE_PY_MODULES
     while i < len(toks) and toks[i].startswith("-") and toks[i] != "--":
         a = toks[i]
         if a == "--version":
             saw_ver = True
         elif a.startswith("--") or len(a) == 1:
-            violations.append(f"FORBIDDEN_PYTHON_FLAG: python flag '{a}' is blocked (LAW-03.2)")
-            return
+            return violations.append(f"FORBIDDEN_PYTHON_FLAG: python flag '{a}' is blocked (LAW-03.2)")
         else:
             for j, ch in enumerate(a[1:], 1):
                 if ch in ok_short:
-                    saw_ver |= ch == "V"
-                    has_iso |= ch == "I"
+                    saw_ver, has_iso = (saw_ver or ch == "V"), (has_iso or ch == "I")
                 elif ch == "m":
                     mod = a[j + 1 :] if j + 1 < len(a) else (toks[i + 1] if i + 1 < len(toks) else "")
                     rest = toks[i + 1 :] if j + 1 < len(a) else toks[i + 2 :]
-                    if mod not in ok_mods:
+                    if mod in _PY_STDLIB_MODULES:
+                        check_python_stdlib_module_safe(mod, rest, violations, repo_root=repo_root, cur_cwds=cur_cwds, extra_roots=extra_roots, runner_extra_roots=runner_extra_roots, probe_only=probe_only, arch_spike_only=arch_spike_only)
+                    elif mod not in ok_mods:
                         violations.append(f"FORBIDDEN_PYTHON_MODULE_EXEC: 'python -m {mod}' not in allowlist (LAW-03.2)")
                     elif mod == "onegov.cli" and not has_iso:
                         violations.append("FORBIDDEN_UNISOLATED_1GOV_MODULE: 'python -m onegov.cli' requires '-I' (LAW-03.2)")
                     elif mod in _PY_RUNNER_MODULES:
-                        check_dev_runner_safe(mod, [mod, *rest], violations, repo_root=repo_root, cur_cwds=cur_cwds, extra_roots=extra_roots)
+                        check_dev_runner_safe(mod, [mod, *rest], violations, repo_root=repo_root, cur_cwds=cur_cwds, extra_roots=extra_roots, runner_extra_roots=runner_extra_roots, probe_only=probe_only, arch_spike_only=arch_spike_only)
                     return
                 else:
-                    violations.append(f"FORBIDDEN_INLINE_INTERPRETER_EXEC: python flag '-{ch}' is blocked (LAW-03.2)")
-                    return
+                    return violations.append(f"FORBIDDEN_INLINE_INTERPRETER_EXEC: python flag '-{ch}' is blocked (LAW-03.2)")
         i += 1
-    if i < len(toks) and toks[i] == "--":
-        i += 1
+    i += 1 if (i < len(toks) and toks[i] == "--") else 0
     if i >= len(toks) and not saw_ver:
         violations.append("FORBIDDEN_PYTHON_REPL: bare python invocation without script/-m is blocked (LAW-03.2)")
     elif i < len(toks):
         if probe_only:
-            violations.append(f"FORBIDDEN_RUNTIME_PROBE_SCRIPT: arbitrary script '{toks[i]}' blocked in runtime_probe (LAW-02.4)")
+            if not _is_probe_harness_runner(toks[i], runner_extra_roots):
+                violations.append(f"FORBIDDEN_RUNTIME_PROBE_SCRIPT: arbitrary script '{toks[i]}' blocked in runtime_probe (LAW-02.4)")
+            else:
+                for a_p in _extract_path_cands(toks[i + 1 :]):
+                    validate_runner_path_arg(exe, a_p, repo_root or Path(os.path.realpath(str(runner_extra_roots[0]))), cur_cwds, violations, runner_extra_roots=runner_extra_roots)
+        elif arch_spike_only and not _is_1gov_script(toks[i], False):
+            if require_architect_spike_cwd(exe, cur_cwds or (), extra_roots, violations):
+                for a_p in (toks[i], *_extract_path_cands(toks[i + 1 :])):
+                    validate_runner_path_arg(exe, a_p, repo_root, cur_cwds, violations, extra_roots=extra_roots, only_extra_roots=True)
         else:
-            validate_runner_path_arg(exe, toks[i], repo_root, cur_cwds, violations, allow_plugin_root=_is_1gov_script(toks[i], True), extra_roots=extra_roots)
+            validate_runner_path_arg(exe, toks[i], repo_root, cur_cwds, violations, allow_plugin_root=_is_1gov_script(toks[i], True), extra_roots=extra_roots, runner_extra_roots=runner_extra_roots)
+
+def exec_guarded_command(cmd: str, cwd: Path, *, timeout: int = 180, env: Optional[Dict[str, str]] = None, wrapper_prefix: Sequence[str] = ()) -> subprocess.CompletedProcess:
+    lex_v: List[str] = []
+    segs = lex_and_split_segments(cmd, ro_mode=False, violations=lex_v)
+    if lex_v:
+        raise ValueError(f"GUARDED_EXEC_SYNTAX_BLOCKED: {'; '.join(lex_v)}")
+    return run_guarded_argv(segs, cmd, cwd, timeout=timeout, env=env, wrapper_prefix=wrapper_prefix)

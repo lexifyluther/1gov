@@ -1,4 +1,4 @@
-schema_version: "2.2"
+schema_version: "2.3"
 workflow_id: "stage2/debug"
 stage: "stage2_execution"
 title: "Phân Loại 3 Nhóm Lỗi, Chẩn Đoán Nâng Bậc & Khóa Hồi Quy (Ratchet)"

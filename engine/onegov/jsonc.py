@@ -1,4 +1,3 @@
-"""1GOV String-Aware JSONC Parser (strips UTF-8 BOM, // and /* */ comments, trailing commas)."""
 from __future__ import annotations
 
 import json
@@ -94,6 +93,5 @@ def _strip_trailing_commas(s: str) -> str:
 
 
 def loads_jsonc(raw: str) -> Any:
-    """Parse JSON or JSONC (with BOM, comments, trailing commas) cleanly; fail closed on invalid syntax."""
     cleaned = _strip_trailing_commas(_strip_comments(raw.lstrip("\ufeff")))
     return json.loads(cleaned)

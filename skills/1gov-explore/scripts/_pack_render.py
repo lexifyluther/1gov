@@ -1,4 +1,3 @@
-"""Directory tree, token budget allocation, Markdown rendering, and baseline builder for codemap-pack."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -21,7 +20,8 @@ def render_directory_tree(files: List[Dict[str, Any]]) -> str:
     out: List[str] = []
     def _w(node: Dict[str, Any], pref: str) -> None:
         for dn in sorted(node["d"]):
-            out.append(f"{pref}{dn}/"); _w(node["d"][dn], pref + "  ")
+            out.append(f"{pref}{dn}/")
+            _w(node["d"][dn], pref + "  ")
         for fn in sorted(node["f"]):
             out.append(f"{pref}{fn} ({node['f'][fn]} lines)")
     _w(root, "")
@@ -36,7 +36,8 @@ def _cap_text(text: str, max_tokens: int, notice: str) -> str:
         t = estimate_tokens(ln) + 1
         if used + t > budget:
             break
-        kept.append(ln); used += t
+        kept.append(ln)
+        used += t
     om = max(0, len(lines) - len(kept))
     if om > 0:
         kept.append(notice.format(omitted=om))
@@ -50,7 +51,9 @@ def allocate_token_budget(entries: List[Dict[str, Any]], tree_str: str, max_toke
     for e in entries:
         body, btok = e["body"], e["est_tokens"] + 16
         if btok <= rem:
-            rem -= btok; status, rend = "packed", body; packed.append((e, rend))
+            rem -= btok
+            status, rend = "packed", body
+            packed.append((e, rend))
         elif rem >= 120:
             rend = _cap_text(body, max(32, rem - 16), f"{CHUNK_SEPARATOR} [TRUNCATED: {{omitted}} lines omitted; max_tokens={max_tokens}]").rstrip("\n")
             rem, status = 0, "truncated"
@@ -70,7 +73,8 @@ def aggregate_stats(entries: List[Dict[str, Any]], truncs: List[Dict[str, Any]],
     for e in entries:
         langs[e["language"]] = langs.get(e["language"], 0) + 1
         if e["redactions"]:
-            rc = sum(e["redactions"].values()); tot_red += rc
+            rc = sum(e["redactions"].values())
+            tot_red += rc
             red_files.append({"path": e["path"], "rules": e["redactions"], "count": rc})
     warns = []
     if truncs or omits:

@@ -1,32 +1,40 @@
 #!/usr/bin/env python3
-"""1GOV Stage 2 V1 Code Honesty (LAW-11), Syntax Check (LAW-12.2) & Test Lock (LAW-12.5)."""
 from __future__ import annotations
 
-import argparse, ast, json, os, re, sys
+import argparse
+import json
+import os
+import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+_DIR = Path(__file__).resolve().parent
 _PS = Path(__file__).resolve().parents
-for _p in ((*([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared"] if len(_PS) > 2 else []), Path(os.environ.get("ONEGOV_PLUGIN_ROOT", "")) / "engine")):
-    if (_p / "onegov" / "common.py").is_file():
-        sys.path.insert(0, str(_p)); break
+for _p in (_DIR, *([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared"] if len(_PS) > 2 else []), Path(os.environ.get("ONEGOV_PLUGIN_ROOT", "")) / "engine"):
+    if _p == _DIR or (_p / "onegov" / "common.py").is_file():
+        if str(_p) not in sys.path:
+            sys.path.insert(0, str(_p))
+        if _p != _DIR:
+            break
 
+from _honesty_ast import (
+    CODE_EXTS, GENERIC_ASSERT_RE, GO_TEST_RE, IGNORE_DIRS, JS_TEST_RE, NOT_IMPL_NAME,
+    PY_EXCEPT_PASS_RE, RS_TEST_RE, _is_in_submodule, _is_pass_ellip, _norm_git_z_path,
+    _py_funcs, _py_tautology, _submodule_paths, add_v, check_baseline, extract_tests_asserts,
+    scan_python_ast, walk_code_files,
+)
 from onegov.common import norm_rel, redact_obj, redact_secrets, run_git
 from onegov.yamlish import load_yaml_file
 
-IGNORE_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "out", "target", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache", "coverage", ".worktrees", ".next", ".nuxt", ".1gov", ".1gov-runtime", ".claude", ".cursor", ".codex", ".gemini", ".agents", ".opencode"}
-CODE_EXTS = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php", ".sh"}
 REQ_ID_RE = re.compile(r"\AREQ-[A-Za-z0-9._-]+\Z")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-NOT_IMPL_NAME = "NotImplemented" + "Error"
 
-# Split literals avoid self-triggering when honesty-gate audits itself
 MARKER_RE = re.compile(r"\b(?:T" + r"ODO|F" + r"IXME|X" + r"XX|H" + r"ACK)\b")
 UNIMPL_RE = re.compile(rf"\b{NOT_IMPL_NAME}\b|\bunimplemented!\s*\(|\btodo!\s*\(|throw\s+new\s+Error\s*\(\s*['\"][^'\"]*not\s+implemented|panic\s*\(\s*['\"][^'\"]*not\s+implemented", re.I)
 STUB_LINE_RE = re.compile(r"return\s+(?:null|nil|undefined)\s*;?\s*//\s*stub\b|//\s*stub\b|/\*\s*stub\s*\*/", re.I)
 CATCH_EMPTY_RE = re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?://[^\n]*)?(?:/\*[^*]*\*/)?\s*\}")
-PY_EXCEPT_PASS_RE = re.compile(r"^\s*except\b[^:]*:\s*(?:pass|\.\.\.)\s*(?:#.*)?$")
 SLEEP_RE = re.compile(r"\b(?:time\.sleep|asyncio\.sleep|setTimeout|Thread\.sleep|time\.Sleep)\s*\(")
 FAKE_COMMENT_RE = re.compile(r"(?:#|//|/\*).*?\b(?:fake|dummy|mock|simulate|placeholder)\b", re.I)
 TAUTOLOGY_RES = (
@@ -44,8 +52,6 @@ TEST_ENV_RES = (
     re.compile(r"^\s*if\b[^#\n]*(?:\bCI\b\s+in\s+os\.environ|\bprocess\.env\.CI\b|\bCI\b\s*(?:==|!=|\)|:))"),
 )
 TEST_SKIP_RE = re.compile(r"\.(?:skip|only)\s*\(|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.skip\s*\(|@unittest\.skip(?:If|Unless)?\b|\bself\.skipTest\s*\(|#\[\s*ignore(?:\s*=|\s*\])|\bt\.Skip(?:f|Now)?\s*\(|@(?:Disabled|Ignore)\b")
-JS_TEST_RE, GO_TEST_RE, RS_TEST_RE = re.compile(r"\b(?:it|test)\s*\(\s*(['\"`])(.+?)\1"), re.compile(r"^\s*func\s+(Test\w+)\s*\(", re.M), re.compile(r"#\[test\]\s*(?:async\s+)?fn\s+(\w+)")
-GENERIC_ASSERT_RE = re.compile(r"\b(?:assert|expect|should|t\.Error\w*|t\.Fatal\w*|require\.\w+|assert_eq!|assert_ne!|assert!)\b")
 
 
 def is_test_file(rel: str) -> bool:
@@ -70,15 +76,11 @@ def read_thresholds(policy_path: Optional[str], baseline: Optional[Dict[str, Any
     return mf, mn
 
 
-def _norm_git_z_path(raw: str) -> str:
-    s = re.sub(r"/{2,}", "/", raw.replace("\\", "/")).lstrip("/")
-    return "/".join(seg for seg in s.split("/") if seg and seg != ".")
-
-
 def collect_diff_targets(repo: Path, base_ref: str, staged: bool) -> Tuple[Dict[str, Dict[str, Any]], List[str], bool]:
     has_commit = run_git(repo, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"]).returncode == 0
     if not has_commit and not (staged and base_ref == "HEAD"):
         run_git(repo, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"], check=True)
+    subs = _submodule_paths(repo)
     db = base_ref if has_commit else EMPTY_TREE_SHA
     ns_cmds = (["diff", "--cached", "-M", "--name-status", "-z", db],) if staged else (["diff", "-M", "--name-status", "-z", db], ["diff", "--cached", "-M", "--name-status", "-z", db])
     u0_base = ["-M", "-U0", "--text", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
@@ -94,13 +96,13 @@ def collect_diff_targets(repo: Path, base_ref: str, staged: bool) -> Tuple[Dict[
                 continue
             if st.startswith(("R", "C")) and idx + 2 < len(toks):
                 old_p, new_p = _norm_git_z_path(toks[idx + 1]), _norm_git_z_path(toks[idx + 2])
-                if new_p:
+                if new_p and not _is_in_submodule(new_p, subs):
                     ent = targets.setdefault(new_p, {"is_new": False, "old_path": old_p, "added_lines": set()})
                     ent["is_new"], ent["old_path"] = False, ent["old_path"] or old_p
                 idx += 3
             elif idx + 1 < len(toks):
                 p = _norm_git_z_path(toks[idx + 1])
-                if p:
+                if p and not _is_in_submodule(p, subs):
                     if st.startswith("D"):
                         if p not in deleted:
                             deleted.append(p)
@@ -111,7 +113,7 @@ def collect_diff_targets(repo: Path, base_ref: str, staged: bool) -> Tuple[Dict[
                 idx += 1
     if not staged:
         for ln in run_git(repo, ["ls-files", "--others", "--exclude-standard", "-z"], check=True).stdout.split("\x00"):
-            if p := _norm_git_z_path(ln):
+            if (p := _norm_git_z_path(ln)) and not _is_in_submodule(p, subs):
                 targets[p] = {"is_new": True, "old_path": None, "added_lines": set()}
     for cmd in u0_cmds:
         cur: Optional[str] = None
@@ -124,14 +126,6 @@ def collect_diff_targets(repo: Path, base_ref: str, staged: bool) -> Tuple[Dict[
                 if m and int(m.group(2) or "1") > 0:
                     targets[cur]["added_lines"].update(range(int(m.group(1)), int(m.group(1)) + int(m.group(2) or "1")))
     return targets, deleted, has_commit
-
-
-def walk_code_files(repo: Path) -> List[str]:
-    out: List[str] = []
-    for root, dirs, files in os.walk(repo):
-        dirs[:] = sorted(d for d in dirs if d not in IGNORE_DIRS)
-        out.extend(_norm_git_z_path(str((Path(root) / fn).relative_to(repo))) for fn in sorted(files) if Path(fn).suffix.strip().lower() in CODE_EXTS)
-    return out
 
 
 def _extract_comment(raw: str, ext: str) -> str:
@@ -148,12 +142,6 @@ def _extract_comment(raw: str, ext: str) -> str:
             return raw[i:]
         i += 1
     return ""
-
-
-def add_v(bucket: List[Dict[str, Any]], seen: Set[Tuple[str, str, int]], rid: str, law: str, rel: str, ln: int, snip: str, msg: str) -> None:
-    if (rid, rel, ln) not in seen:
-        seen.add((rid, rel, ln))
-        bucket.append({"rule_id": rid, "law_ref": law, "file": redact_secrets(rel)[0], "line": ln, "snippet": redact_secrets(snip.strip()[:160])[0], "message": redact_secrets(msg)[0]})
 
 
 def scan_lines(rel: str, lines: List[str], added: Set[int], allow_req: Optional[str], violations: List[Dict[str, Any]], waived: List[Dict[str, Any]], seen: Set[Tuple[str, str, int]]) -> None:
@@ -180,115 +168,6 @@ def scan_lines(rel: str, lines: List[str], added: Set[int], allow_req: Optional[
             add_v(waived if allow_req else violations, seen, "TEST_LOCK_SKIP_OR_ONLY", "LAW-12.5", rel, ln, raw, "Test skip/only/ignore weakens test integrity")
 
 
-def _py_funcs(tree: ast.AST) -> List[Tuple[str, int, int]]:
-    out: List[Tuple[str, int, int]] = []
-    def walk(node: ast.AST, pref: str = "") -> None:
-        for ch in ast.iter_child_nodes(node):
-            if isinstance(ch, ast.ClassDef):
-                walk(ch, f"{pref}{ch.name}.")
-            elif isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                end = getattr(ch, "end_lineno", ch.lineno) or ch.lineno
-                out.append((f"{pref}{ch.name}", ch.lineno, end - ch.lineno + 1))
-                walk(ch, f"{pref}{ch.name}.")
-    walk(tree)
-    return out
-
-
-def _is_pass_ellip(stmt: ast.AST) -> bool:
-    return isinstance(stmt, ast.Pass) or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis)
-
-
-def _py_tautology(node: ast.AST) -> bool:
-    if isinstance(node, ast.Assert):
-        t = node.test
-        return (isinstance(t, ast.Constant) and bool(t.value)) or (isinstance(t, ast.UnaryOp) and isinstance(t.op, ast.Not) and isinstance(t.operand, ast.Constant) and not bool(t.operand.value)) or (isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], (ast.Eq, ast.Is, ast.LtE, ast.GtE)) and ast.dump(t.left) == ast.dump(t.comparators[0]))
-    if isinstance(node, ast.Call):
-        fn = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
-        if fn in {"assertEqual", "assertEquals", "assertIs", "assertAlmostEqual", "distance"} and len(node.args) >= 2:
-            return ast.dump(node.args[0]) == ast.dump(node.args[1])
-        return bool(node.args and isinstance(node.args[0], ast.Constant) and ((fn == "assertTrue" and bool(node.args[0].value)) or (fn == "assertFalse" and not bool(node.args[0].value))))
-    return False
-
-
-def scan_python_ast(rel: str, text: str, lines: List[str], added: Set[int], is_new: bool, old_text: Optional[str], max_fn: int, base_fns: Set[Tuple[str, str]], violations: List[Dict[str, Any]], seen: Set[Tuple[str, str, int]]) -> None:
-    try:
-        tree = ast.parse(text)
-    except SyntaxError as exc:
-        ln = int(exc.lineno or 1)
-        add_v(violations, seen, "SYNTAX_ERROR", "LAW-12.2", rel, ln, lines[ln - 1] if 1 <= ln <= len(lines) else "", f"Python syntax error: {exc.msg}")
-        for aln in sorted(added):
-            if 1 <= aln <= len(lines) and PY_EXCEPT_PASS_RE.match(lines[aln - 1]):
-                add_v(violations, seen, "HONESTY_SWALLOWED_ERROR", "LAW-11.1", rel, aln, lines[aln - 1], "Silent except: pass swallows errors")
-        return
-    parents = {id(s): c for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for s in c.body}
-    for node in ast.walk(tree):
-        ln, end = getattr(node, "lineno", 0), getattr(node, "end_lineno", 0) or getattr(node, "lineno", 0)
-        if not ln or not any(i in added for i in range(ln, end + 1)):
-            continue
-        snip = lines[ln - 1] if 1 <= ln <= len(lines) else ""
-        if isinstance(node, ast.ExceptHandler) and len(node.body) == 1 and _is_pass_ellip(node.body[0]):
-            add_v(violations, seen, "HONESTY_SWALLOWED_ERROR", "LAW-11.1", rel, ln, snip, "Silent except handler swallows errors")
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            pcls = parents.get(id(node))
-            is_abs = any((d.id if isinstance(d, ast.Name) else getattr(d, "attr", "")) == "abstractmethod" for d in getattr(node, "decorator_list", ())) or bool(pcls and any((b.id if isinstance(b, ast.Name) else getattr(b, "attr", "")) == "Protocol" for b in pcls.bases))
-            body = node.body[1:] if (node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant) and isinstance(node.body[0].value.value, str)) else node.body
-            if not is_abs and len(body) == 1 and (_is_pass_ellip(body[0]) or (isinstance(body[0], ast.Raise) and body[0].exc is not None and NOT_IMPL_NAME in ast.dump(body[0].exc))):
-                add_v(violations, seen, "HONESTY_STUB_BODY", "LAW-11.1", rel, ln, snip, f"Stub function body in {node.name}()")
-        elif _py_tautology(node):
-            add_v(violations, seen, "HONESTY_TAUTOLOGY_ASSERT", "LAW-11.2", rel, ln, snip, "Tautological always-true assertion")
-    old_lens = {}
-    if old_text is not None:
-        try:
-            old_lens = {q: fl for q, _, fl in _py_funcs(ast.parse(old_text))}
-        except SyntaxError:
-            old_lens = {}
-    for qname, start, length in _py_funcs(tree):
-        if length > max_fn and (rel, qname) not in base_fns and (is_new or qname not in old_lens or old_lens[qname] <= max_fn):
-            add_v(violations, seen, "SIZE_NEW_FUNC_LIMIT", "LAW-11.3", rel, start, lines[start - 1] if 1 <= start <= len(lines) else qname, f"Function {qname} has {length} lines (max {max_fn})")
-
-
-def extract_tests_asserts(text: str, ext: str) -> Tuple[Set[str], int]:
-    if ext == ".py":
-        tree: Optional[ast.AST] = None
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            tree = None
-        if tree is not None:
-            tests = {q for q, _, _ in _py_funcs(tree) if q.split(".")[-1].startswith("test_")}
-            asserts = sum(1 for n in ast.walk(tree) if isinstance(n, ast.Assert) or (isinstance(n, ast.Call) and ((getattr(n.func, "attr", "") or getattr(n.func, "id", "")).startswith("assert") or (getattr(n.func, "attr", "") or getattr(n.func, "id", "")) in {"raises", "fail"})))
-            return tests, asserts
-    return ({n for _, n in JS_TEST_RE.findall(text)} | set(GO_TEST_RE.findall(text)) | set(RS_TEST_RE.findall(text))), len(GENERIC_ASSERT_RE.findall(text))
-
-
-def check_baseline(repo: Path, baseline: Dict[str, Any], max_f: int, max_fn: int, violations: List[Dict[str, Any]], seen: Set[Tuple[str, str, int]]) -> Dict[str, Any]:
-    bf_paths = {norm_rel(x["path"] if isinstance(x, dict) else str(x)) for x in baseline.get("oversized_files", [])}
-    bf_cnt, cur_f, cur_fn = int(baseline.get("oversized_files_count", len(bf_paths))), [], []
-    for rel in walk_code_files(repo):
-        try:
-            text = (repo / rel).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        if len(text.splitlines()) > max_f:
-            cur_f.append((rel, len(text.splitlines())))
-        if Path(rel).suffix.strip().lower() == ".py":
-            try:
-                cur_fn.extend((rel, q, st, fl) for q, st, fl in _py_funcs(ast.parse(text)) if fl > max_fn)
-            except SyntaxError as exc:
-                add_v(violations, seen, "SYNTAX_ERROR", "LAW-12.2", rel, exc.lineno or 1, str(exc.text or "").strip(), f"Python syntax error during baseline scan: {exc.msg}")
-    if len(cur_f) > bf_cnt:
-        off = next((p for p, _ in cur_f if p not in bf_paths), cur_f[0][0])
-        add_v(violations, seen, "SIZE_BASELINE_REGRESSION", "LAW-11.3", off, 1, f"oversized_files: {bf_cnt} -> {len(cur_f)}", f"Brownfield oversized file count increased ({bf_cnt} -> {len(cur_f)})")
-    base_py_fn: Optional[int] = None
-    if isinstance(baseline.get("oversized_functions"), list):
-        bfn_set = {(norm_rel(str(x.get("path", ""))), str(x.get("name", ""))) for x in baseline["oversized_functions"] if isinstance(x, dict) and str(x.get("path", "")).endswith(".py")}
-        base_py_fn = len(bfn_set)
-        if len(cur_fn) > base_py_fn:
-            rel, q, st, _ = next((t for t in cur_fn if (t[0], t[1]) not in bfn_set), cur_fn[0])
-            add_v(violations, seen, "SIZE_BASELINE_REGRESSION", "LAW-11.3", rel, st, f"oversized_py_functions: {base_py_fn} -> {len(cur_fn)} ({q})", f"Brownfield oversized Python function count increased ({base_py_fn} -> {len(cur_fn)})")
-    return {"baseline_oversized_files": bf_cnt, "current_oversized_files": len(cur_f), "baseline_oversized_py_functions": base_py_fn, "current_oversized_py_functions": len(cur_fn)}
-
-
 def _load_baseline(path_arg: Optional[str]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     if not path_arg:
         return None, None
@@ -307,12 +186,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         p.add_argument(fl, **kw)
     args = p.parse_args(argv)
     if args.allow_test_edit_req and not REQ_ID_RE.match(args.allow_test_edit_req):
-        print(redact_secrets(f"error: --allow-test-edit-req must match REQ-* (got {args.allow_test_edit_req!r})")[0], file=sys.stderr); return 2
+        print(redact_secrets(f"error: --allow-test-edit-req must match REQ-* (got {args.allow_test_edit_req!r})")[0], file=sys.stderr)
+        return 2
     repo = Path(args.repo).resolve()
     baseline, bl_err = _load_baseline(args.baseline)
     if bl_err:
         err_p = redact_obj({"passed": False, "exit_code": 1, "error": bl_err})
-        print(json.dumps(err_p) if args.json else f"[FAIL] {err_p['error']}"); return 1
+        print(json.dumps(err_p) if args.json else f"[FAIL] {err_p['error']}")
+        return 1
     max_f, max_fn = read_thresholds(args.policy, baseline)
     base_ov = {norm_rel(x["path"] if isinstance(x, dict) else str(x)) for x in (baseline or {}).get("oversized_files", [])}
     base_fn = {(norm_rel(str(x.get("path", ""))), str(x.get("name", ""))) for x in (baseline or {}).get("oversized_functions", []) if isinstance(x, dict)}

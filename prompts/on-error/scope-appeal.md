@@ -1,5 +1,4 @@
 # On-Demand Runbook — Single-Appeal Protocol (`scope-appeal`)
-<!-- Loaded ONLY when a structured scope appeal is filed under LAW-15.3. Zero base-turn token cost. -->
 
 1. Confirm eligibility: appeal is permitted **at most once** per task and **ONLY** against a cognitive judgment (`reviewer` or `verifier`) allegedly enforcing criteria outside the locked contract (`REQ-*`/`DES-*`/`ACC-*`).
 2. Immediately reject appeals targeting `V0`–`V4` deterministic gates, `LAW-01` Red Lines, `LAW-03` security, or `LAW-15.2` fraud quarantine.

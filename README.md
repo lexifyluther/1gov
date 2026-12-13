@@ -4,7 +4,7 @@
 
 **Autonomous software engineering governance for AI coding agents — ship working software that matches your exact intent, end to end.**
 
-`v2.2.0` · `MIT License` · `Python 3.9+ stdlib (0 dependencies)` · `6 Code CLIs` · `macOS & Linux`
+`v2.3.0` · `MIT License` · `Python 3.9+ stdlib (0 dependencies)` · `6 Code CLIs` · `macOS & Linux`
 
 ---
 
@@ -25,7 +25,7 @@ AI coding agents excel at local edits, yet multi-step autonomous delivery breaks
 
 1GOV addresses these structurally rather than adding longer prompts:
 
-- **Deterministic enforcement at 0 tokens:** Routing, Git worktree isolation, write-scope clamping, secret scanning, code honesty checks, Stage-1 spec validation, built-in `V3`/`V4` formal verification, visual screenshot audits, and anti-bypass guards run in pure Python — consuming zero model tokens.
+- **Deterministic enforcement at 0 tokens:** Routing, Git worktree isolation, write-scope clamping, secret scanning, code honesty & 0-token architecture/comment/semicolon linting, 4-tier defect prevention, Stage-1 spec validation, built-in `V3`/`V4` formal verification, visual screenshot audits, and anti-bypass guards run in pure Python — consuming zero model tokens.
 - **Hardened Stage-1 quality funnel:** Non-trivial work locks verifiable Owner intent (`INT-*`), SSOT truth tables, UX/UI wireframe contracts, structured 5-Why critiques, and an independent multi-file spec audit (`Requirements → Design → Tasks & Acceptance Criteria`) **before** Owner approval or a single line of production code.
 - **Strict maker-checker separation:** Builders never approve their own diffs or acceptance tests; reviewers audit narrative-stripped capsules; verifiers test the live built product blind (including mandatory desktop/mobile screenshot visual audits for UI deliverables) and seal verdicts with SHA-256 before reading builder logs.
 - **Adaptive ceremony, persona-aware UX & hard guardrails:** Small fixes take a fast path, complex work scales up automatically, `1gov profile` & `1gov status` adapt explanations and roadmap visibility to your role (`dev`, `pm_po`, `vibecoder`), and four autonomy modes (`A1`–`A4`) let you tune supervision while keeping physical red lines permanently locked.
@@ -67,23 +67,14 @@ Need only a single step? Every bundled stage skill also runs standalone: `/1gov-
 
 ### 3. Everyday visibility & optional customization
 
-Check live progress or tailor communication tone at any time — and optionally configure per-project policies, Git hooks, or clean uninstall:
+Check live progress (`1gov status --markdown`), tailor explanations to your background (`dev` | `pm_po` | `vibecoder` via `1gov profile set`), create `.1gov/policy.yaml` for per-project customization (`1gov init`), wire unified `pre-commit` (`V1 --staged`) + `pre-push` (`V1 --public-release-check`) Git hooks while preserving existing `.husky`/`.githooks` (`1gov init --with-git-hook`), run 0-token architecture & comment linting (`1gov lint check --full-repo`), or cleanly uninstall and restore modified CLI settings and hooks (`install.sh --uninstall`):
 
 ```bash
-# Live roadmap (Previous -> Current -> Next), V0-V4 gate table & clickable spec links
 1gov status --markdown
-
-# Optional: set your background so explanations match your style (dev | pm_po | vibecoder)
 1gov profile set --persona pm_po --language en
-
-# Optional: create .1gov/policy.yaml in a repo to customize autonomy (A1-A4),
-# risk tiers, protected zones, model tiers, budgets, or V3/V4 paths
 1gov init
-
-# Optional: also wire a staged V1 pre-commit check (preserves existing .husky/.githooks)
 1gov init --with-git-hook
-
-# Clean uninstall anytime (restores modified CLI settings and hooks)
+1gov lint check --full-repo
 ~/.local/share/1gov/install.sh --uninstall
 ```
 
@@ -151,8 +142,8 @@ Every objective check lives in 0-token code and scales with module risk:
 
 | Level | Scope | What It Verifies |
 | --- | --- | --- |
-| **`V0`** | Stage-1 Funnel & Sync | Schema validity, Discover Vision (`INT-*` Owner intent lock, `SC-*`, `INV-*`, `NG-*`, non-draft `PROJECT-OVERVIEW.md`), SSOT truth tables, mandatory UX/UI Wireframe contracts for UI work, structured 5-Why, 100% `REQ → DES → TASK → ACC` traceability, parallel file-ownership contracts, and governance sync. |
-| **`V1`** | Static, Scope & Honesty | Clamped write-scope compliance, typecheck/lint/contracts, Git blob secret & SPDX scanning, code honesty (no stubs/syntax hacks), test-integrity lock, and interactive Git anti-bypass checks. |
+| **`V0`** | Stage-1 Funnel & Sync | Schema validity, Discover Vision (`INT-*` Owner intent lock, `SC-*`, `INV-*`, `NG-*`, non-draft `PROJECT-OVERVIEW.md`), SSOT truth tables, mandatory UX/UI Wireframe contracts for UI work, structured 5-Why, 4-tier defect prevention (`tier1_api_type` > `tier2_zero_token_lint` > `tier3_automated_test` > `tier4_prose_only`), 100% `REQ → DES → TASK → ACC` traceability, parallel file-ownership contracts, and governance sync. |
+| **`V1`** | Static, Scope & Lint | Clamped write-scope compliance, 0-token architecture/layer-boundary/banned-API/semicolon/comment lint (`v1-arch-and-comment-lint`), typecheck/contracts, Git blob secret & SPDX scanning, public-release hygiene (`v1-public-hygiene`), code honesty (no stubs/syntax hacks), test-integrity lock, and interactive Git anti-bypass checks. |
 | **`V2`** | Behavior, Visual & Ratchet | Real unit, integration, and acceptance (`ACC-*`) test execution (`> 0` executed tests) with safe repo-relative `--pythonpath` (auto-detecting `src/`), property/fuzz & counter-metric checks, fail-before/pass-after Ratchet regression proofs, and mandatory UI screenshot visual audit. |
 | **`V3`** | Built-in Model Checking *(0-dep)* | **Built-in pure-Python BFS bounded model checker** (6-layer anti-forgery sandbox: AST allowlist, `python3 -I` isolation, repo snapshot SHA, secret nonce, `sys.settrace` line coverage) for state machines, workflows, and concurrency — runs on both `--spec-phase` (Stage 1) and `--impl-phase` (Stage 2) for Tier `M`/`L` tagged modules, automatically preferring external `TLA+`/`Quint`/`Z3` if installed. |
 | **`V4`** | Built-in Exhaustive Prover *(0-dep)* | **Built-in pure-Python finite-domain exhaustive & algebraic prover** (same 6-layer anti-forgery sandbox, requiring negative witnesses & non-constant image) for invariants, security guards, and math/financial kernels — runs on both `--spec-phase` and `--impl-phase`, automatically preferring external `Lean 4`/`Kani` if installed. |
@@ -188,12 +179,12 @@ Different Code CLIs expose different native hook capabilities. 1GOV binds cleanl
 
 | Code CLI (`--cli`) | Global Install Location | Native Pre-Tool Hook Enforcement | Consistent Cross-CLI Safeguards |
 | --- | --- | --- | --- |
-| **`antigravity`** | `~/.gemini/config/plugins/1gov/` | **Full native plugin** (`plugin.json` + `hooks.json`): `PreToolUse` (`*`, JSON allow/deny) across shell, file, delegation, and MCP calls. | `1gov` engine boundary checks, isolated Git worktrees, out-of-repo state, runtime integrity verification, optional `pre-commit` hook, and full pre-merge gate re-checks. |
+| **`antigravity`** | `~/.gemini/config/plugins/1gov/` | **Full native plugin** (`plugin.json` + `hooks.json`): `PreToolUse` (`*`, JSON allow/deny) across shell, file, delegation, and MCP calls. | `1gov` engine boundary checks, isolated Git worktrees, out-of-repo state, runtime integrity verification, optional unified `pre-commit` + `pre-push` Git hooks (`--with-git-hook`), and full pre-merge gate re-checks. |
 | **`claude-code`** | `~/.claude/` | **Full native hook:** `PreToolUse` across shell, file edit/read/search, subagents, and MCP (`exit 2`), plus native `Bash(1gov:*)` scoping. | Same cross-CLI safeguards above. |
 | **`gemini-cli`** | `~/.gemini/` | **Full native hook:** `BeforeTool` (`.*`) across tool invocations (`exit 2`). | Same cross-CLI safeguards above. |
 | **`cursor`** | `~/.cursor/` | **Shell & MCP hooks:** `beforeShellExecution` and `beforeMCPExecution` (`failClosed`); internal read/search covered by stripped capsules and post-checks. | Same cross-CLI safeguards above. |
-| **`codex`** | `~/.codex/` | **No native pre-tool hook yet:** fails closed by disabling shell (`[]`) for governance-only roles, enforcing boundaries inside `1gov` commands, and isolating worktrees. | Same cross-CLI safeguards above. |
-| **`opencode`** | `~/.config/opencode/` | **No native pre-tool hook yet:** same fail-closed strategy (shell disabled for governance-only roles, `1gov` boundary enforcement, and isolated worktrees). | Same cross-CLI safeguards above. |
+| **`codex`** | `~/.codex/` | **Native `PreToolUse` hook (`hooks.json`, `matcher: ".*"`, `exit 2`)** calling `1gov-pre-tool-guard.py`, paired with fail-closed disabled shell (`[]`) for `gov_cli_only` roles. | Same cross-CLI safeguards above. |
+| **`opencode`** | `~/.config/opencode/` | **No native pre-tool hook yet:** fails closed by disabling shell (`[]`) for governance-only roles, enforcing boundaries inside `1gov` commands, and isolating worktrees. | Same cross-CLI safeguards above. |
 
 *Security boundary note:* On a standard local machine without OS sandboxing, hooks, worktrees, out-of-repo state, and pre-merge gate re-checks guard against accidental drift and CLI-level policy violations. For unattended `A3` or `A4` runs, pair 1GOV with an OS sandbox or container and an external waiver signing key for OS-level isolation.
 
@@ -201,12 +192,12 @@ Different Code CLIs expose different native hook capabilities. 1GOV binds cleanl
 
 ## Project Status & Roadmap
 
-**Current status: `v2.2.0`**
-The core 5-layer architecture, 0-token pure-Python runtime engine, built-in `V3`/`V4` formal verification engine, Stage-1 quality funnel, UI visual audit gate, Owner persona & status UX, 8 role profiles, 9 bundled skills, and 6-CLI installer/uninstaller are implemented and ready for use.
+**Current status: `v2.3.0`**
+The core 5-layer architecture, 0-token pure-Python runtime engine (`76` modules), built-in `V3`/`V4` formal verification engine (`7` V3 models & `23` V4 proofs), 0-token polyglot architecture & comment linter, 4-tier defect prevention gate, Stage-1 quality funnel, UI visual audit gate, Owner persona & status UX, 8 role profiles, 9 bundled skills, and 6-CLI installer/uninstaller (including native `codex` `PreToolUse` hook binding) are implemented and ready for use.
 
-- **Included in `v2.2.0`:** 0-token Layer 5 engine (`1gov` CLI), Owner persona (`1gov profile`) & roadmap status (`1gov status --markdown`), Stage-1 quality funnel (`INT-*` intent lock, SSOT & UX/UI wireframe contracts, structured 5-Why, independent multi-file spec review before Owner approval), 0-dependency built-in `V3`/`V4` formal verification (`--spec-phase` & `--impl-phase`), mandatory UI visual screenshot audits, and interactive Git anti-bypass guards.
+- **Included in `v2.3.0`:** 0-token Layer 5 engine (`1gov` CLI), native `codex` `PreToolUse` hook (`~/.codex/hooks.json`), unified `--with-git-hook` (`pre-commit` + `pre-push`), `<1ms` fail-closed UI fast-path (excluding `manage_task`), 0-token polyglot comment/architecture/layer/semicolon linter (`v1-arch-and-comment-lint`), 4-tier prevention enforcement, Owner persona (`1gov profile`) & roadmap status (`1gov status --markdown`), Stage-1 quality funnel (`INT-*` intent lock, SSOT & UX/UI wireframe contracts, structured 5-Why, independent multi-file spec review), 0-dependency built-in `V3`/`V4` formal verification, mandatory UI visual screenshot audits, and interactive Git anti-bypass guards.
 - **Next:** Publish English editions of the full governance specifications in `docs/`, expand curated Open Ecosystem Slot templates, and refine parallel multi-branch merge ergonomics.
-- **Future (`v2.3+`):** Native pre-tool hooks for additional CLIs as platform APIs land.
+- **Future (`v2.4+`):** Native pre-tool hooks for additional CLIs (such as `opencode`) as platform APIs land.
 
 ---
 
@@ -220,7 +211,7 @@ The runtime engine, CLI, schemas, role specs, and bound agent prompts are in Eng
 | [docs/02-LAWS.md](docs/02-LAWS.md) | 18 operational & security laws mapped 1:1 to `registry/laws.registry.json` |
 | [docs/03-PLAYBOOK-OVERVIEW.md](docs/03-PLAYBOOK-OVERVIEW.md) | End-to-end 8-workflow operating playbook, handoff schemas, and risk tiers |
 | [docs/04-RUNTIME-INFRASTRUCTURE.md](docs/04-RUNTIME-INFRASTRUCTURE.md) | Layer 5 deterministic 0-token runtime, multi-CLI binder, and out-of-repo state design |
-| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Formal specification and proofs of core governance invariants (`I1`–`I16`) |
+| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Formal specification and proofs of core governance invariants (`I1`–`I16`, `7` V3 models & `23` V4 proofs) |
 | [docs/05-WORKFORCE-AND-ROLES.md](docs/05-WORKFORCE-AND-ROLES.md) | Organization design, 8 immutable role profiles, 3D budgets, and 6-CLI guarantee matrix |
 
 ---

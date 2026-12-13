@@ -1,35 +1,29 @@
-"""1GOV Stage 2.4 — Pure-Stdlib Visual Binary Image & 5-Axis Anti-Forgery Audit."""
 from __future__ import annotations
 
-import json, os, re, struct, sys
+import hashlib, json, os, re, struct, sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 _PS = Path(__file__).resolve().parents
-for _p in (
-    *([_PS[3] / "engine"] if len(_PS) > 3 else []),
-    *([_PS[2] / "_shared"] if len(_PS) > 2 else []),
-    Path(os.environ.get("ONEGOV_PLUGIN_ROOT", "")) / "engine",
-):
+for _p in (*([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared"] if len(_PS) > 2 else []), Path(os.environ.get("ONEGOV_PLUGIN_ROOT", "")) / "engine"):
     if (_p / "onegov" / "common.py").is_file():
-        if str(_p) not in sys.path:
-            sys.path.insert(0, str(_p))
+        str(_p) in sys.path or sys.path.insert(0, str(_p))
         break
 
 from onegov.common import path_is_within, redact_secrets
 
-REQUIRED_VISUAL_AXES: Tuple[str, ...] = (
-    "alignment_ok", "no_clipping_or_overflow", "no_i18n_or_placeholder_leak",
-    "visual_hierarchy_ok", "intent_fidelity_ok",
-)
-IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
-MIN_IMAGE_BYTES, MIN_IMAGE_DIM = 512, 64
+REQUIRED_VISUAL_AXES: Tuple[str, ...] = ("alignment_ok", "no_clipping_or_overflow", "no_i18n_or_placeholder_leak", "visual_hierarchy_ok", "intent_fidelity_ok")
+IMAGE_EXTS, MIN_IMAGE_BYTES, MIN_IMAGE_DIM = frozenset({".png", ".jpg", ".jpeg", ".webp"}), 512, 64
 _ID_CORE = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 _ACC_ID_RE = re.compile(rf"\AACC-{_ID_CORE}\Z")
 _ACC_HEAD_RE = re.compile(rf"^(#{{1,6}})\s+(?:\*\*)?(ACC-{_ID_CORE})(?:\*\*)?(?=\s|$|[:—\-–\[(\)])")
 _ACC_BUL_RE = re.compile(rf"^(\s*)-\s+(?:\[[ xX]\]\s+)?(?:\*\*)?(ACC-{_ID_CORE})(?:\*\*)?(?=\s*[:—\-–\[]|\s+\S)")
+_PLAIN_ACC_RE = re.compile(r"(?<![A-Za-z0-9_./\\-])ACC-[A-Za-z0-9._-]+\b")
+_EVIDENCE_SUFFIX_RE = re.compile(r"\.(?:log|json|png|jpg|jpeg|webp|txt|md|out|err|har|csv|mp4|webm|wav|mp3|yaml|yml|plan|tfplan|py|ts|js)\Z", re.I)
 _ANY_HEAD_RE = re.compile(r"^(#{1,6})\s+")
 _EV_KIND_RE = re.compile(r"^\s*(?:-\s+)?(?:\*\*)?evidence[\s_-]+kind(?:\s*\([^)]*\))?(?:\*\*)?\s*:\s*(?:\*\*)?(.+)$", re.I | re.M)
+_DESIGN_REF_RE = re.compile(r"^\s*(?:-\s+)?(?:\*\*)?(?:design[\s_-]+reference|reference[\s_-]+image|figma|mockup)(?:\s*\([^)]*\))?(?:\*\*)?\s*:\s*(?:\*\*)?(.+)$", re.I | re.M)
+_EMPTY_REF_VALS = frozenset({"", "none", "n/a", "na", "-"})
 _VIEWPORT_RE = re.compile(r"\A[1-9]\d{1,4}[xX][1-9]\d{1,4}\Z")
 _SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
 
@@ -49,87 +43,88 @@ def _strip_comments_and_fences(text: str) -> str:
     return "\n".join(out)
 
 
-def extract_visual_acc_ids(acc_text: str) -> List[str]:
+def _clean_acc_id(raw: str) -> Optional[str]:
+    aid = raw.rstrip(".,;:")
+    return aid if (_ACC_ID_RE.match(aid) and not _EVIDENCE_SUFFIX_RE.search(aid)) else None
+
+
+def _parse_acc_blocks(acc_text: str) -> Dict[str, List[str]]:
     blocks: Dict[str, List[str]] = {}
     cur: Optional[Tuple[str, int, str]] = None
     for ln in _strip_comments_and_fences(acc_text or "").splitlines():
         hm, ah, bm = _ACC_HEAD_RE.match(ln), _ANY_HEAD_RE.match(ln), _ACC_BUL_RE.match(ln)
-        if hm:
-            cur = (hm.group(2), len(hm.group(1)), "h")
+        if hm and (aid := _clean_acc_id(hm.group(2))):
+            cur = (aid, len(hm.group(1)), "h")
             blocks.setdefault(cur[0], []).append(ln)
         elif ah:
             if cur and (cur[2] == "b" or len(ah.group(1)) <= cur[1]):
                 cur = None
-        elif bm:
+        elif bm and (bid := _clean_acc_id(bm.group(2))):
             ind = len(bm.group(1))
-            cur = cur if (cur and cur[2] == "b" and ind > cur[1]) else (bm.group(2), ind, "b")
+            cur = cur if (cur and cur[2] == "b" and ind > cur[1]) else (bid, ind, "b")
             blocks.setdefault(cur[0], []).append(ln)
-        elif cur and cur[2] == "b":
-            if not ln.strip() or (len(ln) - len(ln.lstrip(" "))) <= cur[1]:
-                cur = None
-            else:
-                blocks[cur[0]].append(ln)
+        elif cur and cur[2] == "b" and (not ln.strip() or (len(ln) - len(ln.lstrip(" "))) <= cur[1]):
+            cur = None
         elif cur:
             blocks[cur[0]].append(ln)
-    out: List[str] = []
-    for aid, lines in sorted(blocks.items()):
-        m = _EV_KIND_RE.search("\n".join(lines))
-        toks = m.group(1).strip().strip("`").split() if m else []
-        if toks and toks[0].strip("`.,;:").lower() == "screenshot_and_log":
-            out.append(aid)
-    return out
+    return blocks
 
 
-def _decode_png(raw: bytes) -> Optional[Tuple[str, int, int]]:
-    if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n":
-        return None
-    if struct.unpack(">I", raw[8:12])[0] != 13 or raw[12:16] != b"IHDR":
-        return None
-    w, h = struct.unpack(">II", raw[16:24])
-    return ("png", w, h) if (w > 0 and h > 0) else None
+def extract_locked_acc_ids(acc_text: str) -> List[str]:
+    if blocks := _parse_acc_blocks(acc_text):
+        return sorted(blocks)
+    cleaned = _strip_comments_and_fences(acc_text or "")
+    return sorted({aid for m in _PLAIN_ACC_RE.finditer(cleaned) if (aid := _clean_acc_id(m.group(0)))})
 
 
-def _decode_jpeg(raw: bytes) -> Optional[Tuple[str, int, int]]:
-    n, pos = len(raw), 2
-    if n < 4 or raw[:2] != b"\xff\xd8":
-        return None
-    while pos < n:
-        if raw[pos] != 0xFF:
-            return None
+def _is_visual_block(lines: Sequence[str]) -> bool:
+    m = _EV_KIND_RE.search("\n".join(lines))
+    return bool(m and (toks := m.group(1).strip().strip("`").split()) and toks[0].strip("`.,;:").lower() == "screenshot_and_log")
+
+
+def extract_visual_acc_ids(acc_text: str) -> List[str]:
+    return [aid for aid, lines in sorted(_parse_acc_blocks(acc_text).items()) if _is_visual_block(lines)]
+
+
+def extract_visual_reference_acc_ids(acc_text: str) -> List[str]:
+    has_ref = lambda body: any(m.group(1).strip("`* \t").rstrip(".,;:").strip("`* \t").lower() not in _EMPTY_REF_VALS for m in _DESIGN_REF_RE.finditer(body))
+    return [aid for aid, lines in sorted(_parse_acc_blocks(acc_text).items()) if _is_visual_block(lines) and has_ref("\n".join(lines))]
+
+
+def _decode_image_dims(raw: bytes) -> Optional[Tuple[str, int, int]]:
+    n = len(raw)
+    if n >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">I", raw[8:12])[0] == 13 and raw[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", raw[16:24])
+        return ("png", w, h) if (w > 0 and h > 0) else None
+    if n >= 4 and raw[:2] == b"\xff\xd8":
+        pos = 2
         while pos < n and raw[pos] == 0xFF:
-            pos += 1
-        if pos >= n:
-            return None
-        marker, pos = raw[pos], pos + 1
-        if marker in (0xD8, 0x01) or (0xD0 <= marker <= 0xD7):
-            continue
-        if marker in (0xD9, 0xDA) or pos + 2 > n:
-            return None
-        seg_len = struct.unpack(">H", raw[pos : pos + 2])[0]
-        if seg_len < 2 or pos + seg_len > n:
-            return None
-        if marker in _SOF_MARKERS:
-            if seg_len < 7 or pos + 7 > n:
+            while pos < n and raw[pos] == 0xFF:
+                pos += 1
+            if pos >= n:
                 return None
-            h, w = struct.unpack(">HH", raw[pos + 3 : pos + 7])
-            return ("jpeg", w, h) if (w > 0 and h > 0) else None
-        pos += seg_len
-    return None
-
-
-def _decode_webp(raw: bytes) -> Optional[Tuple[str, int, int]]:
-    if len(raw) < 25 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+            marker, pos = raw[pos], pos + 1
+            if marker in (0xD8, 0x01) or (0xD0 <= marker <= 0xD7):
+                continue
+            if marker in (0xD9, 0xDA) or pos + 2 > n or (seg_len := struct.unpack(">H", raw[pos : pos + 2])[0]) < 2 or pos + seg_len > n:
+                return None
+            if marker in _SOF_MARKERS:
+                if seg_len < 7 or pos + 7 > n:
+                    return None
+                h, w = struct.unpack(">HH", raw[pos + 3 : pos + 7])
+                return ("jpeg", w, h) if (w > 0 and h > 0) else None
+            pos += seg_len
         return None
-    chunk = raw[12:16]
-    if chunk == b"VP8 " and len(raw) >= 30 and raw[23:26] == b"\x9d\x01\x2a":
-        rw, rh = struct.unpack("<HH", raw[26:30])
-        w, h = rw & 0x3FFF, rh & 0x3FFF
-        return ("webp", w, h) if (w > 0 and h > 0) else None
-    if chunk == b"VP8L" and raw[20] == 0x2F:
-        bits = struct.unpack("<I", raw[21:25])[0]
-        return ("webp", (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
-    if chunk == b"VP8X" and len(raw) >= 30 and struct.unpack("<I", raw[16:20])[0] >= 10:
-        return ("webp", int.from_bytes(raw[24:27], "little") + 1, int.from_bytes(raw[27:30], "little") + 1)
+    if n >= 25 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        chunk = raw[12:16]
+        if chunk == b"VP8 " and n >= 30 and raw[23:26] == b"\x9d\x01\x2a":
+            w, h = (v & 0x3FFF for v in struct.unpack("<HH", raw[26:30]))
+            return ("webp", w, h) if (w > 0 and h > 0) else None
+        if chunk == b"VP8L" and raw[20] == 0x2F:
+            bits = struct.unpack("<I", raw[21:25])[0]
+            return ("webp", (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+        if chunk == b"VP8X" and n >= 30 and struct.unpack("<I", raw[16:20])[0] >= 10:
+            return ("webp", int.from_bytes(raw[24:27], "little") + 1, int.from_bytes(raw[27:30], "little") + 1)
     return None
 
 
@@ -141,95 +136,139 @@ def inspect_image_binary(path: Path) -> Tuple[Optional[Dict[str, Any]], Optional
         raw = fp.read_bytes()
     except OSError as exc:
         return None, f"INVALID_VISUAL_IMAGE_FORMAT: unreadable image '{fp.name}': {exc}"
-    decoded = _decode_png(raw) or _decode_jpeg(raw) or _decode_webp(raw)
-    if decoded is None:
+    if (decoded := _decode_image_dims(raw)) is None:
         return None, f"INVALID_VISUAL_IMAGE_FORMAT: '{fp.name}' is not a valid PNG, JPEG, or WebP binary image"
     fmt, w, h = decoded
     if len(raw) < MIN_IMAGE_BYTES or w < MIN_IMAGE_DIM or h < MIN_IMAGE_DIM:
         return None, f"VISUAL_IMAGE_TOO_SMALL: '{fp.name}' is {w}x{h} ({len(raw)}B); require >={MIN_IMAGE_DIM}x{MIN_IMAGE_DIM} and >={MIN_IMAGE_BYTES}B"
-    return {"format": fmt, "width": w, "height": h, "size_bytes": len(raw)}, None
+    return {"format": fmt, "width": w, "height": h, "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}, None
+
+
+def _resolve_audit_image(raw: Any, ev_real: Path, err_code: str, aid: str) -> Tuple[Optional[Path], Optional[str], bool, Optional[str]]:
+    if not isinstance(raw, str) or not raw.strip():
+        return None, None, False, f"{err_code}: invalid image path for '{aid}'"
+    norm = raw.strip().replace("\\", "/")
+    if Path(norm).is_absolute() or ".." in Path(norm).parts:
+        return None, None, False, f"{err_code}: traversal or absolute path '{raw}' for '{aid}'"
+    cand_p = ev_real / norm
+    parts = cand_p.relative_to(ev_real).parts
+    is_sym = any(ev_real.joinpath(*parts[:i]).is_symlink() for i in range(1, len(parts) + 1))
+    cand_real = Path(os.path.realpath(str(cand_p)))
+    inside, rel = path_is_within(cand_real, ev_real, strict_allow=True)
+    if not inside or not rel or cand_real.suffix.lower() not in IMAGE_EXTS:
+        return None, None, is_sym, f"{err_code}: '{raw}' is not a valid image inside evidence_dir"
+    return cand_real, rel, is_sym, None
+
+
+def _validate_note(raw: Any, aid: str, err_code: str, field: str) -> Optional[str]:
+    if not isinstance(raw, str) or not (5 <= len(raw.strip()) <= 160):
+        return f"{err_code}: '{aid}' {field} must be 5..160 chars"
+    return f"VISUAL_AUDIT_SECRET_IN_NOTE: secret detected in {field} for '{aid}'" if redact_secrets(raw)[1] else None
+
+
+def _validate_reference_parity(
+    entry: Dict[str, Any], aid: str, ev_real: Path, valid_imgs: Dict[str, Dict[str, Any]],
+    img_real: Path, img_rel: str, img_sym: bool, ref_id_set: Set[str],
+) -> Tuple[List[Dict[str, str]], bool, Optional[str]]:
+    if not (aid in ref_id_set or entry.get("reference_image_path") is not None or "design_reference_parity" in entry):
+        if img_sym:
+            return [], False, f"VISUAL_AUDIT_INVALID_IMAGE_PATH: symlink forbidden for image_path on '{aid}'"
+        opt_note = entry.get("reference_diff_note")
+        return ([], False, _validate_note(opt_note, aid, "VISUAL_AUDIT_MISSING_REFERENCE_DIFF_NOTE", "reference_diff_note")) if opt_note is not None else ([], False, None)
+    raw_ref = entry.get("reference_image_path")
+    if raw_ref is None or (isinstance(raw_ref, str) and not raw_ref.strip()):
+        return [], False, f"VISUAL_AUDIT_MISSING_REFERENCE_IMAGE: reference_image_path required for '{aid}'"
+    ref_real, ref_rel, ref_sym, rerr = _resolve_audit_image(raw_ref, ev_real, "VISUAL_AUDIT_INVALID_REFERENCE_IMAGE_PATH", aid)
+    if rerr or ref_real is None or ref_rel is None:
+        return [], False, rerr or f"VISUAL_AUDIT_INVALID_REFERENCE_IMAGE_PATH: invalid reference_image_path for '{aid}'"
+    if img_sym or ref_sym:
+        return [], False, f"VISUAL_AUDIT_REFERENCE_SAME_AS_CAPTURE: symlink forbidden on capture or reference image for '{aid}'"
+    if ref_rel not in valid_imgs:
+        return [], False, f"VISUAL_AUDIT_INVALID_REFERENCE_IMAGE_PATH: '{raw_ref}' is not a validated image inside evidence_dir"
+    if ref_real == img_real or valid_imgs[ref_rel]["sha256"] == valid_imgs[img_rel]["sha256"]:
+        return [], False, f"VISUAL_AUDIT_REFERENCE_SAME_AS_CAPTURE: reference_image_path must differ from image_path in path and content for '{aid}'"
+    if not isinstance(parity := entry.get("design_reference_parity"), bool):
+        return [], False, f"VISUAL_AUDIT_INVALID_AXIS: '{aid}.design_reference_parity' must be boolean"
+    raw_diff = entry.get("reference_diff_note")
+    if (parity is False or (raw_diff is not None and (not isinstance(raw_diff, str) or raw_diff.strip()))) and (derr := _validate_note(raw_diff, aid, "VISUAL_AUDIT_MISSING_REFERENCE_DIFF_NOTE", "reference_diff_note")):
+        return [], False, derr
+    return ([{"acc_id": aid, "axis": "design_reference_parity"}] if parity is False else []), True, None
 
 
 def _validate_audit_entry(
-    entry: Any, ev_real: Path, valid_imgs: Dict[str, Dict[str, Any]], seen_acc: Set[str],
-) -> Tuple[List[Dict[str, str]], Optional[str]]:
+    entry: Any, ev_real: Path, valid_imgs: Dict[str, Dict[str, Any]], seen_acc: Set[str], ref_id_set: Set[str],
+) -> Tuple[List[Dict[str, str]], bool, Optional[str]]:
     if not isinstance(entry, dict):
-        return [], "INVALID_VISUAL_AUDIT_SCHEMA: each audit entry must be a JSON object"
-    aid = entry.get("acc_id")
-    if not isinstance(aid, str) or not _ACC_ID_RE.match(aid.strip()):
-        return [], f"VISUAL_AUDIT_INVALID_ACC_ID: invalid acc_id {aid!r}"
-    aid = aid.strip()
+        return [], False, "INVALID_VISUAL_AUDIT_SCHEMA: each audit entry must be a JSON object"
+    if not isinstance(raw_aid := entry.get("acc_id"), str) or not _ACC_ID_RE.match(aid := raw_aid.strip()):
+        return [], False, f"VISUAL_AUDIT_INVALID_ACC_ID: invalid acc_id {raw_aid!r}"
     if aid in seen_acc:
-        return [], f"VISUAL_AUDIT_DUPLICATE_ACC: duplicate audit entry for '{aid}'"
-    img_raw = entry.get("image_path")
-    if not isinstance(img_raw, str) or not img_raw.strip():
-        return [], f"VISUAL_AUDIT_INVALID_IMAGE_PATH: missing image_path for '{aid}'"
-    img_norm = img_raw.strip().replace("\\", "/")
-    if Path(img_norm).is_absolute() or ".." in Path(img_norm).parts:
-        return [], f"VISUAL_AUDIT_INVALID_IMAGE_PATH: traversal or absolute path '{img_raw}' for '{aid}'"
-    cand_real = Path(os.path.realpath(str(ev_real / img_norm)))
-    inside, rel = path_is_within(cand_real, ev_real, strict_allow=True)
-    if not inside or not rel or cand_real.suffix.lower() not in IMAGE_EXTS or rel not in valid_imgs:
-        return [], f"VISUAL_AUDIT_INVALID_IMAGE_PATH: '{img_raw}' is not a validated image inside evidence_dir"
-    vp = entry.get("viewport")
-    if not isinstance(vp, str) or not _VIEWPORT_RE.match(vp.strip()):
-        return [], f"VISUAL_AUDIT_INVALID_VIEWPORT: '{aid}' requires WxH viewport (got {vp!r})"
-    raw_note = entry.get("note") if "note" in entry else entry.get("notes")
-    if not isinstance(raw_note, str) or not (5 <= len(raw_note.strip()) <= 160):
-        return [], f"VISUAL_AUDIT_INVALID_NOTE: '{aid}' note must be 5..160 chars"
-    if redact_secrets(raw_note)[1]:
-        return [], f"VISUAL_AUDIT_SECRET_IN_NOTE: secret detected in visual-audit note for '{aid}'"
+        return [], False, f"VISUAL_AUDIT_DUPLICATE_ACC: duplicate audit entry for '{aid}'"
+    img_real, rel, img_sym, ierr = _resolve_audit_image(entry.get("image_path"), ev_real, "VISUAL_AUDIT_INVALID_IMAGE_PATH", aid)
+    if ierr or img_real is None or rel is None or rel not in valid_imgs:
+        return [], False, ierr or f"VISUAL_AUDIT_INVALID_IMAGE_PATH: '{entry.get('image_path')}' is not a validated image inside evidence_dir"
+    if not isinstance(vp := entry.get("viewport"), str) or not _VIEWPORT_RE.match(vp.strip()):
+        return [], False, f"VISUAL_AUDIT_INVALID_VIEWPORT: '{aid}' requires WxH viewport (got {vp!r})"
+    if nerr := _validate_note(entry.get("note") if "note" in entry else entry.get("notes"), aid, "VISUAL_AUDIT_INVALID_NOTE", "visual-audit note"):
+        return [], False, nerr
     failed: List[Dict[str, str]] = []
     for axis in REQUIRED_VISUAL_AXES:
-        val = entry.get(axis)
-        if not isinstance(val, bool):
-            return [], f"VISUAL_AUDIT_INVALID_AXIS: '{aid}.{axis}' must be boolean"
+        if not isinstance(val := entry.get(axis), bool):
+            return [], False, f"VISUAL_AUDIT_INVALID_AXIS: '{aid}.{axis}' must be boolean"
         if val is False:
             failed.append({"acc_id": aid, "axis": axis})
+    ref_failed, ref_checked, rerr = _validate_reference_parity(entry, aid, ev_real, valid_imgs, img_real, rel, img_sym, ref_id_set)
+    if rerr:
+        return [], False, rerr
     seen_acc.add(aid)
-    return failed, None
+    return failed + ref_failed, ref_checked, None
 
 
-def validate_visual_evidence(ev_dir: Path, visual_acc_ids: Sequence[str], verdict: str) -> Dict[str, Any]:
-    req_ids = sorted({str(x).strip() for x in visual_acc_ids if str(x).strip()})
+def validate_visual_evidence(
+    ev_dir: Path, visual_acc_ids: Sequence[str], verdict: str, *, visual_reference_acc_ids: Sequence[str] = (),
+) -> Dict[str, Any]:
+    ref_ids = sorted({str(x).strip() for x in (visual_reference_acc_ids or ()) if str(x).strip()})
+    req_ids = sorted({*(str(x).strip() for x in (visual_acc_ids or ()) if str(x).strip()), *ref_ids})
     if not req_ids:
-        return {"passed": True, "required": False, "visual_acc_ids": [], "validated_images": [], "audits_verified": 0}
-    if verdict not in ("pass", "fail"):
-        return {"passed": False, "required": True, "error": f"INVALID_VERDICT: expected 'pass' or 'fail', got {verdict!r}", "visual_acc_ids": req_ids}
+        return {"passed": True, "required": False, "visual_acc_ids": [], "visual_reference_acc_ids": [], "validated_images": [], "audits_verified": 0, "reference_parity_checked": 0}
+    fail = lambda err, **kw: {"passed": False, "required": True, "error": err, "visual_acc_ids": req_ids, "visual_reference_acc_ids": ref_ids, **kw}
+    if verdict not in ("pass", "fail", "quarantined_fraud"):
+        return fail(f"INVALID_VERDICT: expected 'pass', 'fail', or 'quarantined_fraud', got {verdict!r}")
     ev_real = Path(os.path.realpath(str(ev_dir)))
     if not ev_real.is_dir():
-        return {"passed": False, "required": True, "error": f"EVIDENCE_DIR_NOT_FOUND: {ev_dir}", "visual_acc_ids": req_ids}
+        return fail(f"EVIDENCE_DIR_NOT_FOUND: {ev_dir}")
     valid_imgs: Dict[str, Dict[str, Any]] = {}
     for fp in sorted(p for p in ev_real.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS):
         fp_real = Path(os.path.realpath(str(fp)))
         inside, rel = path_is_within(fp_real, ev_real, strict_allow=True)
         if not inside or not rel:
-            return {"passed": False, "required": True, "error": f"VISUAL_IMAGE_ESCAPE: '{fp.name}' escapes evidence_dir", "visual_acc_ids": req_ids}
+            return fail(f"VISUAL_IMAGE_ESCAPE: '{fp.name}' escapes evidence_dir")
         meta, err = inspect_image_binary(fp_real)
         if err or meta is None:
-            return {"passed": False, "required": True, "error": err or "INVALID_VISUAL_IMAGE_FORMAT", "visual_acc_ids": req_ids}
+            return fail(err or "INVALID_VISUAL_IMAGE_FORMAT")
         valid_imgs[rel] = {**meta, "rel_path": rel}
     if not valid_imgs:
-        return {"passed": False, "required": True, "error": "MISSING_VISUAL_SCREENSHOT: require >=1 valid PNG/JPEG/WebP screenshot", "visual_acc_ids": req_ids}
-    audit_p = ev_real / "visual-audit.json"
-    audit_real = Path(os.path.realpath(str(audit_p)))
-    if not audit_p.is_file() or not path_is_within(audit_real, ev_real, strict_allow=True)[0]:
-        return {"passed": False, "required": True, "error": "MISSING_VISUAL_AUDIT_JSON: visual-audit.json required in evidence_dir", "visual_acc_ids": req_ids}
+        return fail("MISSING_VISUAL_SCREENSHOT: require >=1 valid PNG/JPEG/WebP screenshot")
+    audit_p, audit_real = ev_real / "visual-audit.json", Path(os.path.realpath(str(ev_real / "visual-audit.json")))
+    if not audit_p.is_file() or audit_p.is_symlink() or not path_is_within(audit_real, ev_real, strict_allow=True)[0]:
+        return fail("MISSING_VISUAL_AUDIT_JSON: visual-audit.json required in evidence_dir")
     try:
         doc = json.loads(audit_real.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        return {"passed": False, "required": True, "error": f"INVALID_VISUAL_AUDIT_JSON: {exc}", "visual_acc_ids": req_ids}
-    if not isinstance(doc, dict) or doc.get("schema_version") != "2.2" or not isinstance(doc.get("audits"), list) or not doc["audits"]:
-        return {"passed": False, "required": True, "error": "INVALID_VISUAL_AUDIT_SCHEMA: expect schema_version='2.2' and non-empty audits[]", "visual_acc_ids": req_ids}
-    seen_acc, failed_checks = set(), []
+        return fail(f"INVALID_VISUAL_AUDIT_JSON: {exc}")
+    if not isinstance(doc, dict) or doc.get("schema_version") not in ("2.2", "2.3") or not isinstance(doc.get("audits"), list) or not doc["audits"]:
+        return fail("INVALID_VISUAL_AUDIT_SCHEMA: expect schema_version in ('2.2','2.3') and non-empty audits[]")
+    if "display_isolation" in doc and (not isinstance(doc["display_isolation"], dict) or not isinstance(doc["display_isolation"].get("mode"), str)):
+        return fail("INVALID_VISUAL_AUDIT_SCHEMA: display_isolation must be an object with string mode")
+    seen_acc, failed_checks, ref_checked, ref_set = set(), [], 0, set(ref_ids)
     for entry in doc["audits"]:
-        entry_failed, err = _validate_audit_entry(entry, ev_real, valid_imgs, seen_acc)
+        entry_failed, is_ref, err = _validate_audit_entry(entry, ev_real, valid_imgs, seen_acc, ref_set)
         if err:
-            return {"passed": False, "required": True, "error": err, "visual_acc_ids": req_ids}
+            return fail(err)
         failed_checks.extend(entry_failed)
-    missing = sorted(set(req_ids) - seen_acc)
-    if missing:
-        return {"passed": False, "required": True, "error": f"VISUAL_AUDIT_MISSING_ACC: missing entries for {', '.join(missing)}", "missing_visual_acc_ids": missing, "visual_acc_ids": req_ids}
+        ref_checked += int(is_ref)
+    if missing := sorted(set(req_ids) - seen_acc):
+        return fail(f"VISUAL_AUDIT_MISSING_ACC: missing entries for {', '.join(missing)}", missing_visual_acc_ids=missing)
     if verdict == "pass" and failed_checks:
-        return {"passed": False, "required": True, "error": "VISUAL_AUDIT_CHECK_FAILED_FOR_PASS_VERDICT: all 5 visual axes must be true for --verdict pass", "failed_checks": failed_checks, "visual_acc_ids": req_ids}
-    return {"passed": True, "required": True, "visual_acc_ids": req_ids, "validated_images": list(valid_imgs.values()), "audits_verified": len(seen_acc), "failed_checks": failed_checks}
+        return fail("VISUAL_AUDIT_CHECK_FAILED_FOR_PASS_VERDICT: all 5 visual axes and design_reference_parity must be true for --verdict pass", failed_checks=failed_checks)
+    return {"passed": True, "required": True, "visual_acc_ids": req_ids, "visual_reference_acc_ids": ref_ids, "validated_images": list(valid_imgs.values()), "audits_verified": len(seen_acc), "reference_parity_checked": ref_checked, "failed_checks": failed_checks}

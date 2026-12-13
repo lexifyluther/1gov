@@ -1,16 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://1gov.dev/schemas/laws.schema.json",
-  "title": "1GOV Executable Law & Clause Registry Schema (v2.2)",
-  "description": "Domain-agnostic, CLI-agnostic executable clause registry schema for 1GOV v2.2. Bridges Human Laws (02-LAWS.md), Layer 3A Operational Playbooks/Workflows, Layer 3B Independent Workforce Roles/Permissions, Runtime-Bound Agent Definitions, Layer 4 Launch Skills, and Layer 5 Execution/Tooling/Deterministic-Mathematical Gates (V0-V4).",
+  "title": "1GOV Executable Law & Clause Registry Schema (v2.3)",
+  "description": "Domain-agnostic, CLI-agnostic executable clause registry schema for 1GOV v2.3. Bridges Human Laws (02-LAWS.md), Layer 3A Operational Playbooks/Workflows, Layer 3B Independent Workforce Roles/Permissions, Runtime-Bound Agent Definitions, Layer 4 Launch Skills, and Layer 5 Execution/Tooling/Deterministic-Mathematical Gates (V0-V4).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "constitution_version", "laws"],
+  "required": [
+    "version",
+    "constitution_version",
+    "laws"
+  ],
   "properties": {
     "version": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+(\\.\\d+)?(-[a-z0-9.]+)?$",
-      "description": "Matches 02-LAWS.md document version (e.g. '2.2' or '2.2.0')."
+      "description": "Matches 02-LAWS.md document version (e.g. '2.3' or '2.3.0')."
     },
     "constitution_version": {
       "type": "string",
@@ -22,7 +26,12 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "chapter", "title", "clauses"],
+        "required": [
+          "id",
+          "chapter",
+          "title",
+          "clauses"
+        ],
         "properties": {
           "id": {
             "type": "string",
@@ -80,13 +89,21 @@
                 },
                 "safety_class": {
                   "type": "string",
-                  "enum": ["safety_critical", "integrity", "workflow", "advisory"]
+                  "enum": [
+                    "safety_critical",
+                    "integrity",
+                    "workflow",
+                    "advisory"
+                  ]
                 },
                 "waivable": {
                   "type": "boolean"
                 },
                 "waiver_policy": {
-                  "type": ["object", "null"],
+                  "type": [
+                    "object",
+                    "null"
+                  ],
                   "additionalProperties": false,
                   "required": [
                     "requires_owner_approval",
@@ -107,7 +124,10 @@
                       "uniqueItems": true,
                       "items": {
                         "type": "string",
-                        "enum": ["date", "milestone"]
+                        "enum": [
+                          "date",
+                          "milestone"
+                        ]
                       }
                     },
                     "compensating_control_required": {
@@ -132,7 +152,11 @@
                   "uniqueItems": true,
                   "items": {
                     "type": "string",
-                    "enum": ["S", "M", "L"]
+                    "enum": [
+                      "S",
+                      "M",
+                      "L"
+                    ]
                   },
                   "description": "Explicit risk tiers this clause applies to (no ambiguous 'ALL' value)."
                 },
@@ -143,7 +167,12 @@
                   "uniqueItems": true,
                   "items": {
                     "type": "string",
-                    "enum": ["A1", "A2", "A3", "A4"]
+                    "enum": [
+                      "A1",
+                      "A2",
+                      "A3",
+                      "A4"
+                    ]
                   },
                   "description": "Explicit autonomy modes this clause applies to (no ambiguous 'ALL' value)."
                 },
@@ -219,7 +248,10 @@
                   "uniqueItems": true,
                   "items": {
                     "type": "string",
-                    "enum": ["interactive_ide", "headless_ci"]
+                    "enum": [
+                      "interactive_ide",
+                      "headless_ci"
+                    ]
                   }
                 },
                 "enforcement_tiers": {
@@ -254,7 +286,11 @@
                   "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["gate_id", "gate_kind", "timeout_sec"],
+                    "required": [
+                      "gate_id",
+                      "gate_kind",
+                      "timeout_sec"
+                    ],
                     "properties": {
                       "gate_id": {
                         "type": "string",
@@ -324,7 +360,10 @@
                 },
                 "fail_mode": {
                   "type": "string",
-                  "enum": ["closed", "open"]
+                  "enum": [
+                    "closed",
+                    "open"
+                  ]
                 },
                 "on_violation": {
                   "type": "string",
@@ -345,7 +384,11 @@
                 "assurance": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["interactive_ide", "headless_local", "remote_ci"],
+                  "required": [
+                    "interactive_ide",
+                    "headless_local",
+                    "remote_ci"
+                  ],
                   "properties": {
                     "interactive_ide": {
                       "type": "string",
@@ -395,24 +438,33 @@
               "allOf": [
                 {
                   "if": {
-                    "required": ["enforcement_tiers"],
+                    "required": [
+                      "enforcement_tiers"
+                    ],
                     "properties": {
                       "enforcement_tiers": {
                         "contains": {
-                          "enum": ["automated_gate", "execution_boundary"]
+                          "enum": [
+                            "automated_gate",
+                            "execution_boundary"
+                          ]
                         }
                       }
                     }
                   },
                   "then": {
                     "properties": {
-                      "gates": { "minItems": 1 }
+                      "gates": {
+                        "minItems": 1
+                      }
                     }
                   }
                 },
                 {
                   "if": {
-                    "required": ["verification_rigor"],
+                    "required": [
+                      "verification_rigor"
+                    ],
                     "properties": {
                       "verification_rigor": {
                         "enum": [
@@ -427,50 +479,75 @@
                   },
                   "then": {
                     "properties": {
-                      "gates": { "minItems": 1 }
+                      "gates": {
+                        "minItems": 1
+                      }
                     }
                   }
                 },
                 {
                   "if": {
-                    "required": ["safety_class"],
+                    "required": [
+                      "safety_class"
+                    ],
                     "properties": {
-                      "safety_class": { "const": "safety_critical" }
+                      "safety_class": {
+                        "const": "safety_critical"
+                      }
                     }
                   },
                   "then": {
                     "properties": {
-                      "waivable": { "const": false },
-                      "fail_mode": { "const": "closed" }
+                      "waivable": {
+                        "const": false
+                      },
+                      "fail_mode": {
+                        "const": "closed"
+                      }
                     }
                   }
                 },
                 {
                   "if": {
-                    "required": ["safety_class", "enforcement_tiers"],
+                    "required": [
+                      "safety_class",
+                      "enforcement_tiers"
+                    ],
                     "properties": {
-                      "safety_class": { "const": "safety_critical" },
+                      "safety_class": {
+                        "const": "safety_critical"
+                      },
                       "enforcement_tiers": {
                         "contains": {
-                          "enum": ["automated_gate", "execution_boundary"]
+                          "enum": [
+                            "automated_gate",
+                            "execution_boundary"
+                          ]
                         }
                       }
                     }
                   },
                   "then": {
                     "properties": {
-                      "deterrence_class": { "const": true }
+                      "deterrence_class": {
+                        "const": true
+                      }
                     }
                   }
                 },
                 {
                   "if": {
-                    "required": ["enforcement_tiers"],
+                    "required": [
+                      "enforcement_tiers"
+                    ],
                     "not": {
                       "properties": {
                         "enforcement_tiers": {
                           "contains": {
-                            "enum": ["automated_gate", "execution_boundary"]
+                            "enum": [
+                              "automated_gate",
+                              "execution_boundary"
+                            ]
                           }
                         }
                       }
@@ -478,38 +555,57 @@
                   },
                   "then": {
                     "properties": {
-                      "deterrence_class": { "const": false }
+                      "deterrence_class": {
+                        "const": false
+                      }
                     }
                   }
                 },
                 {
                   "if": {
-                    "required": ["waivable"],
+                    "required": [
+                      "waivable"
+                    ],
                     "properties": {
-                      "waivable": { "const": true }
+                      "waivable": {
+                        "const": true
+                      }
                     }
                   },
                   "then": {
-                    "required": ["waiver_policy"],
+                    "required": [
+                      "waiver_policy"
+                    ],
                     "properties": {
-                      "waiver_policy": { "type": "object" }
+                      "waiver_policy": {
+                        "type": "object"
+                      }
                     }
                   },
                   "else": {
                     "properties": {
-                      "waiver_policy": { "type": "null" }
+                      "waiver_policy": {
+                        "type": "null"
+                      }
                     }
                   }
                 },
                 {
                   "if": {
-                    "required": ["execution_topologies", "enforcement_tiers"],
+                    "required": [
+                      "execution_topologies",
+                      "enforcement_tiers"
+                    ],
                     "properties": {
                       "execution_topologies": {
-                        "contains": { "const": "headless_ci" }
+                        "contains": {
+                          "const": "headless_ci"
+                        }
                       },
                       "enforcement_tiers": {
-                        "contains": { "const": "automated_gate" }
+                        "contains": {
+                          "const": "automated_gate"
+                        }
                       }
                     }
                   },
@@ -518,7 +614,11 @@
                       "assurance": {
                         "properties": {
                           "headless_local": {
-                            "enum": ["os_sandbox", "separated_state", "pre_merge_recheck"]
+                            "enum": [
+                              "os_sandbox",
+                              "separated_state",
+                              "pre_merge_recheck"
+                            ]
                           }
                         }
                       }

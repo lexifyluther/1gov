@@ -1,4 +1,3 @@
-"""1GOV Barrier B+ Git Config, .gitattributes & Interactive Owner Red-Line Rules (Engine-Only)."""
 from __future__ import annotations
 
 import re
@@ -6,7 +5,7 @@ import shlex
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
-from onegov.binder_specs import BUILTIN_DIFF_DRIVERS, SAFE_HUSKY_HOOKS_PATHS, SAFE_LOCKFILE_NAMES
+from onegov.shared_consts import BUILTIN_DIFF_DRIVERS, SAFE_HUSKY_HOOKS_PATHS, SAFE_LOCKFILE_NAMES
 from onegov.targets import path_is_within
 
 _DANGEROUS_GIT_KEY_EXACT = frozenset({
@@ -64,7 +63,6 @@ _SUSPICIOUS_EXCLUDE_DIRS = frozenset({
 
 
 def is_suspicious_global_exclude(line: str) -> bool:
-    """In global mode, block wildcard/source/code-dir hiding patterns in .git/info/exclude while allowing benign personal notes."""
     s = line.strip().lstrip("/").rstrip("/").lower()
     if not s or any(c in s for c in "*?["):
         return True
@@ -321,7 +319,6 @@ def _is_git_protected_force_push(args: Sequence[str]) -> bool:
 
 
 def check_interactive_redline_cmd(cmd: str, _depth: int = 0) -> Optional[str]:
-    """Lexer-backed physical red-line check for interactive Owner turns (zero feature-branch false positives)."""
     if _FORK_BOMB_RE.search(cmd):
         return "PHYSICAL_RED_LINE_FORBIDDEN: fork bomb blocked"
     if _SQL_DROP_RE.search(cmd):
