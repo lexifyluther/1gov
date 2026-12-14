@@ -1,8 +1,8 @@
 # BỘ LUẬT 1GOV — 18 ĐIỀU LUẬT VẬN HÀNH, NHÂN SỰ & CƠ CHẾ ĐẢM BẢO
 
-- **Phiên bản:** `2.3`
+- **Phiên bản:** `2.4`
 - **Vị trí trong kiến trúc 1GOV:** **Khối A · Lớp 2 — Bộ Luật** *(Đọc liền mạch cho Con người; ánh xạ 1:1 từng điều khoản sang `laws.registry.json` theo `laws.schema.json` để Hạ tầng Lớp 5 thực thi; mọi ngưỡng số cụ thể cấu hình linh hoạt tại `.1gov/policy.yaml` thay vì khóa cứng trong luật).*
-- **Căn cứ tối cao:** [Hiến pháp 1GOV v2.3](01-CONSTITUTION.md).
+- **Căn cứ tối cao:** [Hiến pháp 1GOV v2.4](01-CONSTITUTION.md).
 - **Nguyên tắc trung thực:** Mỗi điều luật công khai rõ **quy tắc cốt lõi**, **cơ chế đảm bảo thực tế** (*Chặn tự động tại Lớp 5/CI*, *Ranh giới thực thi*, *Rà soát độc lập*, hay *Chủ nhân duyệt*), **cách xử lý vi phạm** và **quyền miễn trừ**.
 
 ---

@@ -1,8 +1,8 @@
 # HẠ TẦNG THỰC THI LỚP 5 — BỘ MÁY 0-TOKEN `1gov`
 
-- **Phiên bản:** `2.3`
+- **Phiên bản:** `2.4`
 - **Vị trí trong kiến trúc 1GOV:** **Khối B · Lớp 5 — Hạ tầng Thực thi Tất định (0-Token)** *(Đọc liền mạch cho Chủ nhân và Con người để hiểu, cài đặt và vận hành bộ công cụ dòng lệnh `1gov`, kho trạng thái ngoài cây mã nguồn, Thang Cổng `V0`–`V4`, mô hình đảm bảo trung thực và Trình Đóng Gói Đa CLI).*
-- **Căn cứ pháp lý:** [Hiến pháp 1GOV v2.3](01-CONSTITUTION.md) · [Bộ Luật 1GOV v2.3](02-LAWS.md) · [Playbook Tổng quát 1GOV v2.3](03-PLAYBOOK-OVERVIEW.md) · [Bất biến Hình thức & Chứng minh Toán học](04-FORMAL-INVARIANTS.md).
+- **Căn cứ pháp lý:** [Hiến pháp 1GOV v2.4](01-CONSTITUTION.md) · [Bộ Luật 1GOV v2.4](02-LAWS.md) · [Playbook Tổng quát 1GOV v2.4](03-PLAYBOOK-OVERVIEW.md) · [Bất biến Hình thức & Chứng minh Toán học](04-FORMAL-INVARIANTS.md).
 - **Yêu cầu môi trường:** **Python 3.9+ chỉ dùng thư viện chuẩn (`0` gói `pip`)** · Git · không chạy tiến trình nền (daemon) · chạy ngay trên macOS & Linux.
 
 ---
@@ -39,14 +39,14 @@ Khởi tạo `.1gov/policy.yaml` cho một repo mới, tùy chọn gắn cặp G
 
 ## 2. Sơ Đồ Thành Phần `engine/onegov/` (Một Nguồn Chân Lý, Không Trùng Lặp)
 
-Toàn bộ bộ máy Lớp 5 gồm **76 mô-đun** nằm trong `engine/onegov/` (đăng ký 1:1 trong đồ thị 6 tầng không chu trình `ENGINE_LAYER_MAP` `L0`–`L5`, đóng gói chặt **27 tệp** `_SHARED_ENGINE_FILES` thuộc `L0`–`L2` vào `_shared/onegov/`, mỗi tệp tuân thủ trần `<= 380` dòng, hàm `<= 75` dòng theo `LAW-11.3`, cấm dấu chấm phẩy nội dòng `;`, 0 phụ thuộc `pip`, 0 hàm thừa):
+Toàn bộ bộ máy Lớp 5 gồm **82 mô-đun** nằm trong `engine/onegov/` (đăng ký 1:1 trong đồ thị 6 tầng không chu trình `ENGINE_LAYER_MAP` `L0`–`L5`, đóng gói chặt **29 tệp** `_SHARED_ENGINE_FILES` thuộc `L0`–`L2` vào `_shared/onegov/`, mỗi tệp tuân thủ trần `<= 380` dòng, hàm `<= 75` dòng theo `LAW-11.3`, cấm dấu chấm phẩy nội dòng `;`, 0 phụ thuộc `pip`, 0 hàm thừa):
 
 ```text
 1gov/
 ├── bin/1gov                      # Wrapper thực thi mỏng đưa engine/ vào sys.path
 ├── install.sh                    # Bộ cài đặt 1 phát + xác minh YAML frontmatter + skill-smoke all
 └── engine/onegov/
-    ├── __init__.py               # VERSION ("2.3.0") và PLUGIN_ROOT chuẩn
+    ├── __init__.py               # VERSION ("2.4.0") và PLUGIN_ROOT chuẩn
     ├── glob_algebra.py           # Đại số glob POSIX chính xác (regex không vượt `/`, chồng chéo đoạn, bao hàm NFA powerset `glob_is_subset` cho phạm vi ghi và vùng bảo vệ)
     ├── targets.py                # Nguồn chân lý đường dẫn, URI RFC 8089, khớp glob an toàn, lọc nhị phân tin cậy hậu-CWD & bộ trích đích bản vá an toàn (PEP 420 `_shared/onegov/`)
     ├── common.py                 # Nguồn chân lý dùng chung cho engine & 9 skills (redact_secrets, atomic I/O 3 trạng thái, Git cô lập an toàn, state_lock, HMAC, tái xuất targets & glob_algebra)

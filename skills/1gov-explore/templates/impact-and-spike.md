@@ -77,7 +77,14 @@
 |---|---|---|---|---|---|
 | `SPIKE-01` | `<exact command run in scratchpad>` | `<measured metric>, exit=`0`` | `go \| no_go \| pivot` | `<concrete design constraint locked>` | `<external_state>/evidence/SPIKE-01.log` |
 
-### 4.2 Spike Teardown Verification
+### 4.2 Phase 0 Research Decision Log & Pre-Design Constitution Check
+*Consolidate resolved technical unknowns (`UNK-*` / `SPIKE-*`) here and mirror lasting rules into `docs/DECISIONS-AND-TRAPS.md` (no separate `research.md` required in native 1GOV).*
+
+| Decision ID | Decision Chosen | Rationale | Alternatives Considered & Rejected | Constitution Check (`PASS` / `LAW-05` Ref) |
+|---|---|---|---|---|
+| `R-01` | `<chosen approach>` | `<factual evidence from codebase/spike>` | `<rejected options and concrete reason>` | `PASS` |
+
+### 4.3 Spike Teardown Verification
 - [ ] Scratchpad deleted via `1gov handoff seal --type explore_packet --verify-mandatory-skills --cleanup-spike-scratch`
 - [ ] `git status --porcelain` clean (zero throwaway Spike code left in workspace)
 - [ ] Evidence logs secret-scanned (`LAW-03.1`)

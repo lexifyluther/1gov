@@ -8,13 +8,8 @@ from onegov.common import atomic_write_json, file_sha256, read_json, redact_obj,
 from onegov.receipt_auth import compute_repo_snapshot_sha, sign_record, verify_record_hmac
 from onegov.targets import path_is_within
 
-DISPLAY_ISOLATION_LADDER: Tuple[str, ...] = (
-    "headless_native", "virtual_display", "offscreen_env", "macos_gui_best_effort_warning", "host_fallback_documented",
-)
-OFFSCREEN_ENV: Dict[str, str] = {
-    "QT_QPA_PLATFORM": "offscreen", "SDL_VIDEODRIVER": "dummy", "MPLBACKEND": "Agg",
-    "PLAYWRIGHT_HEADLESS": "1", "MOZ_HEADLESS": "1", "PUPPETEER_HEADLESS": "new",
-}
+DISPLAY_ISOLATION_LADDER: Tuple[str, ...] = ("headless_native", "virtual_display", "offscreen_env", "macos_gui_best_effort_warning", "host_fallback_documented")
+OFFSCREEN_ENV: Dict[str, str] = {"QT_QPA_PLATFORM": "offscreen", "SDL_VIDEODRIVER": "dummy", "MPLBACKEND": "Agg", "PLAYWRIGHT_HEADLESS": "1", "MOZ_HEADLESS": "1", "PUPPETEER_HEADLESS": "new"}
 ALLOWED_EXEC_WRAPPERS: FrozenSet[Tuple[str, ...]] = frozenset({("xvfb-run", "-a")})
 _HEADED_OPTOUT_RE = re.compile(r"(?:^|\s)--headed(?:=|\s|$)|\b(?:playwright_headless|moz_headless|puppeteer_headless|headless)=(?:0|false)\b|\b(?:pwdebug|headed)=1\b")
 _BROWSER_BIN_RE = re.compile(r"(?:^|[^a-z0-9])(?:google[\s-]chrome|chromium(?:-browser)?|chrome|firefox)(?:$|[^a-z0-9])")
@@ -218,18 +213,26 @@ def resume_debug_progress(
             "next_step": (_next_debug_step(phase, repro_valid, fraud_locked) if resumed else "start_debug_triage"),
         }
 
-def load_capture_manifest(state_dir: Path, stage_id: str) -> Optional[Dict[str, Any]]:
+def load_capture_manifest(state_dir: Path, stage_id: str, round_num: Optional[int] = None) -> Optional[Dict[str, Any]]:
     sd, sid = Path(state_dir), validate_safe_id(stage_id.strip(), "stage_id")
     stg_root, stg_dir = sd / "staging_evidence", sd / "staging_evidence" / sid
+    if round_num is not None and int(round_num) >= 1:
+        rdir = stg_dir / f"round-{int(round_num):03d}"
+        if (rdir / "capture-manifest.json").is_file() or (rdir / "capture-manifest.json").is_symlink():
+            return _load_signed_json(sd, rdir / "capture-manifest.json", parents=(stg_root, stg_dir, rdir), sym_err="CAPTURE_MANIFEST_SYMLINK_FORBIDDEN", hmac_err="CAPTURE_MANIFEST_HMAC_INVALID", id_key="stage_id", id_val=sid, strict_hmac=True)
     return _load_signed_json(sd, stg_dir / "capture-manifest.json", parents=(stg_root, stg_dir), sym_err="CAPTURE_MANIFEST_SYMLINK_FORBIDDEN", hmac_err="CAPTURE_MANIFEST_HMAC_INVALID", id_key="stage_id", id_val=sid, strict_hmac=True)
 
 def record_capture_manifest_entry(
     state_dir: Path, stage_id: str, round_num: int, *, acc_id: str,
     evidence_file: Path | str, sha256: str, size_bytes: int,
+    artifact_role: str = "cli_output", viewport: Optional[str] = None, ui_state: str = "default",
+    channel: str = "shell_capture", provenance_tier: str = "EP-1", host_facts_verified: bool = False,
+    source_mtime_ns: Optional[int] = None, exit_code: Optional[int] = None, round_scoped: bool = False,
 ) -> Path:
     sd, sid, rnum = Path(state_dir), validate_safe_id(stage_id.strip(), "stage_id"), max(1, int(round_num))
-    stg_dir, ev_p = sd / "staging_evidence" / sid, Path(evidence_file)
-    mpath = stg_dir / "capture-manifest.json"
+    base_stg = sd / "staging_evidence" / sid
+    stg_dir = (base_stg / f"round-{rnum:03d}") if round_scoped else base_stg
+    ev_p, mpath = Path(evidence_file), stg_dir / "capture-manifest.json"
     if ev_p.is_symlink():
         raise ValueError(f"EVIDENCE_OUTSIDE_DIR_FORBIDDEN: symlink '{evidence_file}'")
     if ev_p.is_absolute():
@@ -241,32 +244,43 @@ def record_capture_manifest_entry(
         raise ValueError(f"EVIDENCE_OUTSIDE_DIR_FORBIDDEN: invalid relative evidence path '{evidence_file}'")
     now = utc_now_iso()
     with state_lock(sd, f"verify-prog-{sid}"):
-        prev = load_capture_manifest(sd, sid) or {}
+        prev = load_capture_manifest(sd, sid, round_num=(rnum if round_scoped else None)) or {}
         artifacts = dict(prev.get("artifacts") or {}) if isinstance(prev.get("artifacts"), dict) else {}
-        artifacts[rel_path] = {"acc_id": str(acc_id).strip(), "sha256": str(sha256).strip().lower(), "size_bytes": max(0, int(size_bytes)), "recorded_at_utc": now}
-        _sign_write_json(sd, mpath, {"schema_version": "2.3", "stage_id": sid, "round": rnum, "artifacts": artifacts, "updated_at_utc": now})
+        entry: Dict[str, Any] = {
+            "acc_id": str(acc_id).strip(), "sha256": str(sha256).strip().lower(), "size_bytes": max(0, int(size_bytes)),
+            "artifact_role": str(artifact_role or "cli_output").strip(), "ui_state": str(ui_state or "default").strip(),
+            "channel": str(channel or "shell_capture").strip(), "provenance_tier": str(provenance_tier or "EP-1").strip(),
+            "host_facts_verified": bool(host_facts_verified and provenance_tier == "EP-1"), "recorded_at_utc": now,
+            **({"viewport": str(viewport).strip()} if viewport else {}),
+            **({"source_mtime_ns": int(source_mtime_ns)} if source_mtime_ns is not None else {}),
+            **({"exit_code": int(exit_code)} if exit_code is not None else {}),
+        }
+        artifacts[rel_path] = entry
+        _sign_write_json(sd, mpath, {"schema_version": "2.4", "stage_id": sid, "round": rnum, "artifacts": artifacts, "updated_at_utc": now})
     return mpath
-
 def record_verify_progress(
     state_dir: Path, stage_id: str, round_num: int, *, status: str, acc_id: Optional[str] = None,
     evidence_file: Optional[str] = None, sha256: Optional[str] = None, display_isolation: Optional[Dict[str, Any]] = None,
     commit_sha: Optional[str] = None, acc_sha: Optional[str] = None, capture_manifest_required: Optional[bool] = None,
+    artifact_role: str = "cli_output", viewport: Optional[str] = None, ui_state: str = "default", provenance_tier: str = "EP-1",
 ) -> Dict[str, Any]:
     sd, sid, rnum, now = Path(state_dir), validate_safe_id(stage_id.strip(), "stage_id"), max(1, int(round_num)), utc_now_iso()
     path = sd / "verify" / sid / "rounds" / f"round-{rnum:03d}" / "progress.json"
     with state_lock(sd, f"verify-prog-{sid}"):
         prev = _load_signed_json(sd, path, parents=(path.parent,), sym_err="VERIFY_PROGRESS_SYMLINK_FORBIDDEN", hmac_err="VERIFY_PROGRESS_HMAC_INVALID", strict_hmac=False)
-        doc: Dict[str, Any] = dict(prev) if isinstance(prev, dict) else {"schema_version": "2.3", "stage_id": sid, "round": rnum, "evidence": {}, "created_at_utc": now}
-        doc.update({"schema_version": "2.3", "status": str(status or "").strip(), "updated_at_utc": now, "capture_manifest_required": bool(doc.get("capture_manifest_required") or capture_manifest_required)})
+        doc: Dict[str, Any] = dict(prev) if isinstance(prev, dict) else {"schema_version": "2.4", "stage_id": sid, "round": rnum, "evidence": {}, "created_at_utc": now}
+        doc.update({"schema_version": "2.4", "status": str(status or "").strip(), "updated_at_utc": now, "capture_manifest_required": bool(doc.get("capture_manifest_required") or capture_manifest_required)})
         doc.update({k: str(v).strip() for k, v in (("commit_sha", commit_sha), ("acc_sha", acc_sha)) if v})
         if isinstance(display_isolation, dict):
             doc["display_isolation"] = dict(display_isolation)
         ev = dict(doc.get("evidence") or {}) if isinstance(doc.get("evidence"), dict) else {}
         if acc_id and evidence_file and sha256:
-            ev[str(acc_id).strip()] = {"file": str(evidence_file).strip(), "sha256": str(sha256).strip().lower(), "recorded_at_utc": now}
+            k_aid, item = str(acc_id).strip(), {"file": str(evidence_file).strip(), "sha256": str(sha256).strip().lower(), "artifact_role": artifact_role, "ui_state": ui_state, "provenance_tier": provenance_tier, "recorded_at_utc": now, **({"viewport": viewport} if viewport else {})}
+            cur = ev.get(k_aid)
+            lst = [x for x in (list(cur) if isinstance(cur, list) else ([cur] if isinstance(cur, dict) else [])) if not (isinstance(x, dict) and x.get("file") == item["file"])]
+            ev[k_aid] = [*lst, item]
         doc["evidence"] = ev
         return _sign_write_json(sd, path, doc)
-
 def resume_unsealed_verify_round(state_dir: Path, stage_id: str, commit_sha: str, acc_sha: str) -> Optional[Dict[str, Any]]:
     sd, sid = Path(state_dir), validate_safe_id(stage_id.strip(), "stage_id")
     rbase = sd / "verify" / sid / "rounds"
@@ -275,27 +289,12 @@ def resume_unsealed_verify_round(state_dir: Path, stage_id: str, commit_sha: str
         return None
     latest = round_dirs[-1]
     prog = _load_signed_json(sd, latest / "progress.json", parents=(latest,), sym_err="VERIFY_PROGRESS_SYMLINK_FORBIDDEN", hmac_err="VERIFY_PROGRESS_HMAC_INVALID", strict_hmac=False)
-    if not isinstance(prog, dict):
-        return None
-    if (prog.get("commit_sha") and str(prog["commit_sha"]).strip() != str(commit_sha).strip()) or (prog.get("acc_sha") and str(prog["acc_sha"]).strip() != str(acc_sha).strip()):
+    if not isinstance(prog, dict) or (prog.get("commit_sha") and str(prog["commit_sha"]).strip() != str(commit_sha).strip()) or (prog.get("acc_sha") and str(prog["acc_sha"]).strip() != str(acc_sha).strip()):
         return None
     valid_ev, recapture = {}, []
     for aid, info in sorted((prog.get("evidence") if isinstance(prog.get("evidence"), dict) else {}).items()):
-        fp = Path(str(info.get("file") or "")) if isinstance(info, dict) else Path("")
-        exp = str(info.get("sha256") or "").strip().lower() if isinstance(info, dict) else ""
-        if isinstance(info, dict) and fp.is_file() and not fp.is_symlink() and exp and file_sha256(fp) == exp:
-            valid_ev[str(aid)] = info
-        else:
-            recapture.append(str(aid))
-    return {
-        "resumed": True, "stage_id": sid, "round": int(prog.get("round", 1)), "round_dir": latest.name,
-        "valid_evidence": valid_ev, "re_capture_required_acc_ids": recapture,
-        "display_isolation": prog.get("display_isolation"), "capture_manifest_required": bool(prog.get("capture_manifest_required", False)),
-    }
-
-__all__ = [
-    "ALLOWED_EXEC_WRAPPERS", "DISPLAY_ISOLATION_LADDER", "OFFSCREEN_ENV", "build_display_isolation",
-    "classify_probe_target", "load_capture_manifest", "load_debug_progress", "record_capture_manifest_entry",
-    "record_debug_progress", "record_verify_progress", "resolve_display_isolation", "resume_debug_progress",
-    "resume_unsealed_verify_round", "run_guarded_argv", "save_debug_progress",
-]
+        items = info if isinstance(info, list) else ([info] if isinstance(info, dict) else [])
+        ok_items = [it for it in items if isinstance(it, dict) and (fp := Path(str(it.get("file") or ""))).is_file() and not fp.is_symlink() and (exp := str(it.get("sha256") or "").strip().lower()) and file_sha256(fp) == exp]
+        (valid_ev.__setitem__(str(aid), info) if (items and len(ok_items) == len(items)) else recapture.append(str(aid)))
+    return {"resumed": True, "stage_id": sid, "round": int(prog.get("round", 1)), "round_dir": latest.name, "valid_evidence": valid_ev, "re_capture_required_acc_ids": recapture, "display_isolation": prog.get("display_isolation"), "capture_manifest_required": bool(prog.get("capture_manifest_required", False))}
+__all__ = ["ALLOWED_EXEC_WRAPPERS", "DISPLAY_ISOLATION_LADDER", "OFFSCREEN_ENV", "build_display_isolation", "classify_probe_target", "load_capture_manifest", "load_debug_progress", "record_capture_manifest_entry", "record_debug_progress", "record_verify_progress", "resolve_display_isolation", "resume_debug_progress", "resume_unsealed_verify_round", "run_guarded_argv", "save_debug_progress"]

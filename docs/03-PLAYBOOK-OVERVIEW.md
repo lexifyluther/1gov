@@ -1,8 +1,8 @@
 # PLAYBOOK TỔNG QUÁT 1GOV — QUY TRÌNH VẬN HÀNH CHI TIẾT (LỚP 3A)
 
-- **Phiên bản:** `2.3`
+- **Phiên bản:** `2.4`
 - **Vị trí trong kiến trúc 1GOV:** **Khối A · Lớp 3A — Playbook Vận Hành** *(Cuốn đọc liền mạch duy nhất dành cho Chủ nhân và Con người để nắm trọn toàn bộ dây chuyền tác nghiệp bên dưới; hoàn toàn **độc lập về khái niệm** với **Lớp 3B — Hồ sơ Tổ chức & Nhân sự Agent** quy định vai trò, trách nhiệm, mục tiêu và quyền hạn).*
-- **Căn cứ pháp lý:** [Hiến pháp 1GOV v2.3](01-CONSTITUTION.md) · [Bộ Luật 1GOV v2.3](02-LAWS.md).
+- **Căn cứ pháp lý:** [Hiến pháp 1GOV v2.4](01-CONSTITUTION.md) · [Bộ Luật 1GOV v2.4](02-LAWS.md).
 - **Nguồn máy đọc đồng bộ 1:1 (kiểm bởi cổng `V0`):** `workflows/*.yaml` *(8 luồng tất định 0-token gắn chặt `mandatory_internal_skills`)* · `prompts/*.core.md` *(8 lõi tư duy gọn `16–19` dòng/vai)* · `prompts/on-error/*.md` *(4 sổ tay ngoại lệ `7–10` dòng nạp theo nhu cầu)* · `skills/1gov*/` *(9 cơ quan lõi kèm 21 tệp ruột đóng gói sẵn `scripts/`/`templates/`/`rules/`)* · `registry/laws.registry.json` *(51 điều khoản thực thi & 42 mã cổng duy nhất của 18 Điều Luật)* · `config/policy.default.yaml` *(mẫu `.1gov/policy.yaml`)*.
 
 ---
@@ -154,8 +154,9 @@ Mọi lỗi ở Khâu 2 đều tự rẽ vào **`1gov-debug`** (phân loại 3 n
 | 2 | `[0-token]` | Tái kiểm mọi cổng, **chống xé lẻ cỡ `S` (`LAW-10.2`)**, ngoại lệ `LAW-05`, đồng bộ `V0`, kiểm đã gọi đủ skill lõi, vệ sinh công khai, lint kiến trúc/chú thích 0-token & vệ sinh tệp gốc CLI | `1gov merge complete --verify-waivers --verify-all-gates --check-anti-salami --verify-mandatory-skills --record-s-merge` | — | `guard-waiver-auth-expiry`, `v1-risk-tier-and-salami`, `v0-sync-governance`, `v0-runtime-binding-caps`, **`v0-mandatory-skill-usage`**, `v0-cli-root-hygiene`, `v1-secret-and-spdx-scan`, `v1-public-hygiene`, `v1-arch-and-comment-lint` |
 | 3 | `[Suy nghĩ]` *(Chỉ khi `A4` có kháng cáo)* | Trọng tài độc lập bậc `deep` phân xử đơn kháng cáo phạm vi nhận thức kèm nhãn khôi phục Git *(cấm vượt `V0`–`V4`, Ranh Giới Đỏ hay gian lận)* | `arbitrator` | `[Agent bắt buộc gọi]` `1gov-converge/templates/milestone-brief.md` *(Lớp 5 tiêm `scope-appeal.md`)* | `guard-lifecycle-breaker`, `guard-red-line-and-tag`, `v0-handoff-schema-guard` |
 | 4 | `[Suy nghĩ]` *(Chỉ `M`/`L` đến kỳ)* | **Hội tụ Vĩ mô:** Đối chiếu tổng thể sản phẩm chạy thật với mục tiêu gốc & Việc không làm | `orchestrator` | `[Agent bắt buộc gọi]` `1gov-converge/templates/milestone-brief.md` | `v0-capsule-and-index-guard`, `v0-handoff-schema-guard` |
-| 5 | `[0-token]` | Đồng bộ bảng tiến độ tự động, tính **Zero-Tax ROI** *(khóa cứng `deterrence_class: true`)*, rà soát vệ sinh công khai & dọn tệp tạm an toàn *(bảo vệ vùng đang chạy, `inbox/`, cách ly pháp y, bằng chứng niêm phong)* | `1gov converge finalize --sync-progress --emit-roi --safe-gc` | `[Lớp 5 tự chạy]` `1gov-converge/scripts/roi-and-gc.py` | `v0-progress-table-sync`, `telemetry-zero-tax-roi`, `guard-safe-gc-lock`, `guard-state-checkpoint`, `v1-public-hygiene` |
-| 6 | `[Chủ nhân]` *(Chỉ `M`/`L`)* | Báo cáo gọn cột mốc, trình Hộp thư (`1gov inbox`) & đề xuất tinh gọn Zero-Tax *(cỡ `S` tự động bỏ qua)* | `A1`/`A2`: hỏi Chủ nhân · `A3`: gom vào `inbox/` · `A4`: bàn giao cuối kèm nhãn khôi phục | — | `guard-red-line-and-tag` |
+| 5 | `[0-token]` *(Chỉ `M`/`L` đến kỳ)* | **Hội tụ Hai Lớp Khóa Tiền Tố:** Đối chiếu mã nguồn thực tế vs đặc tả, bảo toàn bất biến tiền tố Khâu 1 & nối `TASK-CONV-*` trong trần vòng | `1gov converge assess --apply-append` | — | `v0-handoff-schema-guard`, `guard-state-checkpoint` |
+| 6 | `[0-token]` | Đồng bộ bảng tiến độ tự động, tính **Zero-Tax ROI** *(khóa cứng `deterrence_class: true`)*, rà soát vệ sinh công khai & dọn tệp tạm an toàn *(bảo vệ vùng đang chạy, `inbox/`, cách ly pháp y, bằng chứng niêm phong)* | `1gov converge finalize --sync-progress --emit-roi --safe-gc` | `[Lớp 5 tự chạy]` `1gov-converge/scripts/roi-and-gc.py` | `v0-progress-table-sync`, `telemetry-zero-tax-roi`, `guard-safe-gc-lock`, `guard-state-checkpoint`, `v1-public-hygiene` |
+| 7 | `[Chủ nhân]` *(Chỉ `M`/`L`)* | Báo cáo gọn cột mốc, trình Hộp thư (`1gov inbox`) & đề xuất tinh gọn Zero-Tax *(cỡ `S` tự động bỏ qua)* | `A1`/`A2`: hỏi Chủ nhân · `A3`: gom vào `inbox/` · `A4`: bàn giao cuối kèm nhãn khôi phục | — | `guard-red-line-and-tag` |
 
 ---
 
@@ -206,7 +207,7 @@ Hoàn toàn tách biệt với cơ thể lõi: bất kỳ Skill độc lập ho�
 
 | Nhóm cấu hình | Nút điều chỉnh chính cho từng dự án | Mặc định chuẩn |
 | --- | --- | --- |
-| **Tự trị (`autonomy`)** | `mode` (`A1`–`A4`), chu kỳ hội tụ vĩ mô, tự gắn nhãn khôi phục Git | `A2` · mỗi `3` chặng · bật nhãn |
+| **Tự trị (`autonomy`)** | `mode` (`A1`–`A4`), chu kỳ hội tụ vĩ mô, trần vòng hội tụ `max_convergence_rounds`, tự gắn nhãn khôi phục Git | `A2` · mỗi `3` chặng · tối đa `2` vòng · bật nhãn |
 | **Mô hình (`models`)** | Ánh xạ 3 bậc `fast` / `standard` / `deep` sang bất kỳ hãng AI nào; nâng bậc debug & trọng tài `A4` | `auto`/`default` · debug/trọng tài = `deep` |
 | **Ngân sách (`budgets`)** | Trần token/tác vụ, chi phí/phiên, phút, bước tool; `max_tech_retries` & `max_infra_retries` riêng | `120K` tok · `$15` · `45`p · `2` tech / `3` infra |
 | **Trần chống phình (`size_caps`)** | Trần dòng tệp Agent cài sẵn, `SKILL.md`, tệp gốc CLI, Context Capsule, ngưỡng cắt `INDEX`, trần bẫy tiêm | `120`L Agent · `80`L Skill/CLI · `16K` tok · `250`L `INDEX` · `<= 5` bẫy |
@@ -215,9 +216,9 @@ Hoàn toàn tách biệt với cơ thể lõi: bất kỳ Skill độc lập ho�
 | **Bảo mật & Ngoại lệ (`security`)** | Trình quét bí mật, kiểm SPDX, bắt buộc che bí mật ở tệp ngoài Git (`const: true`), ký duyệt ngoại lệ cục bộ, sàn tách vai `min_maker_checker_tier` (`MC-1`–`MC-3`) | `auto` · bật SPDX · bắt buộc redact · `MC-3` |
 | **Vệ sinh công khai (`public_hygiene`)** | Cổng `v1-public-hygiene`: chặn đường dẫn cá nhân, mã theo dõi nội bộ (`block_internal_tokens`), tham chiếu test nội bộ (`block_internal_test_refs`), email cá nhân khi phát hành (`block_personal_emails_on_release`), danh sách tác giả cho phép/cấm | bật đường dẫn & token & email phát hành · danh sách rỗng |
 | **Lint kiến trúc, chú thích & phòng ngừa 4 tầng (`lint`)** | Cổng `v1-arch-and-comment-lint` & `v0-four-tier-prevention-gate`: `write_hook_enabled`, `comment_max_ratio`, `block_narrating_comments`, `block_inline_semicolons`, `banned_apis_enabled`, `banned_apis_allowlist` *(chỉ Chủ nhân cấu hình)*, `layer_boundaries_enabled`, `canonical_layer_pairs`, `custom_layer_rules`, `layer_hierarchy`, `enforce_four_tier_prevention` | bật hook & lint · chú thích `<= 5%` · cấm `;` nội dòng · `allowlist` rỗng · bật 4 tầng |
-| **Kiểm chứng (`verification`)** | Hồ sơ bằng chứng theo miền, chỉ media khi lõi, Ratchet fail-trước/pass-sau (`const: true`), timeout `V0`–`V4` | `auto` · chỉ media khi lõi · bắt buộc Ratchet |
+| **Kiểm chứng (`verification`)** | Hồ sơ bằng chứng theo miền, `browser_allowed_origins`, `browser_proxy_mode` (`fallback_only`/`disabled`), chỉ media khi lõi, Ratchet fail-trước/pass-sau (`const: true`), timeout `V0`–`V4` | `auto` · proxy `fallback_only` · bắt buộc Ratchet |
 | **Phần cứng (`hardware`)** | Ngưỡng RAM rảnh tối thiểu, đĩa trống tối thiểu, tải CPU, trần luồng song song, trần lưu worktree tạm | `1024 MB` RAM · `2048 MB` đĩa · `<= 2` luồng |
-| **Hệ sinh thái (`ecosystem`)** | Tự khám phá slot `read_only`, danh sách cho phép `external_side_effect`, hành vi khi thiếu công cụ ngoài | bật `read_only` · danh sách ngoài rỗng · `degrade_to_core` |
+| **Hệ sinh thái (`ecosystem`)** | Tự khám phá slot `read_only`, cầu nối bản địa `cli_native_enabled`, `disabled_cli_native_slots`, danh sách cho phép `external_side_effect`, hành vi khi thiếu công cụ ngoài | bật `read_only` & `cli_native` · `degrade_to_core` |
 | **Tài liệu & ROI (`docs`, `telemetry`)** | Đường dẫn 3 cuốn hồ sơ dự án, thư mục lưu trữ, cửa sổ đánh giá Zero-Tax ROI | `docs/PROJECT-OVERVIEW.md` · `2` cột mốc · overhead `<= 20%` |
 
 ### 6.2. Liên kết trực tiếp với Hạ tầng Lớp 5 (`1gov`) & Nhân sự Lớp 3B (`roles/`)

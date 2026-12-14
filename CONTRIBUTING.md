@@ -1,6 +1,6 @@
 # Contributing to 1GOV
 
-Thank you for contributing to **1GOV** (`v2.3`). This guide covers local development, architecture guardrails, and verification commands for contributors modifying the `1gov` repository itself *(end users installing the plugin do **not** need to run these commands)*.
+Thank you for contributing to **1GOV** (`v2.4`). This guide covers local development, architecture guardrails, and verification commands for contributors modifying the `1gov` repository itself *(end users installing the plugin do **not** need to run these commands)*.
 
 ## Local Verification Checks
 
@@ -18,8 +18,9 @@ python3 skills/1gov-build/scripts/honesty-gate.py --repo . --json
 
 - **Pure Python 3.9+ stdlib only** — zero third-party `pip` dependencies.
 - **File & function size caps:** keep core engine modules concise (`<= 380` lines), functions compact (`<= 75` lines), and avoid inline Python semicolons (`;`, enforced at Tier 2 by `lint.block_inline_semicolons`).
-- **Acyclic 6-layer engine graph (`76` modules):** zero circular imports or upward layer edges across `engine/onegov/` (`ENGINE_LAYER_MAP` `L0`–`L5`).
-- **Self-contained PEP 420 shared closure:** `_SHARED_ENGINE_FILES` in `engine/onegov/binder.py` stays strictly `27` self-contained `L0`–`L2` modules so bundled skill scripts run standalone.
+- **Acyclic 6-layer engine graph (`82` modules):** zero circular imports or upward layer edges across `engine/onegov/` (`ENGINE_LAYER_MAP` `L0`–`L5`).
+- **Self-contained PEP 420 shared closure:** `_SHARED_ENGINE_FILES` in `engine/onegov/binder.py` stays strictly `29` self-contained `L0`–`L2` modules so bundled skill scripts run standalone.
+- **Declarative CLI-native slots:** built-in 6-CLI open slot defaults live in `config/native-slots.yaml` (validated against `schemas/ecosystem-slot.schema.json`) with zero hardcoded vendor model tokens in Books, roles, workflows, prompts, or skills.
 - **Atomic writes & redaction funnel:** use `onegov.common.atomic_write_text` / `atomic_write_json` instead of raw `write_text` / `open(..., "w")`.
 - **No `shell=True`:** never invoke subprocesses with `shell=True`.
 - **No hardcoded vendor model names (`LAW-02.3`):** keep roles, prompts, docs, and code vendor-neutral.

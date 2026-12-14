@@ -1,9 +1,10 @@
-schema_version: "2.3"
+schema_version: "2.4"
 
 autonomy:
   mode: "A2"
   macro_convergence_every_stages: 3
   auto_restore_tag_on_boundary: true
+  max_convergence_rounds: 2
 
 models:
   tiers:
@@ -88,6 +89,8 @@ verification:
   allow_media_clip_only_when_core: true
   require_ratchet_fail_before_pass: true
   external_test_harness_dir: ""
+  browser_allowed_origins: []
+  browser_proxy_mode: "fallback_only"
   gate_timeouts_sec:
     v0: 30
     v1: 180
@@ -109,6 +112,8 @@ ecosystem:
   auto_discover_read_only_slots: true
   allowed_external_side_effect_slots: []
   missing_slot_default_behavior: "degrade_to_core"
+  cli_native_enabled: true
+  disabled_cli_native_slots: []
 
 docs:
   overview_roadmap_path: "docs/PROJECT-OVERVIEW.md"

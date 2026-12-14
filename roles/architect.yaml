@@ -1,4 +1,4 @@
-schema_version: "2.3"
+schema_version: "2.4"
 role_id: "architect"
 display_name: "Architect"
 functional_team: "build_and_discovery"
@@ -52,3 +52,5 @@ budgets:
   extension_approver: "orchestrator"
 
 handoff_outputs: ["discover_packet", "explore_packet", "plan_packet"]
+allowed_native_capability_tags: ["codebase.research", "read.only", "web.lookup", "docs.search"]
+allowed_native_subagents: ["research"]

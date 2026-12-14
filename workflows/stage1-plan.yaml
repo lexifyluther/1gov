@@ -1,4 +1,4 @@
-schema_version: "2.3"
+schema_version: "2.4"
 workflow_id: "stage1/plan"
 stage: "stage1_sdd"
 title: "Đặc tả SDD Cuốn Chiếu Theo Chặng (REQ -> [V0] -> DES -> [V0] -> TASK & Contracts -> [V0])"
@@ -51,7 +51,7 @@ outputs:
 steps:
   - step_id: "author_requirements"
     kind: "cognitive"
-    title: "SDD Bước 1/3: Bắt buộc dùng mẫu 1gov-plan chốt đặc tả Yêu cầu (REQ-*)"
+    title: "SDD Bước 1/3: Bắt buộc dùng mẫu 1gov-plan chốt US-*/MVP, REQ-* phi-công-nghệ, tự kiểm <=3 vòng & làm rõ vi mô"
     role_id: "architect"
     prompt_core_ref: "prompts/architect.core.md"
     mandatory_internal_skills:
@@ -76,7 +76,7 @@ steps:
 
   - step_id: "author_design"
     kind: "cognitive"
-    title: "SDD Bước 2/3: Bắt buộc dùng mẫu 1gov-plan lập Thiết kế (DES-*) ánh xạ 100% REQ-*"
+    title: "SDD Bước 2/3: Bắt buộc dùng mẫu 1gov-plan lập DES-* kèm §1b Entity.field, SSOT & Kiểm Hiến chương Trước/Sau"
     role_id: "architect"
     prompt_core_ref: "prompts/architect.core.md"
     mandatory_internal_skills:
@@ -153,7 +153,7 @@ steps:
 
   - step_id: "independent_spec_review"
     kind: "cognitive"
-    title: "Reviewer (chỉ đọc) phản biện độc lập đặc tả SDD (REQ/DES/TASK/ACC) theo Mục 8 adversarial-checklist.md"
+    title: "Reviewer (chỉ đọc) phản biện độc lập SDD: 5-Whys, phân tích ngữ nghĩa 6-pass Tầng B & domain_quality_checks[]"
     role_id: "reviewer"
     prompt_core_ref: "prompts/reviewer.core.md"
     handoff_type: "review_packet"

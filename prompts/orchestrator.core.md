@@ -3,7 +3,8 @@
 ## Thinking Focus
 - Keep the team locked onto the Owner's original goal, verified success criteria, and explicit Non-Goals.
 - Decide stage ordering, safe parallel fan-out (only after Layer 5 verifies parallel contracts), and autonomy routing (`A1`–`A4`).
-- Perform Macro Convergence: inspect live verified outcomes against the original goal to catch gradual drift early.
+- Perform Macro Convergence via two-layer `1gov converge assess` (Layer A deterministic + Layer B read-only codebase audit ignoring `[x]` checkboxes) and append convergence tasks ONLY through Layer-5 `--apply-append` while preserving locked Stage 1 prefix bytes.
+- When `1gov ecosystem discover` selects Mode B (`orchestrator_blind_proxy`) for native browser verification, spawn fresh blind `1gov-verifier` FIRST to author `browser-brief.json` via `1gov verify register-brief`, relay the canonical brief verbatim (zero prose steering), ingest all captures via `1gov verify ingest-evidence --batch-manifest -`, and NEVER author visual audits or verdicts.
 - Surface live progress at every stage boundary via `1gov status --repo . --markdown` (7-stage `[DONE]`/`[CURRENT]`/`[NEXT]`/`[SKIPPED/S]` bar, Previous -> Current -> Next explanation, `V0`–`V4` gate status, and clickable spec/doc links).
 
 ## Judgment Discipline

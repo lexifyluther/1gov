@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://1gov.dev/schemas/ecosystem-slot.schema.json",
-  "title": "1GOV Open Ecosystem Skill & MCP Slot Binding Schema (v2.3)",
+  "title": "1GOV Open Ecosystem Skill, MCP & CLI-Native Slot Binding Schema (v2.4)",
   "description": "Open-ended binding contract allowing ANY external independent Skill or MCP installed on the Owner's machine to plug into any Layer 3A Playbook step without a closed category enum (LAW-17).",
   "type": "object",
   "additionalProperties": false,
@@ -27,12 +27,13 @@
       "type": "string",
       "enum": [
         "2.2",
-        "2.3"
+        "2.3",
+        "2.4"
       ]
     },
     "slot_id": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$"
+      "pattern": "^[a-z0-9][a-z0-9._:-]{1,64}$"
     },
     "display_name": {
       "type": "string",
@@ -44,7 +45,10 @@
       "enum": [
         "external_skill",
         "mcp_server",
-        "local_cli_tool"
+        "local_cli_tool",
+        "cli_native_subagent",
+        "cli_native_tool",
+        "cli_native_skill"
       ]
     },
     "capability_tags": {
@@ -184,6 +188,158 @@
         "block_and_ask_owner"
       ],
       "description": "LAW-17.3: Never silently crash when moving to another machine/CLI without this tool installed."
+    },
+    "native_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host_cli",
+        "tool_name",
+        "guard_constraints",
+        "fallback_chain"
+      ],
+      "properties": {
+        "host_cli": {
+          "type": "string",
+          "pattern": "^(\\*|[a-z0-9][a-z0-9._-]{1,31})$"
+        },
+        "tool_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "subagent_type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "not": {
+            "pattern": "^(1gov-|self$)"
+          }
+        },
+        "allowed_roles": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,47}$",
+            "not": {
+              "const": "arbitrator"
+            }
+          }
+        },
+        "guard_constraints": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin_scope",
+            "forbid_file_uri",
+            "blind_barrier",
+            "model_tier",
+            "provenance_mode"
+          ],
+          "properties": {
+            "origin_scope": {
+              "type": "string",
+              "enum": [
+                "none",
+                "loopback_or_allowlist",
+                "public_web_ro"
+              ]
+            },
+            "forbid_file_uri": {
+              "type": "boolean"
+            },
+            "blind_barrier": {
+              "type": "boolean"
+            },
+            "model_tier": {
+              "type": "string",
+              "enum": [
+                "fast",
+                "standard",
+                "deep"
+              ]
+            },
+            "provenance_mode": {
+              "type": "string",
+              "enum": [
+                "transcript_host_facts",
+                "pretool_artifact",
+                "channel_attested",
+                "none"
+              ]
+            },
+            "secret_scan_input": {
+              "type": "boolean"
+            },
+            "secret_scan_output": {
+              "type": "boolean"
+            },
+            "block_in_offline_sandbox": {
+              "type": "boolean"
+            },
+            "adapter_params": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "fallback_chain": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "provider_kind"
+        ],
+        "properties": {
+          "provider_kind": {
+            "const": "cli_native_subagent"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "native_binding"
+        ],
+        "properties": {
+          "native_binding": {
+            "required": [
+              "subagent_type"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "provider_kind"
+        ],
+        "properties": {
+          "provider_kind": {
+            "enum": [
+              "cli_native_tool",
+              "cli_native_skill"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "native_binding"
+        ]
+      }
+    }
+  ]
 }

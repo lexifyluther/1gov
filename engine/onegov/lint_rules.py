@@ -10,12 +10,12 @@ from onegov.lint_rules_js import check_js_banned_apis, extract_js_imports, resol
 
 ENGINE_LAYER_MAP: Dict[str, int] = {
     "__init__": 0, "glob_algebra": 0, "targets": 0, "targets_patch": 0, "yamlish": 0, "jsonc": 0, "hardware": 0, "cli_parser": 0, "roles_session": 0,
-    "common": 1, "common_git": 1, "schema_check": 1, "capsule": 1, "ecosystem": 1, "state_waivers": 1, "receipt_auth": 1, "lint_lex": 1, "lint_lex_polyglot": 1, "spec_v0_checks": 1, "formal_builtins": 1,
+    "common": 1, "common_git": 1, "schema_check": 1, "capsule": 1, "ecosystem": 1, "state_waivers": 1, "receipt_auth": 1, "lint_lex": 1, "lint_lex_polyglot": 1, "spec_v0_checks": 1, "formal_builtins": 1, "spec_audit": 1,
     "shared_consts": 2, "roles_data": 2, "roles_lease": 2, "roles_project": 2, "roles_render": 2, "state": 2, "budget": 2, "budget_clock": 2, "router": 2, "handoff": 2,
     "guard_flags": 2, "guard_git_flags": 2, "guard_lex": 2, "guard_runners": 2, "guard_shell_tools": 2, "guard_role": 2, "guard_cmd": 2,
-    "public_hygiene": 2, "public_hygiene_git": 2, "lint_rules": 2, "lint_rules_js": 2, "display_isolation": 2, "patch_parse": 2, "patch_parse_unified": 2, "session_attest": 2, "router_receipts": 2,
+    "public_hygiene": 2, "public_hygiene_git": 2, "lint_rules": 2, "lint_rules_js": 2, "display_isolation": 2, "patch_parse": 2, "patch_parse_unified": 2, "session_attest": 2, "router_receipts": 2, "verify_dossier": 2, "cli_capabilities": 2, "spec_converge": 2,
     "binder_specs": 3, "binder_templates": 3, "roles_sync": 3, "integrity_rules": 3, "integrity": 3, "integrity_checks": 3,
-    "formal_engine": 3, "gates_v1": 3, "gates_v2": 3, "gates": 3, "patch_reconstruct": 3, "patch_replay": 3, "budget_telemetry": 3, "guard_tool_policy": 3, "review_dispatch": 3, "verify_gates": 3,
+    "formal_engine": 3, "gates_v1": 3, "gates_v2": 3, "gates": 3, "patch_reconstruct": 3, "patch_replay": 3, "budget_telemetry": 3, "guard_tool_policy": 3, "review_dispatch": 3, "verify_gates": 3, "guard_cli_native": 3, "verify_evidence": 3,
     "roles_flow": 4, "owner_profile": 4, "spec_v0": 4, "interactive_guard": 4, "guard_lint_hook": 4, "guard_tool": 4, "merge_gates": 4, "binder": 4, "unbinder": 4,
     "cli_worktree": 5, "cli_capsule": 5, "cli_ops": 5, "cli_flow": 5, "cli": 5,
 }

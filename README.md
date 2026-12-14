@@ -4,7 +4,7 @@
 
 **Autonomous software engineering governance for AI coding agents — ship working software that matches your exact intent, end to end.**
 
-`v2.3.0` · `MIT License` · `Python 3.9+ stdlib (0 dependencies)` · `6 Code CLIs` · `macOS & Linux`
+`v2.4.0` · `MIT License` · `Python 3.9+ stdlib (0 dependencies)` · `6 Code CLIs` · `macOS & Linux`
 
 ---
 
@@ -25,9 +25,9 @@ AI coding agents excel at local edits, yet multi-step autonomous delivery breaks
 
 1GOV addresses these structurally rather than adding longer prompts:
 
-- **Deterministic enforcement at 0 tokens:** Routing, Git worktree isolation, write-scope clamping, secret scanning, code honesty & 0-token architecture/comment/semicolon linting, 4-tier defect prevention, Stage-1 spec validation, built-in `V3`/`V4` formal verification, visual screenshot audits, and anti-bypass guards run in pure Python — consuming zero model tokens.
-- **Hardened Stage-1 quality funnel:** Non-trivial work locks verifiable Owner intent (`INT-*`), SSOT truth tables, UX/UI wireframe contracts, structured 5-Why critiques, and an independent multi-file spec audit (`Requirements → Design → Tasks & Acceptance Criteria`) **before** Owner approval or a single line of production code.
-- **Strict maker-checker separation:** Builders never approve their own diffs or acceptance tests; reviewers audit narrative-stripped capsules; verifiers test the live built product blind (including mandatory desktop/mobile screenshot visual audits for UI deliverables) and seal verdicts with SHA-256 before reading builder logs.
+- **Deterministic enforcement at 0 tokens:** Routing, Git worktree isolation, write-scope clamping, secret scanning, code honesty & 0-token architecture/comment/semicolon linting, 4-tier defect prevention, Two-Layer SpecKit SDD auditing (`spec_audit.py`), built-in `V3`/`V4` formal verification (including `v3_cli_native_guard` and `v4_per_acc_evidence`), 1:1 per-`ACC-*` visual audits, and anti-bypass guards run in pure Python — consuming zero model tokens.
+- **Hardened Stage-1 Two-Layer SpecKit SDD funnel:** Non-trivial work locks unified Project Constitutions, `US-*` MVP slices, verifiable Owner intent (`INT-*`), canonical `Entity.field` citations, SSOT truth tables, read-only `domain_quality_checks[]` ("Unit Tests for English"), 6-pass spec analysis, `.specify/` read-only interop, and prefix-hash-locked Stage 2.5 convergence (`1gov converge assess`) **without** `STAGE1_SPEC_HASH_DRIFT`.
+- **Strict maker-checker separation, honest `EP-1/2/3` provenance & open 6-CLI native bridge:** Builders never approve their own diffs or acceptance tests; reviewers audit narrative-stripped capsules; verifiers test the live built product blind using **Antigravity `/browser` Tier-1 priority** (batched multi-viewport Mode A/B/C ladder via `1gov ecosystem discover`, `register-brief`, `ingest-evidence --batch-manifest -`, `record-visual-audit`), honest `EP-1`/`EP-2`/`EP-3` provenance, and acyclic external HMAC `acceptance-dossier.{json,md}` before reading builder logs.
 - **Adaptive ceremony, persona-aware UX & hard guardrails:** Small fixes take a fast path, complex work scales up automatically, `1gov profile` & `1gov status` adapt explanations and roadmap visibility to your role (`dev`, `pm_po`, `vibecoder`), and four autonomy modes (`A1`–`A4`) let you tune supervision while keeping physical red lines permanently locked.
 
 ---
@@ -192,12 +192,12 @@ Different Code CLIs expose different native hook capabilities. 1GOV binds cleanl
 
 ## Project Status & Roadmap
 
-**Current status: `v2.3.0`**
-The core 5-layer architecture, 0-token pure-Python runtime engine (`76` modules), built-in `V3`/`V4` formal verification engine (`7` V3 models & `23` V4 proofs), 0-token polyglot architecture & comment linter, 4-tier defect prevention gate, Stage-1 quality funnel, UI visual audit gate, Owner persona & status UX, 8 role profiles, 9 bundled skills, and 6-CLI installer/uninstaller (including native `codex` `PreToolUse` hook binding) are implemented and ready for use.
+**Current status: `v2.4.0`**
+The core 5-layer architecture, 0-token pure-Python runtime engine (`82` modules), built-in `V3`/`V4` formal verification engine (`8` V3 models & `26` V4 proofs), SpecKit Two-Layer SDD audit engine (`spec_audit.py` + read-only `.specify/` interop), evidence-grade acceptance verification (`verify_dossier.py` + `verify_evidence.py` with 1:1 per-`ACC-*` coverage, DPR/entropy visual audit, `EP-1`/`EP-2`/`EP-3` provenance, and HMAC acceptance dossiers), open 6-CLI native capability bridge (prioritizing Antigravity `/browser` Tier-1), 0-token polyglot architecture & comment linter, 4-tier defect prevention gate, 8 role profiles, 9 bundled skills, and 6-CLI installer/uninstaller are implemented and ready for use.
 
-- **Included in `v2.3.0`:** 0-token Layer 5 engine (`1gov` CLI), native `codex` `PreToolUse` hook (`~/.codex/hooks.json`), unified `--with-git-hook` (`pre-commit` + `pre-push`), `<1ms` fail-closed UI fast-path (excluding `manage_task`), 0-token polyglot comment/architecture/layer/semicolon linter (`v1-arch-and-comment-lint`), 4-tier prevention enforcement, Owner persona (`1gov profile`) & roadmap status (`1gov status --markdown`), Stage-1 quality funnel (`INT-*` intent lock, SSOT & UX/UI wireframe contracts, structured 5-Why, independent multi-file spec review), 0-dependency built-in `V3`/`V4` formal verification, mandatory UI visual screenshot audits, and interactive Git anti-bypass guards.
+- **Included in `v2.4.0`:** Two-Layer SpecKit SDD rigor (`resolve_constitution`, `US-*` MVP cut, `Entity.field` coverage & literal contradiction detection, `domain_quality_checks[]` & 6-pass `spec_analysis`, `.specify/` read-only interop), prefix-hash-locked Stage 2.5 convergence (`1gov converge assess`), evidence-grade Stage 2.4 acceptance (`1gov verify register-brief` / `ingest-evidence --batch-manifest -` / `record-visual-audit`, HMAC `v2-test-summary.json`, 100% prior escaped-defect ratchet enforcement, acyclic HMAC `acceptance-dossier.{json,md}`), open 6-CLI native capability bridge (`config/native-slots.yaml`, `1gov ecosystem discover`, Antigravity `/browser` Tier-1 with 6 Layer-5 security barriers), plus all `v2.3.x` Layer 5 guards, native `codex` `PreToolUse` hook, unified `--with-git-hook`, and 0-token polyglot architecture/comment/semicolon lint.
 - **Next:** Publish English editions of the full governance specifications in `docs/`, expand curated Open Ecosystem Slot templates, and refine parallel multi-branch merge ergonomics.
-- **Future (`v2.4+`):** Native pre-tool hooks for additional CLIs (such as `opencode`) as platform APIs land.
+- **Future (`v2.5+`):** Native pre-tool hooks for additional CLIs (such as `opencode`) as platform APIs land.
 
 ---
 
@@ -211,7 +211,7 @@ The runtime engine, CLI, schemas, role specs, and bound agent prompts are in Eng
 | [docs/02-LAWS.md](docs/02-LAWS.md) | 18 operational & security laws mapped 1:1 to `registry/laws.registry.json` |
 | [docs/03-PLAYBOOK-OVERVIEW.md](docs/03-PLAYBOOK-OVERVIEW.md) | End-to-end 8-workflow operating playbook, handoff schemas, and risk tiers |
 | [docs/04-RUNTIME-INFRASTRUCTURE.md](docs/04-RUNTIME-INFRASTRUCTURE.md) | Layer 5 deterministic 0-token runtime, multi-CLI binder, and out-of-repo state design |
-| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Formal specification and proofs of core governance invariants (`I1`–`I16`, `7` V3 models & `23` V4 proofs) |
+| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Formal specification and proofs of core governance invariants (`I1`–`I18`, `8` V3 models & `26` V4 proofs) |
 | [docs/05-WORKFORCE-AND-ROLES.md](docs/05-WORKFORCE-AND-ROLES.md) | Organization design, 8 immutable role profiles, 3D budgets, and 6-CLI guarantee matrix |
 
 ---

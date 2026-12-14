@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from onegov.common import norm_rel, read_text_with_bom
+from onegov.guard_cli_native import WEB_TOOLS_ALL, check_native_subagent_call, check_web_tool_guard
 from onegov.guard_cmd import check_destructive_command, check_read_target_policy
 from onegov.guard_role import check_write_target_path
 from onegov.guard_tool_policy import (
@@ -322,7 +323,10 @@ def evaluate_top_level_agent_tool(
     elif is_mcp:
         if mfail := resolve_mcp_tool_policy(repo=repo, state_dir=state_dir, policy=policy, tool_name=tool_name, is_mcp=True, slot_ref="", eff_role="orchestrator", cap=cap, pre_seal=False, raw_roots=raw_roots, file_paths=file_paths, cmds=clean_cmds, task_scope=["**"], ev_cwds=ev_cwds, spike_work_dirs=spike_work_dirs, top_level=True):
             return mfail
-    elif not (is_shell or is_write or is_ro or is_delegate or is_coord):
+    elif is_delegate:
+        if (nerr := check_native_subagent_call(raw_roots, cap=cap, repo=repo, state_dir=state_dir, policy=policy, top_level=True, stage_id=stage_id, parent_session_id=parent_session_id)[0]):
+            return deny(nerr)
+    elif not (is_shell or is_write or is_ro or is_coord):
         return deny(f"TOP_LEVEL_UNKNOWN_TOOL_BLOCKED: unrecognized tool '{tool_name}' denied fail-closed (LAW-02.4)")
     if is_write:
         for bcwd in (ev_cwds or [None]):
@@ -333,6 +337,8 @@ def evaluate_top_level_agent_tool(
         if lfail := run_write_lint_hook(tool_name, raw_roots, file_paths, repo, policy, ev_cwds, state_dir=state_dir):
             return lfail[0], {**lfail[1], "role": "orchestrator", "mode": "native_cli_top_level_agent"}
     if is_ro:
+        if tlow in WEB_TOOLS_ALL and (werr := check_web_tool_guard(tool_name, raw_roots, cap=cap, policy=policy, pre_seal=False, top_level=True)):
+            return deny(werr)
         is_dir_list = tlow in ("ls", "list_dir", "list_directory")
         for bcwd in (ev_cwds or [repo_real]):
             for fp, f_uri in file_paths:

@@ -11,7 +11,7 @@ description: Stage 2.3 independent adversarial diff review on author-stripped ca
 ## Execution Steps
 1. **Build Clean Narrative-Stripped Capsule (0 tokens):**
    `1gov capsule build --repo . --role reviewer --base <base-ref> --builder-session <b-id> --reviewer-session <r-id> --task-id <TASK-ID> --strip-narrative --verify-maker-checker --json`
-2. **Audit Independently:** Delegate to **`1gov-reviewer`** with ONLY the stripped capsule and `rules/adversarial-checklist.md`. Check dead wiring, edge cases, Tier `M` `ACC-*` coverage, locked tests, and any `confirmed_fraud` signals; emit `review_packet`.
+2. **Audit Independently:** Delegate to **`1gov-reviewer`** with ONLY the stripped capsule and `rules/adversarial-checklist.md`. For Stage 1 `sdd_spec`, emit Layer B 6-pass `spec_analysis` + `domain_quality_checks[]` (`CHK###`); for Stage 2 `code`, check dead wiring, edge cases, Tier `M` `ACC-*` coverage, locked tests, and `confirmed_fraud` signals; emit `review_packet`.
 3. **Dispatch Verdict (0 tokens):**
    `1gov review dispatch --repo . --handoff <review_packet.json> --verify-mandatory-skills --enforce-fraud-breaker --json`
    - `approved`: continue to `1gov-verify` (`L`) or `1gov-converge` (`M`).

@@ -4,7 +4,8 @@ import os, re, shlex, shutil, subprocess, sys, time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from onegov.common import DEFAULT_FORBIDDEN_SCOPE, redact_secrets, resolve_effective_task_scope
+from onegov.common import DEFAULT_FORBIDDEN_SCOPE, atomic_write_json, canonical_sha256, redact_secrets, resolve_effective_task_scope, run_git, utc_now_iso
+from onegov.receipt_auth import sign_record
 from onegov.formal_engine import discover_builtin_proof_files, execute_formal_in_isolation, expand_formal_toolchains, resolve_formal_target_files, validate_v2_pythonpaths
 from onegov.guard_cmd import check_destructive_command, exec_guarded_command
 from onegov.guard_lex import lex_and_split_segments
@@ -74,15 +75,6 @@ def _guard_command_for_gate(cmd: str, repo_root: Path, state_dir: Optional[Path]
     g = check_destructive_command(cmd, repo_root, gs, role=erole, task_scope=t_sc or None, task_forbidden=forb or None, policy=policy, runner_extra_roots=runner_extra_roots)
     return None if g["passed"] else list(g["violations"])
 
-def extract_test_counts(combined: str) -> Tuple[Optional[int], int]:
-    return parse_runner_test_counts(combined)
-
-def extract_test_count(combined: str) -> Optional[int]:
-    return extract_test_counts(combined)[0]
-
-_extract_test_counts = extract_test_counts
-_extract_test_count = extract_test_count
-
 def _py_invoked_mod(args: List[str]) -> Tuple[Optional[str], Optional[str]]:
     for idx, a in enumerate(args):
         if a == "--":
@@ -123,16 +115,16 @@ def _is_harness_py_script(script_arg: Optional[str], runner_extra_roots: Sequenc
 def _is_valid_v2_test_cmd(cmd: str, *, runner_extra_roots: Sequence[Path] = ()) -> bool:
     invs = _cmd_invocations(cmd)
     non_cd = [(e, a) for e, a in (invs or ()) if e != "cd"]
-    return bool(invs and non_cd) and all(
-        is_v2_test_invocation(e, a)
-        or (_PY_EXE_RE.match(e) is not None and ((_py_invoked_mod(a)[0] or "") in _PY_TEST_MODS or _is_harness_py_script(_py_invoked_mod(a)[1], runner_extra_roots)))
-        for e, a in non_cd
-    )
-
+    return bool(invs and non_cd) and all(is_v2_test_invocation(e, a) or (_PY_EXE_RE.match(e) is not None and ((_py_invoked_mod(a)[0] or "") in _PY_TEST_MODS or _is_harness_py_script(_py_invoked_mod(a)[1], runner_extra_roots))) for e, a in non_cd)
 def _cmd_invokes_toolchain(cmd: str, avail: Dict[str, Any]) -> bool:
     invs = _cmd_invocations(cmd)
     alow, non_cd = {k.lower() for k in avail}, [(e, a) for e, a in (invs or ()) if e != "cd"]
     return bool(invs and non_cd) and all(e in alow or (_PY_EXE_RE.match(e) is not None and (_py_invoked_mod(a)[0] or "") in alow) for e, a in non_cd)
+def extract_test_counts(combined: str) -> Tuple[Optional[int], int]:
+    return parse_runner_test_counts(combined)
+def extract_test_count(combined: str) -> Optional[int]:
+    return extract_test_counts(combined)[0]
+_extract_test_counts, _extract_test_count = extract_test_counts, extract_test_count
 
 def run_v2_tests(repo_root: Path, test_cmd: Optional[str], counter_metric_cmd: Optional[str], timeout: int = 300, state_dir: Optional[Path] = None, pythonpath: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     eff = (test_cmd or "").strip()
@@ -175,7 +167,14 @@ def run_v2_tests(repo_root: Path, test_cmd: Optional[str], counter_metric_cmd: O
     if tres["passed"] and (ecnt is None or ecnt <= 0):
         tres["passed"], zerr = False, "ZERO_TESTS_EXECUTED: behavioral runner produced no positive executed-test count (LAW-12.3)"
     cm_r = _exec_shell(cm_c, repo_root, timeout) if cm_c else None
-    return {"gate_id": "v2-unit-integration-acc", "passed": bool(tres["passed"]) and (cm_r is None or bool(cm_r["passed"])), "executed_tests": ecnt, "skipped_tests": scnt, **({"error": zerr} if zerr else {}), **({"pythonpath": pp_dirs} if pp_dirs else {}), "test_result": tres, "counter_metric_result": cm_r}
+    passed = bool(tres["passed"]) and (cm_r is None or bool(cm_r["passed"]))
+    v2_path: Optional[str] = None
+    if state_dir is not None and not (gp := Path(state_dir) / "gates" / "v2-test-summary.json").parent.is_symlink() and not gp.is_symlink():
+        hp = run_git(repo_root, ["rev-parse", "HEAD"])
+        sdoc = {"schema_version": "2.4", "passed": passed, "test_count_total": int(ecnt or 0), "skipped_tests": int(scnt or 0), "commit_sha": ((hp.stdout or "").rstrip("\r\n") if hp.returncode == 0 else ""), "log_sha256": canonical_sha256(f"{raw_out}\n{raw_err}"), "recorded_at_utc": utc_now_iso()}
+        atomic_write_json(gp, {**sdoc, "hmac_signed": True, "receipt_hmac": sign_record(sdoc, Path(state_dir))}, secret_policy="redact")
+        v2_path = str(gp)
+    return {"gate_id": "v2-unit-integration-acc", "passed": passed, "executed_tests": ecnt, "skipped_tests": scnt, **({"error": zerr} if zerr else {}), **({"pythonpath": pp_dirs} if pp_dirs else {}), **({"v2_test_summary_path": v2_path} if v2_path else {}), "test_result": tres, "counter_metric_result": cm_r}
 
 def resolve_formal_modules_union(rigor: str, policy: Dict[str, Any], handoff: Optional[Dict[str, Any]] = None, caller_modules: Optional[Sequence[str]] = None) -> List[str]:
     lvl = rigor.strip().upper()

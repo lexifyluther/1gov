@@ -24,6 +24,7 @@ for _p in (
         sys.path.insert(0, str(_p))
 
 from onegov.common import norm_rel, paths_overlap, redact_obj
+from onegov.spec_audit import run_layer_a_spec_audit
 from onegov.yamlish import load_yaml_file
 from _sdd_quality import (
     ID_CORE, ID_RE, SDD_PREFIXES, check_single_milestone_bduf,
@@ -277,10 +278,11 @@ def _ev_kind(acc: Dict[str, Any]) -> str:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="1GOV Gate V0 SDD traceability, policy V3/V4 rigor lock, and parallel contract checker.", allow_abbrev=False)
     ap.add_argument("--phase", required=True, choices=["requirements", "design", "tasks"])
-    for fl in ("--spec", "--req", "--des", "--tasks", "--policy"):
+    for fl in ("--spec", "--req", "--des", "--tasks", "--policy", "--repo", "--constitution", "--data-model", "--feature-dir"):
         ap.add_argument(fl)
     ap.add_argument("--check-parallel-contracts", action="store_true")
     ap.add_argument("--strict-quality", action="store_true")
+    ap.add_argument("--strict-v24", action="store_true")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     phase, errors, warnings, docs, seen = args.phase, [], [], [], set()
@@ -326,8 +328,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         check_task_fanout_caps(ents["TASK"], p_rows, des_res, tsk_res["scopes"], caps, errors)
     if docs:
         check_spec_quality(ents, phase, errors, warnings, strict=args.strict_quality)
+    repo_root = Path(args.repo).resolve() if getattr(args, "repo", None) else (Path(docs[0][0]).resolve().parent if docs else Path.cwd())
+    pol_data = load_yaml_file(pol_path) if (pol_path and pol_path.is_file()) else {}
+    has_v24_markers = any(re.search(r"(?i)(?:preconditions|scenario[\s_]class|primary[\s_]channel)\s*:", str(a.get("body") or "")) for a in ents["ACC"].values())
+    eff_v24 = bool(args.strict_v24 or args.constitution or args.data_model or args.feature_dir or (args.strict_quality and has_v24_markers))
+    audit_res = run_layer_a_spec_audit(repo_root, docs, ents, policy=(pol_data if isinstance(pol_data, dict) else None), constitution_path=args.constitution, data_model_path=args.data_model, feature_dir=args.feature_dir, strict_v24=eff_v24) if docs else None
+    if audit_res:
+        errors.extend(e for e in audit_res["errors"] if e not in errors)
+        warnings.extend(w for w in audit_res["warnings"] if w not in warnings)
     visual_acc_ids = sorted(aid for aid, a in ents["ACC"].items() if _ev_kind(a) == "screenshot_and_log")
-    rep = {"schema_version": "1.0", "phase": phase, "stage_id": stage_id, "active_milestones": active_ms, "size_caps": caps, "has_visual_acc": bool(visual_acc_ids), "visual_acc_ids": visual_acc_ids, "passed": not errors, "counts": {"req": len(ents["REQ"]), "des": len(ents["DES"]), "task": len(ents["TASK"]), "acc": len(ents["ACC"]), "parallel_tasks": len(tsk_res["p_tasks"]), "impacted_paths": len(des_res["impacted"])}, "trace_refs": {f"{k.lower()}_ids": sorted(ents[k]) for k in SDD_PREFIXES}, "mappings": {"req_to_des": des_res["req_to_des"], "des_to_task": tsk_res["des_to_task"], "req_to_acc": tsk_res["req_to_acc"]}, "impacted_paths": sorted(des_res["impacted"]), "v3_modules": sorted(des_res["v3"]), "v4_modules": sorted(des_res["v4"]), "policy_enforced_upgrades": des_res["upgrades"], "task_write_scopes": tsk_res["scopes"], "parallel_tasks": tsk_res["p_tasks"], "parallel_conflicts": tsk_res["conflicts"], "errors": errors, "warnings": warnings}
+    rep = {"schema_version": "2.4", "phase": phase, "stage_id": stage_id, "active_milestones": active_ms, "size_caps": caps, "has_visual_acc": bool(visual_acc_ids), "visual_acc_ids": visual_acc_ids, "passed": not errors, "counts": {"req": len(ents["REQ"]), "des": len(ents["DES"]), "task": len(ents["TASK"]), "acc": len(ents["ACC"]), "parallel_tasks": len(tsk_res["p_tasks"]), "impacted_paths": len(des_res["impacted"])}, "trace_refs": {f"{k.lower()}_ids": sorted(ents[k]) for k in SDD_PREFIXES}, "mappings": {"req_to_des": des_res["req_to_des"], "des_to_task": tsk_res["des_to_task"], "req_to_acc": tsk_res["req_to_acc"]}, "impacted_paths": sorted(des_res["impacted"]), "v3_modules": sorted(des_res["v3"]), "v4_modules": sorted(des_res["v4"]), "policy_enforced_upgrades": des_res["upgrades"], "task_write_scopes": tsk_res["scopes"], "parallel_tasks": tsk_res["p_tasks"], "parallel_conflicts": tsk_res["conflicts"], **({"spec_audit": audit_res} if audit_res else {}), "errors": errors, "warnings": warnings}
     print(json.dumps(redact_obj(rep), indent=2, ensure_ascii=False) if args.json else f"[1GOV V0 SDD-TRACE] phase={phase} status={'PASS' if rep['passed'] else 'FAIL'}")
     return 0 if rep["passed"] else 1
 

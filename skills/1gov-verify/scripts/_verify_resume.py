@@ -1,9 +1,7 @@
 from __future__ import annotations
-
 import hmac, json, os, sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
-
 _PS = Path(__file__).resolve().parents
 for _p in (*([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared"] if len(_PS) > 2 else []), Path(os.environ.get("ONEGOV_PLUGIN_ROOT", "")) / "engine"):
     if (_p / "onegov" / "common.py").is_file():
@@ -12,7 +10,6 @@ for _p in (*([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared"
 from onegov.common import atomic_write_json, file_sha256, path_is_within, read_json, state_lock, utc_now_iso, validate_safe_id
 from onegov.display_isolation import build_display_isolation, record_verify_progress, resume_unsealed_verify_round
 from onegov.receipt_auth import verify_record_hmac
-
 _VISUAL_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 def round_dir_name(round_num: int) -> str:
     return f"round-{max(1, int(round_num)):03d}"
@@ -48,7 +45,7 @@ def load_rounds_index(state_dir: Path, stage_id: str) -> Dict[str, Any]:
     return {"schema_version": "2.3", "stage_id": sid, "latest_round": 1 if leg else 0, "rounds": [leg] if leg else []}
 def _rows(sd: Path, sid: str) -> List[Dict[str, Any]]:
     return [r for r in (load_rounds_index(sd, sid).get("rounds") or []) if isinstance(r, dict)]
-def update_round_entry(state_dir: Path, stage_id: str, round_num: int, *, status: str, verdict: Optional[str] = None, commit_sha: str = "", seal_hash: str = "", sealed_at_utc: Optional[str] = None, display_isolation: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def update_round_entry(state_dir: Path, stage_id: str, round_num: int, *, status: str, verdict: Optional[str] = None, commit_sha: str = "", seal_hash: str = "", sealed_at_utc: Optional[str] = None, display_isolation: Optional[Dict[str, Any]] = None, dossier_path: str = "", dossier_json_sha256: str = "", dossier_md_sha256: str = "") -> Dict[str, Any]:
     sid, rnum, ip = validate_safe_id(stage_id, "stage_id"), max(1, int(round_num)), rounds_index_path(state_dir, stage_id)
     with state_lock(Path(state_dir), f"verify-rounds-{sid}"):
         rows = [dict(r) for r in _rows(state_dir, sid)]
@@ -59,8 +56,9 @@ def update_round_entry(state_dir: Path, stage_id: str, round_num: int, *, status
             cur.update({"status": status, **{k: v for k, v in (("verdict", verdict), ("sealed_at_utc", sealed_at_utc)) if v is not None}, **{k: v for k, v in (("commit_sha", commit_sha), ("seal_hash", seal_hash)) if v}})
         if isinstance(display_isolation, dict):
             cur["display_isolation_mode"] = str(display_isolation.get("mode") or "")
+        cur.update({dk: dv for dk, dv in (("dossier_path", dossier_path), ("dossier_json_sha256", dossier_json_sha256), ("dossier_md_sha256", dossier_md_sha256)) if dv})
         rows.sort(key=lambda r: int(r.get("round", 0)))
-        out = {"schema_version": "2.3", "stage_id": sid, "latest_round": max((int(r.get("round", 0)) for r in rows), default=rnum), "rounds": rows, "updated_at_utc": utc_now_iso()}
+        out = {"schema_version": "2.4", "stage_id": sid, "latest_round": max((int(r.get("round", 0)) for r in rows), default=rnum), "rounds": rows, "updated_at_utc": utc_now_iso()}
         atomic_write_json(ip, out, secret_policy="redact")
     return out
 def _round_is_sealed(sd: Path, sid: str, entry: Dict[str, Any]) -> bool:
@@ -127,7 +125,8 @@ def _verify_manifest_file(mpath: Path, ev_real: Path, state_dir: Path, sid: str,
         ap, exp_sha = ev_real / rel_k, (str(info.get("sha256") or "").strip().lower() if isinstance(info, dict) else "")
         if not ap.is_file() or not exp_sha or not hmac.compare_digest(file_sha256(ap), exp_sha):
             return f"CAPTURE_MANIFEST_HASH_MISMATCH: '{rel_k}' missing or SHA-256 mismatch"
-    aux = {"capture-manifest.json", "phase1-seal.json"} | _visual_aux_paths(ev_real)
+    vp_doc = _parse_json_obj(ev_real / "visual-audit.json")
+    aux = {"capture-manifest.json", "phase1-seal.json", "visual-audit.json"} | (set() if (isinstance(vp_doc, dict) and vp_doc.get("schema_version") == "2.4") else _visual_aux_paths(ev_real))
     return next((f"UNINDEXED_STAGING_ARTIFACT: '{rel}' is not indexed in capture-manifest.json" for rel in sorted(all_files) if rel not in arts and rel not in aux), None)
 def validate_staging_evidence_manifest(ev_dir: Path, state_dir: Path, stage_id: str, round_num: int, seal_p: Path) -> Optional[str]:
     sid = validate_safe_id(stage_id, "stage_id")
@@ -144,17 +143,19 @@ def validate_staging_evidence_manifest(ev_dir: Path, state_dir: Path, stage_id: 
     prog_p, prog = round_paths(state_dir, sid, round_num)["progress"], None
     if any(p.is_symlink() for p in (Path(state_dir) / "verify", Path(state_dir) / "verify" / sid, prog_p.parent.parent, prog_p.parent, prog_p)):
         return "STAGING_EVIDENCE_PROGRESS_TAMPER: progress.json path cannot be a symlink"
-    if prog_p.is_file() and ((prog := _parse_json_obj(prog_p)) is None or ((prog.get("hmac_signed") is True or "receipt_hmac" in prog or prog.get("capture_manifest_required") is True or prog.get("schema_version") == "2.3") and not verify_record_hmac(prog, state_dir, sig_field="receipt_hmac")[0])):
+    if prog_p.is_file() and ((prog := _parse_json_obj(prog_p)) is None or ((prog.get("hmac_signed") is True or "receipt_hmac" in prog or prog.get("capture_manifest_required") is True or prog.get("schema_version") in ("2.3", "2.4")) and not verify_record_hmac(prog, state_dir, sig_field="receipt_hmac")[0])):
         return "STAGING_EVIDENCE_PROGRESS_TAMPER: progress.json malformed or HMAC invalid"
     if isinstance(prog, dict) and prog.get("capture_manifest_required") is True and not (ev_real / "capture-manifest.json").is_file():
         return "CAPTURE_MANIFEST_DELETED_TAMPER: capture-manifest.json required by round progress but missing from evidence_dir"
     if (mpath := ev_real / "capture-manifest.json").is_file() and (merr := _verify_manifest_file(mpath, ev_real, state_dir, sid, all_files)):
         return merr
-    for aid, info in sorted(((prog.get("evidence") or {}) if isinstance(prog, dict) and isinstance(prog.get("evidence"), dict) else {}).items()):
-        if not isinstance(info, dict):
+    for aid, raw_info in sorted(((prog.get("evidence") or {}) if isinstance(prog, dict) and isinstance(prog.get("evidence"), dict) else {}).items()):
+        entries = raw_info if isinstance(raw_info, list) else ([raw_info] if isinstance(raw_info, dict) else None)
+        if entries is None or any(not isinstance(it, dict) for it in entries):
             return f"STAGING_EVIDENCE_PROGRESS_TAMPER: invalid progress entry for '{aid}'"
-        if (fp_raw := str(info.get("file") or "").strip()) and (fp := Path(fp_raw)).is_symlink():
-            return f"EVIDENCE_OUTSIDE_DIR_FORBIDDEN: symlink '{fp_raw}'"
-        if fp_raw and path_is_within(Path(os.path.realpath(str(fp.parent))) / fp.name, ev_real, strict_allow=True)[0] and (not fp.is_file() or not (exp := str(info.get("sha256") or "").strip().lower()) or not hmac.compare_digest(file_sha256(fp), exp)):
-            return f"STAGING_EVIDENCE_PROGRESS_TAMPER: recorded evidence '{aid}' missing or modified"
+        for info in entries:
+            if (fp_raw := str(info.get("file") or "").strip()) and (fp := Path(fp_raw)).is_symlink():
+                return f"EVIDENCE_OUTSIDE_DIR_FORBIDDEN: symlink '{fp_raw}'"
+            if fp_raw and path_is_within(Path(os.path.realpath(str(fp.parent))) / fp.name, ev_real, strict_allow=True)[0] and (not fp.is_file() or not (exp := str(info.get("sha256") or "").strip().lower()) or not hmac.compare_digest(file_sha256(fp), exp)):
+                return f"STAGING_EVIDENCE_PROGRESS_TAMPER: recorded evidence '{aid}' missing or modified"
     return None

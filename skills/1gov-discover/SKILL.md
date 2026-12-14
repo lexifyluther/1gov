@@ -10,7 +10,7 @@ description: Stage 1.1 intent shaping, testable criteria, Non-Goals, Roadmap, an
 
 ## Execution Steps
 1. Run `1gov preflight --repo . --stage discover --json`.
-2. Delegate to **`1gov-architect`**: read `rules/high-leverage-interview.md` (separating Owner communication persona from product end-users; treating Core UI Layout & visual modality as Bucket B) and draft `docs/PROJECT-OVERVIEW.md` using `templates/vision-roadmap.md` with verbatim `INT-*` Owner Must-Have Intent.
+2. Delegate to **`1gov-architect`**: apply `rules/high-leverage-interview.md` (10-category ambiguity scan, `<= 5` questions, atomic contradiction deletion, separating Owner persona from product end-users) and draft `docs/PROJECT-OVERVIEW.md` using `templates/vision-roadmap.md` with verbatim `INT-*` and `buildable`/`post_launch` `SC-*`, recording `clarification_audit` in `discover_packet`.
 3. Run Discover `V0` quality gate: `1gov gate run --repo . --rigor V0 --phase discover --overview <overview.md> --json`.
 4. Seal the discovery handoff: `1gov handoff seal --repo . --type discover_packet --input <packet.json> --verify-mandatory-skills --build-index --json`.
 5. Build an author-stripped capsule for independent critique: `1gov capsule build --repo . --role reviewer --subject vision_prd --author-session <s1> --reviewer-session <s2> --strip-narrative --verify-maker-checker --json`.

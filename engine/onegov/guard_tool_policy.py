@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from onegov.ecosystem import check_slot_permission, classify_auto_discovered_mcp_tool, validate_slot_descriptor
+from onegov.guard_cli_native import extract_native_delegate_target
 from onegov.guard_cmd import _is_safe_gov_cli_stdin_pipe, check_destructive_command, check_read_target_policy
 from onegov.guard_lex import ParsedSegment, _SAFE_INLINE_ENV_VARS, lex_and_split_segments
 from onegov.guard_role import _validate_extra_cwd, check_write_target_path
@@ -22,14 +23,14 @@ WRITE_TOOLS_LOWER: FrozenSet[str] = frozenset({"write", "edit", "multiedit", "no
 SHELL_TOOLS_LOWER: FrozenSet[str] = frozenset({"bash", "shell", "sh", "run_command", "run_shell_command", "send_command_input", "execute_bash", "terminal", "exec", "command"})
 DELEGATE_TOOLS_LOWER: FrozenSet[str] = frozenset({"agent", "task", "invoke_subagent", "subagent", "spawn_agent"})
 COORD_TOOLS_LOWER: FrozenSet[str] = frozenset({"send_message", "manage_task", "ask_question", "ask_user_question", "update_focus", "update_steps", "todowrite", "todo_write", "todoread", "task_create", "task_update", "task_list", "task_get"})
-READ_ONLY_SAFE_TOOLS: FrozenSet[str] = frozenset({"read", "read_file", "view_file", "view_file_outline", "view_code_item", "grep", "grep_search", "search_file_content", "glob", "find", "find_by_name", "ls", "list_dir", "list_directory", "search", "web_search", "search_web", "webfetch", "web_fetch", "read_resource", "list_resources"})
+READ_ONLY_SAFE_TOOLS: FrozenSet[str] = frozenset({"read", "read_file", "view_file", "view_file_outline", "view_code_item", "grep", "grep_search", "search_file_content", "glob", "find", "find_by_name", "ls", "list_dir", "list_directory", "search", "web_search", "search_web", "webfetch", "web_fetch", "google_web_search", "read_resource", "list_resources"})
 GLOB_SEARCH_TOOLS: FrozenSet[str] = frozenset({"glob", "find", "find_by_name", "grep", "grep_search", "search_file_content", "ls", "list_dir", "list_directory", "search"})
-PATHLESS_WEB_TOOLS: FrozenSet[str] = frozenset({"web_search", "search_web", "webfetch", "web_fetch"})
+PATHLESS_WEB_TOOLS: FrozenSet[str] = frozenset({"web_search", "search_web", "webfetch", "web_fetch", "google_web_search"})
 _CAMEL_RE, _ROLE_TOKEN_RE, _BLIND_LOG_RE, _PY_EXE_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])"), re.compile(r"\b1gov-([a-z0-9_-]+)\b", re.I), re.compile(r"(?:build|test)[^/\s]*log", re.I), re.compile(r"\Apython\d*(?:\.\d+)*\Z")
 _TRUSTED_ENV_ROLE_KEYS = ("role", "onegov_role", "agent_name", "agent_type", "subagent_type", "agent_role")
 _DELEGATE_ROLE_KEYS = ("type_name", "subagent_type", "agent_name", "agent_type", "role", "role_id", "onegov_role", "target_role", "subagent", "agent", "name")
-_ONEGOV_REPO_REL_FLAGS: FrozenSet[str] = frozenset({"--acc-file", "--req", "--des", "--tasks", "--overview", "--spec", "--doc", "--contract", "--files"})
-_ONEGOV_PATH_FLAGS: FrozenSet[str] = _ONEGOV_REPO_REL_FLAGS | frozenset({"--input", "--handoff", "--review-handoff", "--verify-handoff", "--file", "--out", "--target", "--evidence-dir", "--worktree", "--worktree-root", "--role-file", "--state-dir", "--baseline", "--status-json", "--formal-spec", "--repo-root", "--cwd"})
+_ONEGOV_REPO_REL_FLAGS: FrozenSet[str] = frozenset({"--acc-file", "--req", "--des", "--tasks", "--overview", "--spec", "--doc", "--contract", "--files", "--constitution", "--data-model", "--feature-dir"})
+_ONEGOV_PATH_FLAGS: FrozenSet[str] = _ONEGOV_REPO_REL_FLAGS | frozenset({"--input", "--handoff", "--review-handoff", "--verify-handoff", "--file", "--out", "--target", "--evidence-dir", "--worktree", "--worktree-root", "--role-file", "--state-dir", "--baseline", "--status-json", "--formal-spec", "--repo-root", "--cwd", "--source", "--batch-manifest", "--findings-json"})
 _GIT_VAL_FLAGS: FrozenSet[str] = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"})
 _BLIND_MCP_MARKERS: Tuple[str, ...] = (*NARRATIVE_KEYWORDS, "staging_handoffs", "diff-capsule", "review-capsule", "build_packet", "debug_packet", "builder-note", "capsules/review", "handoffs/")
 _ANCHOR_PIPE_FILTERS: FrozenSet[str] = frozenset({"head", "tail", "wc", "cat", "sort", "uniq", "cut", "tr", "grep", "rg", "jq"})
@@ -91,6 +92,8 @@ def resolve_hook_session_role(*, explicit_role: str = "", env_meta: Optional[Map
     return ok(sess_kind, sess_role, "session")
 def capture_delegation_role_lease(state_dir: Path, tool_name: str, raw_roots: Sequence[Any], *, parent_session_id: str = "", task_id: str = "", stage_id: str = "") -> Optional[Dict[str, Any]]:
     if (tool_name or "").strip().lower() not in DELEGATE_TOOLS_LOWER:
+        return None
+    if extract_native_delegate_target(raw_roots)[0] == "native":
         return None
     target_role, child_sid, d_tid, d_sid, prose = "", "", "", "", []
     for box in (b for b in raw_roots if isinstance(b, dict)):

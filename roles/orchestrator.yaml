@@ -1,4 +1,4 @@
-schema_version: "2.3"
+schema_version: "2.4"
 role_id: "orchestrator"
 display_name: "Orchestrator"
 functional_team: "governance_and_arbitration"
@@ -50,3 +50,5 @@ budgets:
   extension_approver: null
 
 handoff_outputs: ["converge_packet"]
+allowed_native_capability_tags: ["ui.verify", "browser.native", "browser.mcp", "visual.audit", "codebase.research", "read.only", "web.lookup", "docs.search"]
+allowed_native_subagents: ["browser", "research"]

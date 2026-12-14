@@ -24,7 +24,7 @@ from onegov.router import route_workflow_outcome
 from onegov.router_receipts import sign_sealed_handoff_receipt
 from onegov.state import append_telemetry_event, get_task_appeal_count, has_active_fraud_locks, record_task_appeal, record_tier_s_merge, reset_salami_ledger, save_checkpoint, verify_waivers
 from onegov.targets import validate_repo_cwd
-from onegov.verify_gates import check_verify_prerequisites, latest_sealed_verify_round, mark_round_finalized, sign_sealed_debug_packet
+from onegov.verify_gates import check_verify_prerequisites, latest_sealed_verify_round, mark_round_finalized, record_round_escaped_defects, sign_sealed_debug_packet
 
 def _eff_tid(args: argparse.Namespace) -> Optional[str]:
     return getattr(args, "task_id", None) or os.environ.get("ONEGOV_TASK_ID") or None
@@ -208,14 +208,19 @@ def _verify_finalize(args: argparse.Namespace, repo: Path, stage_id: str, policy
     env, ms = check_handoff_envelope(ho, policy), run_mandatory_check("stage2-verify.yaml", ho, state_dir, load_context_json(args))
     exp_h, ho_h = str(seal_doc.get("seal_hash") or ""), str((ho.get("payload") or {}).get("phase1_seal_hash") or "")
     h_ok, t_ok, s_ok, st_ok = bool(exp_h) and hmac.compare_digest(ho_h, exp_h), ho.get("handoff_type") == "verify_phase2_report", str(ho.get("stage_id") or "") == stage_id, ho.get("status") == "pass"
-    escaped = list((ho.get("payload") or {}).get("escaped_defect_ids") or [])
-    ok, first_err = evaluate_checks([("type", {"passed": t_ok, "error": "WRONG_PHASE2_HANDOFF_TYPE"}), ("stage", {"passed": s_ok, "error": "STAGE_ID_MISMATCH"}), ("status", {"passed": st_ok, "error": f"PHASE2_STATUS_NOT_PASS:{ho.get('status')}"}), ("seal_hash", {"passed": h_ok, "error": "SEAL_HASH_MISMATCH"}), ("escaped", {"passed": not escaped, "error": "VERIFY_FINALIZE_FAILED"}), ("envelope", env), ("mandatory_skills", ms)])
+    pay = ho.get("payload") if isinstance(ho.get("payload"), dict) else {}
+    dj_ok = not pay.get("dossier_json_sha256") or hmac.compare_digest(str(pay["dossier_json_sha256"]).lower(), str(sp_parsed.get("dossier_json_sha256") or "").lower())
+    dm_ok = not pay.get("dossier_md_sha256") or hmac.compare_digest(str(pay["dossier_md_sha256"]).lower(), str(sp_parsed.get("dossier_md_sha256") or "").lower())
+    escaped = list(pay.get("escaped_defect_ids") or [])
+    ok, first_err = evaluate_checks([("type", {"passed": t_ok, "error": "WRONG_PHASE2_HANDOFF_TYPE"}), ("stage", {"passed": s_ok, "error": "STAGE_ID_MISMATCH"}), ("status", {"passed": st_ok, "error": f"PHASE2_STATUS_NOT_PASS:{ho.get('status')}"}), ("seal_hash", {"passed": h_ok, "error": "SEAL_HASH_MISMATCH"}), ("dossier_hash", {"passed": dj_ok and dm_ok, "error": "DOSSIER_HASH_MISMATCH"}), ("escaped", {"passed": not escaped, "error": "VERIFY_FINALIZE_FAILED"}), ("envelope", env), ("mandatory_skills", ms)])
     out = "pass" if ok else ("builder_disputes_scope" if ho.get("status") == "appealed" else "escaped_defects")
     routing, reaped = route_workflow_outcome(state_dir, "stage2-verify.yaml", out, step_id="finalize_verify_and_reap", task_id=(str(ho.get("task_id") or getattr(args, "task_id", None) or "").strip() or None), stage_id=stage_id), (reap_children() if args.reap_children else [])
+    csha, rnum = str(seal_doc.get("target_commit_sha") or repo_head_sha(repo) or "").strip(), (seal_doc.get("round") or sp_parsed.get("round"))
+    if escaped:
+        record_round_escaped_defects(state_dir, stage_id, rnum, escaped)
     if ok:
-        csha, rnum = str(seal_doc.get("target_commit_sha") or repo_head_sha(repo) or "").strip(), (seal_doc.get("round") or sp_parsed.get("round"))
-        save_checkpoint(state_dir, bounded_checkpoint_id("verify", stage_id), {"passed": True, "stage_id": stage_id, "round": rnum, "task_id": ho.get("task_id"), "seal_hash": exp_h, "commit_sha": csha})
-        mark_round_finalized(state_dir, stage_id, rnum, {"stage_id": stage_id, "task_id": ho.get("task_id"), "seal_hash": exp_h, "commit_sha": csha, "passed": True})
+        save_checkpoint(state_dir, bounded_checkpoint_id("verify", stage_id), {"passed": True, "stage_id": stage_id, "round": rnum, "task_id": ho.get("task_id"), "seal_hash": exp_h, "commit_sha": csha, "dossier_json_sha256": sp_parsed.get("dossier_json_sha256"), "dossier_md_sha256": sp_parsed.get("dossier_md_sha256")})
+        mark_round_finalized(state_dir, stage_id, rnum, {"stage_id": stage_id, "task_id": ho.get("task_id"), "seal_hash": exp_h, "commit_sha": csha, "passed": True, "dossier_path": sp_parsed.get("dossier_path"), "dossier_json_sha256": sp_parsed.get("dossier_json_sha256"), "dossier_md_sha256": sp_parsed.get("dossier_md_sha256")})
     return (0 if ok else 1), {"command": "verify", "passed": ok, "outcome": out, **({"error": first_err or "VERIFY_FINALIZE_FAILED"} if not ok else {}), "runtime_integrity": rt, "seal_hash_matched": h_ok, "stage_matched": s_ok, "status_passed": st_ok, "escaped_defect_ids": escaped, "envelope": env, "mandatory_skills": ms, "routing": routing, "seal": sp_parsed, **({"reaped_pids": reaped} if args.reap_children else {})}
 
 def handle_verify(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
@@ -243,7 +248,7 @@ def handle_verify(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], 
         rc_pre, perr = check_verify_prerequisites(state_dir, stage_id, tsha, task_id=tid)
         if rc_pre != 0:
             return rc_pre, {"command": "verify", "passed": False, "error": perr or "VERIFY_PREREQUISITES_FAILED"}
-        pa = ["prepare", "--state-dir", str(state_dir), "--stage-id", stage_id, "--acc-file", _repo_rel(args.acc_file, repo), "--target-ref", args.target_ref, "--builder-session", bs, "--verifier-session", vs, "--repo-snapshot-sha", compute_repo_snapshot_sha(repo), "--min-maker-checker-tier", mc_tier, "--json"] + (["--target-commit-sha", tsha] if tsha else [])
+        pa = ["prepare", "--state-dir", str(state_dir), "--stage-id", stage_id, "--acc-file", _repo_rel(args.acc_file, repo), "--target-ref", args.target_ref, "--builder-session", bs, "--verifier-session", vs, "--repo", str(repo), "--repo-snapshot-sha", compute_repo_snapshot_sha(repo), "--min-maker-checker-tier", mc_tier, "--json"] + (["--target-commit-sha", tsha] if tsha else [])
         code, body = script_resp("verify", run_bundled_script("skills/1gov-verify/scripts/phase1-seal.py", pa, state_dir=state_dir, stage_id=stage_id, task_id=tid, workflow_id="stage2/verify", commit_sha=tsha or None))
         if code == 0 and ((args.blind_to_builder_logs and body.get("blind_isolation_verified") is not True) or (args.verify_maker_checker and body.get("maker_checker_verified") is not True)):
             return 1, {**body, "passed": False, "error": ("BLIND_ISOLATION_NOT_VERIFIED" if args.blind_to_builder_logs and body.get("blind_isolation_verified") is not True else "MAKER_CHECKER_NOT_VERIFIED")}

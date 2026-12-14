@@ -1,6 +1,6 @@
 {
-  "version": "2.3",
-  "constitution_version": "2.3",
+  "version": "2.4",
+  "constitution_version": "2.4",
   "laws": [
     {
       "id": "LAW-01",
@@ -191,7 +191,8 @@
           ],
           "policy_keys": [
             "autonomy.macro_convergence_every_stages",
-            "docs.overview_roadmap_path"
+            "docs.overview_roadmap_path",
+            "autonomy.max_convergence_rounds"
           ],
           "execution_topologies": [
             "interactive_ide",
@@ -3007,7 +3008,9 @@
           ],
           "policy_keys": [
             "verification.default_evidence_profile",
-            "verification.allow_media_clip_only_when_core"
+            "verification.allow_media_clip_only_when_core",
+            "verification.browser_allowed_origins",
+            "verification.browser_proxy_mode"
           ],
           "execution_topologies": [
             "interactive_ide",
@@ -3510,7 +3513,9 @@
           ],
           "policy_keys": [
             "ecosystem.auto_discover_read_only_slots",
-            "ecosystem.missing_slot_default_behavior"
+            "ecosystem.missing_slot_default_behavior",
+            "ecosystem.cli_native_enabled",
+            "ecosystem.disabled_cli_native_slots"
           ],
           "execution_topologies": [
             "interactive_ide",

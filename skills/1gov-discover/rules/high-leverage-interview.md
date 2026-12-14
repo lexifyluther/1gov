@@ -22,15 +22,17 @@ Classify every gap into exactly one bucket before speaking to the Owner:
 
 ## 3. Ambiguity Scan & Hard Question Cap
 
-1. Internally scan 8 ambiguity dimensions (`Clear` / `Partial` / `Missing`) — do NOT dump the raw matrix to the Owner:
-   - Scope & explicit `NG-*` exclusions
-   - Distinct actors & permission boundaries
-   - Domain entities, lifecycles & brownfield `Must Not Change` invariants
-   - Measurable `SC-*` floors & anti-gaming counter-metrics
-   - External integrations & failure/fallback modes
-   - Concurrency, retries & edge-case behavior
-   - Security, privacy, cost & operational constraints
-   - Terminology consistency & unquantified adjectives (`fast`, `scalable`, `robust`, `intuitive`, `secure`)
+1. Internally scan all **10 ambiguity categories** (`clear` / `resolved` / `deferred` / `outstanding` — emitted in `discover_packet.payload.clarification_audit` and `plan_packet.payload.clarification_audit`; do NOT dump raw prose tables to the Owner):
+   - Functional scope, user stories (`US-*`), MVP cut & explicit `NG-*` exclusions
+   - Distinct actors, personas & permission boundaries
+   - Domain entities, canonical `Entity.field` bounds, lifecycles & brownfield `Must Not Change` invariants
+   - Measurable `SC-*` (`buildable` vs `post_launch`) floors & anti-gaming counter-metrics
+   - External integrations, host CLI capabilities & failure/fallback modes
+   - Concurrency, idempotency, retries & edge-case behavior
+   - Security, privacy, secrets, protected zones & cost/operational constraints
+   - UX/UI spatial structure, states (`empty`/`loading`/`error`/`success`) & responsive viewports
+   - Acceptance verification oracles, channels & negative/error scenarios
+   - Terminology consistency, glossary normalization & unquantified adjectives (`fast`, `scalable`, `robust`, `intuitive`, `secure`)
 2. **Hard Cap:** Target **`<= 3` questions**, absolute maximum **`5` questions** per discovery cycle.
 3. **Prioritization Heuristic:** Rank Bucket B + C gaps by **`Impact × Uncertainty`** in strict order:
    `Red Lines / Legal > Scope & Non-Goals > Security / Data Integrity > Core User Outcome > Operational Bounds`.
@@ -66,6 +68,7 @@ Every question presented to the Owner MUST obey all five rules:
 
 ## 6. Exit & Anti-Resurrection Discipline
 
-- Record every confirmed choice cleanly without `[ASSUMPTION]` tags; keep unconfirmed defaults explicitly tagged.
+- Record every confirmed choice atomically inside affected sections without `[ASSUMPTION]` tags, **explicitly deleting superseded contradictory statements** and normalizing glossary terms (`contradictions_removed` logged in `clarification_audit`), plus a dated `### Session YYYY-MM-DD` entry under `## Clarifications`.
+- Run a focused micro-clarify pass between `stage1/plan` Step 1 (`REQ-*`) and Step 2 (`DES-*`) whenever concrete requirement ambiguities remain.
 - Log every declined option under `Rejected Alternatives` with a 1-line rationale so downstream agents never re-propose it.
 - Convert any high-uncertainty technical question (impossible to settle by conversation alone) into a `[SPIKE-REQUIRED]` entry in `vision-roadmap.md` for `stage1/explore` rather than guessing architecture.

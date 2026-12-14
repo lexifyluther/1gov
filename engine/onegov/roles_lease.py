@@ -16,7 +16,7 @@ _OWNER_PAIRS: FrozenSet[Tuple[str, str]] = frozenset({
 })
 _ONE_WORD: FrozenSet[str] = _OWNER_SINGLE | frozenset({"preflight", "skill-smoke", "guard-cmd", "guard-tool", "status"})
 _BOOL_FLAGS: FrozenSet[str] = frozenset({
-    "--allow-default-branch", "--blind-to-builder-logs", "--build-capsule", "--build-index", "--check", "--check-anti-salami",
+    "--allow-default-branch", "--apply-append", "--blind-to-builder-logs", "--build-capsule", "--build-index", "--check", "--check-anti-salami",
     "--check-counter-metrics", "--check-parallel-contracts", "--check-traceability", "--classify-error", "--classify-risk", "--cleanup-spike-scratch",
     "--clear-infra", "--confirm-unsigned-waivers", "--dry-run", "--emit-roi", "--enforce-fraud-breaker", "--enforce-timeout",
     "--force", "--force-clean", "--full-repo", "--hash-evidence", "--help", "--impl-phase", "--incremental", "--inject-traps",
@@ -37,16 +37,16 @@ ROLE_1GOV_RBAC: Dict[str, FrozenSet[Tuple[str, ...]]] = {
         ("worktree", "prepare"), ("worktree", "verify-scope"), ("worktree", "status"), ("worktree", "teardown"),
         ("worktree", "rebase"), ("worktree", "integrate"), ("capsule", "build"), ("breaker", "evaluate"), ("breaker", "list"), ("breaker", "resume"),
         ("review", "dispatch"), ("verify", "prepare-phase1"), ("verify", "seal-phase1"), ("verify", "verify-seal"),
-        ("verify", "finalize"), ("merge", "precheck"), ("merge", "complete"), ("converge", "finalize"),
-        ("inbox", "list"), ("inbox", "add"), ("waiver", "list"), ("waiver", "verify"), ("ecosystem", "check"),
+        ("verify", "finalize"), ("verify", "ingest-evidence"), ("merge", "precheck"), ("merge", "complete"), ("converge", "finalize"), ("converge", "assess"),
+        ("inbox", "list"), ("inbox", "add"), ("waiver", "list"), ("waiver", "verify"), ("ecosystem", "check"), ("ecosystem", "discover"),
         ("budget", "record"), ("budget", "extend"), ("budget", "reconcile"), ("session", "bind-role"),
         ("workflow", "next"), ("roles", "sync-doc"),
     }),
-    "architect": _OP_1GOV | frozenset({("gate", "run"), ("index", "build"), ("codemap", "refresh"), ("spike", "prepare"), ("spike", "check"), ("worktree", "status"), ("inbox", "list")}),
+    "architect": _OP_1GOV | frozenset({("gate", "run"), ("index", "build"), ("codemap", "refresh"), ("spike", "prepare"), ("spike", "check"), ("worktree", "status"), ("inbox", "list"), ("ecosystem", "discover"), ("converge", "assess")}),
     "builder": _OP_1GOV | frozenset({("gate", "run"), ("worktree", "verify-scope"), ("worktree", "status"), ("ratchet", "verify"), ("breaker", "evaluate"), ("breaker", "list"), ("breaker", "resume"), ("inbox", "list")}),
-    "debugger": _OP_1GOV | frozenset({("gate", "run"), ("codemap", "refresh"), ("worktree", "status"), ("breaker", "evaluate"), ("breaker", "list"), ("breaker", "resume"), ("inbox", "list")}),
-    "verifier": _OP_1GOV | frozenset({("verify", "capture"), ("verify", "seal-phase1"), ("verify", "verify-seal"), ("verify", "finalize"), ("worktree", "status"), ("inbox", "list"), ("roles", "sync-doc"), ("skill-smoke",)}),
-    "reviewer": _BASE_1GOV | frozenset({("gate", "run"), ("worktree", "status"), ("inbox", "list")}),
+    "debugger": _OP_1GOV | frozenset({("gate", "run"), ("codemap", "refresh"), ("worktree", "status"), ("breaker", "evaluate"), ("breaker", "list"), ("breaker", "resume"), ("inbox", "list"), ("ecosystem", "discover")}),
+    "verifier": _OP_1GOV | frozenset({("verify", "capture"), ("verify", "ingest-evidence"), ("verify", "register-brief"), ("verify", "record-visual-audit"), ("verify", "seal-phase1"), ("verify", "verify-seal"), ("verify", "finalize"), ("worktree", "status"), ("inbox", "list"), ("roles", "sync-doc"), ("skill-smoke",), ("ecosystem", "discover")}),
+    "reviewer": _BASE_1GOV | frozenset({("gate", "run"), ("worktree", "status"), ("inbox", "list"), ("ecosystem", "discover"), ("converge", "assess")}),
     "scout": frozenset(),
     "arbitrator": frozenset(),
 }
@@ -105,6 +105,8 @@ def check_1gov_role_rbac(base_role_id: str, sub_pos: Sequence[str], args: Sequen
         return "FORBIDDEN_OWNER_ONLY_FLAG: '--no-strict-quality' requires Owner session (REQ-M1-02)"
     if (sub, act) == ("budget", "reconcile") and any(a in ("--active-task-ids", "--stale-hours") or a.startswith(("--active-task-ids=", "--stale-hours=")) for a in pre_dd):
         return "FORBIDDEN_OWNER_ONLY_FLAG: '--active-task-ids' and '--stale-hours' require Owner session (REQ-M1-09)"
+    if (sub, act) == ("converge", "assess") and brid != "orchestrator" and any(a == "--apply-append" or a.startswith("--apply-append=") for a in pre_dd):
+        return f"FORBIDDEN_ROLE_FLAG: '--apply-append' requires orchestrator role (not '{brid}')"
     return None
 
 def _lease_file_path(state_dir: Path) -> Tuple[Path, Optional[str]]:

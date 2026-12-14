@@ -1,8 +1,8 @@
 # HỒ SƠ TỔ CHỨC & NHÂN SỰ AGENT 1GOV — CƠ CẤU, QUYỀN HẠN & HẠN MỨC (LỚP 3B)
 
-- **Phiên bản:** `2.3`
+- **Phiên bản:** `2.4`
 - **Vị trí trong kiến trúc 1GOV:** **Khối A · Lớp 3B — Quản trị Nhân sự & Tổ chức Agent** *(Cuốn thứ tư trong bộ bốn văn bản nền tảng của Khối A dành cho Chủ nhân và Con người đọc liền mạch từ đầu đến cuối; hoàn toàn **độc lập về khái niệm** với **Lớp 3A — Playbook Vận Hành** và tách biệt khỏi tài liệu hạ tầng kỹ thuật `04-RUNTIME-INFRASTRUCTURE.md` của Khối B).*
-- **Căn cứ pháp lý:** [Hiến pháp 1GOV v2.3](01-CONSTITUTION.md) · [Bộ Luật 1GOV v2.3](02-LAWS.md) · [Playbook Tổng quát v2.3](03-PLAYBOOK-OVERVIEW.md).
+- **Căn cứ pháp lý:** [Hiến pháp 1GOV v2.4](01-CONSTITUTION.md) · [Bộ Luật 1GOV v2.4](02-LAWS.md) · [Playbook Tổng quát v2.4](03-PLAYBOOK-OVERVIEW.md).
 - **Nguồn máy đọc đồng bộ 1:1 (kiểm 0-token bởi cổng `V0`):** `roles/*.yaml` *(8 hồ sơ lõi bất biến)* · `schemas/role.schema.json` *(lược đồ 2 nhánh kiểm chứng)* · `config/policy.default.yaml` *(tham số hạn mức tập trung)* · `.1gov/roles/*.yaml` *(khe chuyên gia dự án tùy chọn phi-văn-xuôi)*.
 
 ---

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://1gov.dev/schemas/policy.schema.json",
-  "title": "1GOV Project Policy Configuration Schema (.1gov/policy.yaml, v2.3)",
-  "description": "Per-project configurable thresholds, autonomy mode, protected zones, model tier mapping, hardware floors, and ecosystem permissions for 1GOV v2.3.",
+  "title": "1GOV Project Policy Configuration Schema (.1gov/policy.yaml, v2.4)",
+  "description": "Per-project configurable thresholds, autonomy mode, protected zones, model tier mapping, hardware floors, and ecosystem permissions for 1GOV v2.4.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -25,7 +25,8 @@
       "type": "string",
       "enum": [
         "2.2",
-        "2.3"
+        "2.3",
+        "2.4"
       ]
     },
     "autonomy": {
@@ -53,6 +54,11 @@
         },
         "auto_restore_tag_on_boundary": {
           "type": "boolean"
+        },
+        "max_convergence_rounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
         }
       }
     },
@@ -487,6 +493,21 @@
         },
         "external_test_harness_dir": {
           "type": "string"
+        },
+        "browser_allowed_origins": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^https?://(?:\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9.-]+)(?::\\d{1,5})?$"
+          }
+        },
+        "browser_proxy_mode": {
+          "type": "string",
+          "enum": [
+            "fallback_only",
+            "disabled"
+          ]
         }
       }
     },
@@ -550,6 +571,17 @@
             "warn_and_skip",
             "block_and_ask_owner"
           ]
+        },
+        "cli_native_enabled": {
+          "type": "boolean"
+        },
+        "disabled_cli_native_slots": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._:-]{1,64}$"
+          }
         }
       }
     },

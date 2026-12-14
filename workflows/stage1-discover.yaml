@@ -1,4 +1,4 @@
-schema_version: "2.3"
+schema_version: "2.4"
 workflow_id: "stage1/discover"
 stage: "stage1_sdd"
 title: "Khám phá Ý đồ, Tiêu chí Thành công & Việc Không Làm"
@@ -50,7 +50,7 @@ steps:
 
   - step_id: "shape_intent_and_roadmap"
     kind: "cognitive"
-    title: "Bắt buộc dùng cơ quan lõi 1gov-discover chốt Tiêu chí Thành công, Việc không làm & Lộ trình Cột mốc"
+    title: "Bắt buộc dùng cơ quan lõi 1gov-discover quét 10 nhóm mơ hồ (<=5 câu hỏi), chốt SC-*, NG-*, INT-* & Lộ trình Cột mốc"
     role_id: "architect"
     prompt_core_ref: "prompts/architect.core.md"
     mandatory_internal_skills:

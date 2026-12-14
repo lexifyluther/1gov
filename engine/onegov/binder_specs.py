@@ -90,7 +90,7 @@ def _extract_trusted_meta(obj: dict):
     rvals.extend(nm.strip() for ak in ("agent", "subagent") if isinstance((ad := obj.get(ak)), dict) and isinstance((nm := ad.get("name")), str) and nm.strip())
     role = next((m.group(1)[5:] for v in rvals if (m := re.search(r"\\b(1gov-[a-z0-9_-]+)\\b", v))), "")
     return ("" if (is_sub and role in ("orchestrator", "owner")) else role), is_sub
-def _fast_tool_ok(obj: dict) -> bool:
+def _fast_tool_ok(obj: dict, is_sub: bool = False) -> bool:
     tcs = [v for k, v in obj.items() if _nk(k) == "tool_call"]
     if any(v is not None and not isinstance(v, dict) for v in tcs):
         return False
@@ -98,7 +98,7 @@ def _fast_tool_ok(obj: dict) -> bool:
     if any(v is not None and not isinstance(v, str) for v in raws):
         return False
     tnames = [v.strip() for v in raws if isinstance(v, str) and v.strip()]
-    return bool(tnames) and len(set(tnames)) == 1 and tnames[0].lower() in _FAST_ALLOW_UI_TOOLS
+    return bool(tnames) and len(set(tnames)) == 1 and tnames[0].lower() in _FAST_ALLOW_UI_TOOLS and not (is_sub and tnames[0].lower() == "send_message")
 def _fast_tree_clean(node, depth: int = 0, in_tc: bool = False) -> bool:
     if depth > 6:
         return False
@@ -161,7 +161,7 @@ def _parse_stdin_meta(raw: str):
                             roots.append(sv)
             elif is_del:
                 roots.extend(p for s in (bv if isinstance(bv, list) else [bv]) if isinstance(s, str) and s.strip() for p in _extract_cmd_abs_paths(s))
-    return role, roots, False, is_sub, (_fast_tool_ok(obj) and _fast_tree_clean(obj))
+    return role, roots, False, is_sub, (_fast_tool_ok(obj, is_sub or _env_is_subagent()) and _fast_tree_clean(obj))
 def _has_active_state(anchor: Path) -> bool:
     sd = Path.home() / ".local" / "state" / "1gov" / hashlib.sha256(os.path.realpath(str(anchor)).encode("utf-8")).hexdigest()[:12]
     return sd.is_dir() and ((sd / "stage1_spec_approval.json").is_file() or any((sd / d).is_dir() and any((sd / d).iterdir()) for d in ("tasks", "breakers")))

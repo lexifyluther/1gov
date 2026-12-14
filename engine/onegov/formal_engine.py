@@ -19,8 +19,8 @@ _V3_TOOLS, _V4_TOOLS = ("tlc", "quint", "z3", "alloy"), ("lake", "lean", "coqchk
 TOOLCHAIN_ALIASES: Dict[str, Tuple[str, ...]] = {"tla-plus": ("tlc",), "lean4": ("lake", "lean"), "kani": ("kani", "cargo-kani")}
 _SKIP_DIRS = frozenset({".git", ".hg", ".svn", "__pycache__", "node_modules", ".venv", "venv"})
 _SELF_RIGOR_TARGETS: Dict[str, FrozenSet[str]] = {
-    "V3": frozenset({"merge_gates", "review_dispatch", "roles_flow", "router", "router_receipts", "verify_gates"}),
-    "V4": frozenset({"budget", "budget_clock", "ecosystem", "handoff", "lint_rules", "public_hygiene", "public_hygiene_git", "receipt_auth", "roles_data", "roles_lease", "roles_session", "router_receipts", "session_attest"}),
+    "V3": frozenset({"guard_cli_native", "merge_gates", "review_dispatch", "roles_flow", "router", "router_receipts", "verify_gates"}),
+    "V4": frozenset({"budget", "budget_clock", "ecosystem", "handoff", "lint_rules", "public_hygiene", "public_hygiene_git", "receipt_auth", "roles_data", "roles_lease", "roles_session", "router_receipts", "session_attest", "spec_audit", "verify_dossier"}),
 }
 _EXPLICIT_SHADOW_STEMS = frozenset({"site", "runpy", "sitecustomize", "usercustomize", "unittest", "pytest", "doctest", "onegov", "encodings", "pkgutil", "zipimport", "importlib", "io", "codecs", "abc", "os", "sys", "builtins", "re", "json", "subprocess", "shutil", "tempfile", "pathlib", "hashlib", "hmac", "types", "typing", "functools", "itertools", "collections", "inspect", "traceback", "warnings", "logging", "argparse", "struct", "stat", "glob", "fnmatch", "time", "datetime", "threading", "signal", "ast", "gc"})
 _FORBIDDEN_SHADOW_STEMS = frozenset(s.lower() for s in (_EXPLICIT_SHADOW_STEMS | frozenset(getattr(sys, "stdlib_module_names", frozenset()))))

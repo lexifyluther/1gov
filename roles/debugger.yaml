@@ -1,4 +1,4 @@
-schema_version: "2.3"
+schema_version: "2.4"
 role_id: "debugger"
 display_name: "Debugger"
 functional_team: "build_and_discovery"
@@ -48,3 +48,5 @@ budgets:
   extension_approver: "orchestrator"
 
 handoff_outputs: ["debug_packet"]
+allowed_native_capability_tags: ["codebase.research", "read.only", "web.lookup", "docs.search"]
+allowed_native_subagents: ["research"]

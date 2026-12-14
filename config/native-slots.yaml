@@ -1,0 +1,525 @@
+schema_version: "2.4"
+slots:
+  - schema_version: "2.4"
+    slot_id: "antigravity.browser"
+    display_name: "Antigravity Native Interactive Browser"
+    provider_kind: "cli_native_subagent"
+    capability_tags:
+      - "ui.verify"
+      - "browser.native"
+      - "visual.audit"
+    attach_to_flows:
+      - "stage2-verify"
+    attach_to_slots:
+      - "ui_runtime_probe"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:antigravity:browser"
+    invocation:
+      target: "invoke_subagent:browser"
+    timeout_sec: 300
+    input_contract:
+      format: "json"
+      required_fields:
+        - "TypeName"
+        - "Prompt"
+    output_contract:
+      format: "file_artifacts"
+      max_output_bytes: 20971520
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "antigravity"
+      tool_name: "invoke_subagent"
+      subagent_type: "browser"
+      allowed_roles:
+        - "verifier"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "loopback_or_allowlist"
+        forbid_file_uri: true
+        blind_barrier: true
+        model_tier: "fast"
+        provenance_mode: "transcript_host_facts"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: false
+        adapter_params:
+          model_param: "Model"
+          fast_tier_value: "flash"
+      fallback_chain:
+        - "core:playwright_headless"
+        - "core:chrome_headless"
+
+  - schema_version: "2.4"
+    slot_id: "antigravity.research"
+    display_name: "Antigravity Native Read-Only Research Subagent"
+    provider_kind: "cli_native_subagent"
+    capability_tags:
+      - "codebase.research"
+      - "read.only"
+    attach_to_flows:
+      - "stage1-explore"
+      - "stage1-plan"
+      - "stage2-debug"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:antigravity:research"
+    invocation:
+      target: "invoke_subagent:research"
+    timeout_sec: 240
+    input_contract:
+      format: "json"
+      required_fields:
+        - "TypeName"
+        - "Prompt"
+    output_contract:
+      format: "structured_stdout"
+      max_output_bytes: 2097152
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "antigravity"
+      tool_name: "invoke_subagent"
+      subagent_type: "research"
+      allowed_roles:
+        - "architect"
+        - "scout"
+        - "debugger"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "none"
+        forbid_file_uri: true
+        blind_barrier: true
+        model_tier: "standard"
+        provenance_mode: "none"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: false
+      fallback_chain:
+        - "core:read_search"
+
+  - schema_version: "2.4"
+    slot_id: "antigravity.search_web"
+    display_name: "Antigravity Native Web Search"
+    provider_kind: "cli_native_tool"
+    capability_tags:
+      - "web.lookup"
+      - "docs.search"
+    attach_to_flows:
+      - "stage1-discover"
+      - "stage1-explore"
+      - "stage2-debug"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:antigravity:search_web"
+    invocation:
+      target: "search_web"
+    timeout_sec: 60
+    input_contract:
+      format: "json"
+      required_fields:
+        - "query"
+    output_contract:
+      format: "structured_stdout"
+      max_output_bytes: 1048576
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "antigravity"
+      tool_name: "search_web"
+      allowed_roles:
+        - "architect"
+        - "scout"
+        - "debugger"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "public_web_ro"
+        forbid_file_uri: true
+        blind_barrier: false
+        model_tier: "standard"
+        provenance_mode: "none"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: true
+      fallback_chain:
+        - "core:none"
+
+  - schema_version: "2.4"
+    slot_id: "claude-code.mcp_browser"
+    display_name: "Claude Code MCP Browser Probe"
+    provider_kind: "mcp_server"
+    capability_tags:
+      - "ui.verify"
+      - "browser.mcp"
+    attach_to_flows:
+      - "stage2-verify"
+    attach_to_slots:
+      - "ui_runtime_probe"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:claude-code:mcp_browser"
+    invocation:
+      target: "mcp:playwright"
+    timeout_sec: 300
+    input_contract:
+      format: "json"
+      required_fields:
+        - "url"
+    output_contract:
+      format: "file_artifacts"
+      max_output_bytes: 20971520
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "claude-code"
+      tool_name: "mcp_browser"
+      allowed_roles:
+        - "verifier"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "loopback_or_allowlist"
+        forbid_file_uri: true
+        blind_barrier: true
+        model_tier: "fast"
+        provenance_mode: "channel_attested"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: false
+      fallback_chain:
+        - "core:playwright_headless"
+        - "core:chrome_headless"
+
+  - schema_version: "2.4"
+    slot_id: "claude-code.explore"
+    display_name: "Claude Code Explore Subagent"
+    provider_kind: "cli_native_subagent"
+    capability_tags:
+      - "codebase.research"
+      - "read.only"
+    attach_to_flows:
+      - "stage1-explore"
+      - "stage1-plan"
+      - "stage2-debug"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:claude-code:explore"
+    invocation:
+      target: "Agent:Explore"
+    timeout_sec: 240
+    input_contract:
+      format: "json"
+      required_fields:
+        - "subagent_type"
+        - "prompt"
+    output_contract:
+      format: "structured_stdout"
+      max_output_bytes: 2097152
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "claude-code"
+      tool_name: "Agent"
+      subagent_type: "Explore"
+      allowed_roles:
+        - "architect"
+        - "scout"
+        - "debugger"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "none"
+        forbid_file_uri: true
+        blind_barrier: true
+        model_tier: "standard"
+        provenance_mode: "none"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: false
+      fallback_chain:
+        - "core:read_search"
+
+  - schema_version: "2.4"
+    slot_id: "claude-code.web_search"
+    display_name: "Claude Code Web Search"
+    provider_kind: "cli_native_tool"
+    capability_tags:
+      - "web.lookup"
+      - "docs.search"
+    attach_to_flows:
+      - "stage1-discover"
+      - "stage1-explore"
+      - "stage2-debug"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:claude-code:web_search"
+    invocation:
+      target: "WebSearch"
+    timeout_sec: 60
+    input_contract:
+      format: "json"
+      required_fields:
+        - "query"
+    output_contract:
+      format: "structured_stdout"
+      max_output_bytes: 1048576
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "claude-code"
+      tool_name: "WebSearch"
+      allowed_roles:
+        - "architect"
+        - "scout"
+        - "debugger"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "public_web_ro"
+        forbid_file_uri: true
+        blind_barrier: false
+        model_tier: "standard"
+        provenance_mode: "none"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: true
+      fallback_chain:
+        - "core:none"
+
+  - schema_version: "2.4"
+    slot_id: "cursor.browser_mcp"
+    display_name: "Cursor MCP Browser Probe"
+    provider_kind: "mcp_server"
+    capability_tags:
+      - "ui.verify"
+      - "browser.mcp"
+    attach_to_flows:
+      - "stage2-verify"
+    attach_to_slots:
+      - "ui_runtime_probe"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:cursor:browser_mcp"
+    invocation:
+      target: "mcp:browser"
+    timeout_sec: 300
+    input_contract:
+      format: "json"
+      required_fields:
+        - "url"
+    output_contract:
+      format: "file_artifacts"
+      max_output_bytes: 20971520
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "cursor"
+      tool_name: "browser_mcp"
+      allowed_roles:
+        - "verifier"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "loopback_or_allowlist"
+        forbid_file_uri: true
+        blind_barrier: true
+        model_tier: "fast"
+        provenance_mode: "channel_attested"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: false
+      fallback_chain:
+        - "core:playwright_headless"
+        - "core:chrome_headless"
+
+  - schema_version: "2.4"
+    slot_id: "cursor.web_search"
+    display_name: "Cursor Web Search"
+    provider_kind: "cli_native_tool"
+    capability_tags:
+      - "web.lookup"
+      - "docs.search"
+    attach_to_flows:
+      - "stage1-discover"
+      - "stage1-explore"
+      - "stage2-debug"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:cursor:web_search"
+    invocation:
+      target: "web_search"
+    timeout_sec: 60
+    input_contract:
+      format: "json"
+      required_fields:
+        - "query"
+    output_contract:
+      format: "structured_stdout"
+      max_output_bytes: 1048576
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "cursor"
+      tool_name: "web_search"
+      allowed_roles:
+        - "architect"
+        - "scout"
+        - "debugger"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "public_web_ro"
+        forbid_file_uri: true
+        blind_barrier: false
+        model_tier: "standard"
+        provenance_mode: "none"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: true
+      fallback_chain:
+        - "core:none"
+
+  - schema_version: "2.4"
+    slot_id: "gemini-cli.web_search"
+    display_name: "Gemini CLI Web Search"
+    provider_kind: "cli_native_tool"
+    capability_tags:
+      - "web.lookup"
+      - "docs.search"
+    attach_to_flows:
+      - "stage1-discover"
+      - "stage1-explore"
+      - "stage2-debug"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:gemini-cli:web_search"
+    invocation:
+      target: "google_web_search"
+    timeout_sec: 60
+    input_contract:
+      format: "json"
+      required_fields:
+        - "query"
+    output_contract:
+      format: "structured_stdout"
+      max_output_bytes: 1048576
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "gemini-cli"
+      tool_name: "google_web_search"
+      allowed_roles:
+        - "architect"
+        - "scout"
+        - "debugger"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "public_web_ro"
+        forbid_file_uri: true
+        blind_barrier: false
+        model_tier: "standard"
+        provenance_mode: "none"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: true
+      fallback_chain:
+        - "core:none"
+
+  - schema_version: "2.4"
+    slot_id: "codex.web_search"
+    display_name: "Codex Web Search"
+    provider_kind: "cli_native_tool"
+    capability_tags:
+      - "web.lookup"
+      - "docs.search"
+    attach_to_flows:
+      - "stage1-discover"
+      - "stage1-explore"
+      - "stage2-debug"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:codex:web_search"
+    invocation:
+      target: "web_search"
+    timeout_sec: 60
+    input_contract:
+      format: "json"
+      required_fields:
+        - "query"
+    output_contract:
+      format: "structured_stdout"
+      max_output_bytes: 1048576
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "codex"
+      tool_name: "web_search"
+      allowed_roles:
+        - "architect"
+        - "scout"
+        - "debugger"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "public_web_ro"
+        forbid_file_uri: true
+        blind_barrier: false
+        model_tier: "standard"
+        provenance_mode: "none"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: true
+      fallback_chain:
+        - "core:none"
+
+  - schema_version: "2.4"
+    slot_id: "opencode.web_search"
+    display_name: "OpenCode Web Fetch"
+    provider_kind: "cli_native_tool"
+    capability_tags:
+      - "web.lookup"
+      - "docs.search"
+    attach_to_flows:
+      - "stage1-discover"
+      - "stage1-explore"
+      - "stage2-debug"
+    side_effect_class: "read_only"
+    red_line: false
+    availability_probe: "cli_host:opencode:web_search"
+    invocation:
+      target: "webfetch"
+    timeout_sec: 60
+    input_contract:
+      format: "json"
+      required_fields:
+        - "url"
+    output_contract:
+      format: "structured_stdout"
+      max_output_bytes: 1048576
+    untrusted_output_isolation: true
+    secret_scan_output: true
+    fallback_mode: "degrade_to_core"
+    native_binding:
+      host_cli: "opencode"
+      tool_name: "webfetch"
+      allowed_roles:
+        - "architect"
+        - "scout"
+        - "debugger"
+        - "orchestrator"
+      guard_constraints:
+        origin_scope: "public_web_ro"
+        forbid_file_uri: true
+        blind_barrier: false
+        model_tier: "standard"
+        provenance_mode: "none"
+        secret_scan_input: true
+        secret_scan_output: true
+        block_in_offline_sandbox: true
+      fallback_chain:
+        - "core:none"

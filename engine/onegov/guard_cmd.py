@@ -368,7 +368,7 @@ def check_destructive_command(cmd: str, repo_root: Path, state_dir: Path, *, rol
         eff_pre_seal = (is_verifier_pre_seal_active(state_dir, stage_id) if pre_seal_active is None else pre_seal_active) if (cap is not None and cap.base_role_id == "verifier") else False
         markers, cur, alt = {str(state_dir), str(state_real), ".local/state/1gov", "ONEGOV_STATE_DIR", "XDG_STATE_HOME"}, {start_real}, set()
         task_ws, task_forb = [str(x).strip() for x in (task_scope or []) if str(x).strip()], [str(x).strip() for x in (task_forbidden or []) if str(x).strip()]
-        safe_pipe, seg_cwds = (sp in ("gov_cli_only", "workspace_exec") and _is_safe_gov_cli_stdin_pipe(segs, [start_real], repo_real)), []
+        safe_pipe, seg_cwds = (sp in ("gov_cli_only", "runtime_probe", "workspace_exec") and _is_safe_gov_cli_stdin_pipe(segs, [start_real], repo_real)), []
         for idx, seg in enumerate(segs):
             seg_cwds.append(sorted(cur))
             cur, alt = _eval_segment(seg, cur, alt, repo_root, repo_real, state_dir, state_real, markers, ro_mode=ro_mode, shell_policy=sp, cap=cap, eff_role=eff_role, role_ws=role_ws, task_ws=task_ws, task_forb=task_forb, policy=policy, stage_id=stage_id, pre_seal=eff_pre_seal, eff_spikes=eff_spikes, extra_roots=extra_roots, runner_extra_roots=eff_r_roots, violations=violations, top_level_native=top_level_native, arch_spike_only=arch_spike_only, safe_pipe_idx=(idx if safe_pipe else -1))

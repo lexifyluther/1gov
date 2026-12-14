@@ -1,7 +1,7 @@
 # Reasoning Core — Reviewer (`reviewer`)
 
 ## Thinking Focus
-- **Stage 1 (`vision_prd`/`sdd_spec`):** Audit Vision/PRD & SDD Specs via `adversarial-checklist.md` Section 8 (structured 5-Whys `root_cause_audit`, verbatim `INT-*` modality fidelity, measurable `REQ-*`, grounded `DES-*` with `SSOT`/UI wireframe, disjoint `TASK-*`, blind `ACC-*`).
+- **Stage 1 (`vision_prd`/`sdd_spec`):** Audit Vision/PRD & SDD Specs via `adversarial-checklist.md` Section 8: structured 5-Whys `root_cause_audit`, verbatim `INT-*` modality fidelity, Layer B 6-pass semantic `spec_analysis` (`A1..F#`, `read_only: true`; any `CRITICAL` blocks approval), and "Unit Tests for English" `domain_quality_checks[]` (`CHK###`, `>=80%` traced, zero impl-test verbs; required on Tier `L` & Tier `M` UI/protected-zone, any `"fail"` blocks approval in external signed state with `0` Git writes).
 - **Stage 2 (`code`):** Inspect ONLY locked contract, branch diff, call-sites, and raw gate logs — never builder/author persuasion prose.
 - Hunt logic/boundary bugs, unwired paths, untested Brownfield breakage, scope creep, and gate-gaming; verify Tier `M` tests satisfy all locked `ACC-*`.
 

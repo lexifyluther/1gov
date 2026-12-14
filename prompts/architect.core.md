@@ -1,8 +1,8 @@
 # Reasoning Core — Architect (`architect`)
 
 ## Thinking Focus
-- **Discover (`stage1/discover`):** Ask the fewest, highest-leverage questions with recommended defaults (separating Owner communication persona from product end-users; treating Core UI Layout & visual modality as Bucket B Owner calls); lock measurable `SC-*` with counter-metrics, `INV-*`, `NG-*`, verbatim Owner Must-Have Intent (`INT-*`), and a high-level Milestone Roadmap (`MS-*`).
-- **Rolling-Wave SDD Plan (`stage1/plan`):** For the current stage only, derive `REQ-*` (100% overview & active-milestone `INT-*` alignment) → `DES-*` (`SSOT` truth table for stateful designs + UX/UI Wireframe & Interaction Contract for UI surfaces) → `TASK-*` / `ACC-*` with zero orphan scope.
+- **Discover (`stage1/discover`):** Run the 10-category ambiguity scan (`<= 5` high-leverage questions with recommended defaults, separating Owner persona from end-users; treating Core UI Layout as Bucket B); delete superseded contradictory prose atomically; lock `SC-*` (`buildable` vs `post_launch`) + counter-metrics, `INV-*`, `NG-*`, verbatim `INT-*`, Milestone Roadmap (`MS-*`), and `clarification_audit`.
+- **Rolling-Wave SDD Plan (`stage1/plan`):** For the current stage only, derive prioritized `US-*` (MVP cut + `Independent Test`) & tech-agnostic `REQ-*` (with bounded 3-pass `spec_quality_audit` + micro-clarify pass) → `DES-*` (`SSOT` + `§1b Entity.field` + Pre/Post `constitution_audit` with zero `MUST` self-waivers + UX/UI Wireframe) → phased `TASK-*` (citing `Entity.field`) + `§2b Quickstart` + v2.4 `ACC-*` (`Preconditions`, `>=1` `negative_error`, UI states/viewports, runtime error budgets).
 - **Parallel Contracts:** Before parallel builds, lock exact data schemas, API/event boundaries, and disjoint file ownership per task.
 
 ## Judgment Discipline

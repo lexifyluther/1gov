@@ -1,8 +1,8 @@
-schema_version: "2.3"
+schema_version: "2.4"
 workflow_id: "stage2/verify"
 stage: "stage2_execution"
-title: "Nghiệm Thu Độc Lập Hai Pha Trên Sản Phẩm Chạy Thật"
-purpose: "Bắt buộc dùng cơ quan nghiệm thu 1gov-verify đóng gói sẵn (cách ly mù Pha 1, niêm phong SHA-256 & hồ sơ bằng chứng nhẹ đúng miền) cho mọi thay đổi cỡ L và cỡ M có giao diện UI — tự động bên trong /1gov."
+title: "Nghiệm Thu Độc Lập Hai Pha Trên Sản Phẩm Chạy Thật (1:1 Bằng Chứng, Trình Duyệt Bản Địa & Hồ Sơ Nghiệm Thu Ngoài)"
+purpose: "Bắt buộc dùng cơ quan nghiệm thu 1gov-verify đóng gói sẵn (cách ly mù Pha 1, chứng cứ 1:1 theo từng ACC-*, trình duyệt bản địa gom lô ưu tiên CLI chủ, nguồn gốc trung thực EP-1/2/3, niêm phong SHA-256 & hồ sơ Acceptance Dossier ký HMAC ngoài repo) cho mọi thay đổi cỡ L và cỡ M có giao diện UI."
 entry_skill: "1gov-verify"
 invocation_policy:
   auto_mandatory_via_1gov: true
@@ -14,10 +14,10 @@ bundled_body:
   bundled_assets:
     - asset_path: "skills/1gov-verify/scripts/phase1-seal.py"
       asset_kind: "script"
-      purpose: "Cấp ngữ cảnh mù Pha 1, quét bí mật bằng chứng, băm SHA-256 & niêm phong kho ngoài 0-token"
+      purpose: "Cấp ngữ cảnh mù Pha 1 theo vòng, khóa SHA-256 ảnh tham chiếu, kiểm phủ 1:1 ACC-*, niêm phong SHA-256 & xuất Acceptance Dossier ký HMAC 0-token"
     - asset_path: "skills/1gov-verify/rules/domain-evidence-matrix.md"
       asset_kind: "rule"
-      purpose: "Quy tắc chọn bằng chứng nhẹ đúng bản chất miền (ảnh+log mặc định; media ngắn chỉ khi là tính năng lõi)"
+      purpose: "Quy tắc chọn bằng chứng đúng miền, gom lô trình duyệt bản địa Mode A/B/C, cô lập bộ đệm preview & nguồn gốc trung thực EP-1/2/3"
 applies_to_tiers: ["M", "L"]
 inputs:
   - name: "locked_acceptance_scenarios"
@@ -41,7 +41,7 @@ outputs:
 steps:
   - step_id: "prepare_blind_phase1_capsule"
     kind: "deterministic"
-    title: "Lớp 5 tự chạy phase1-seal.py khóa hồ sơ bên làm & xác minh tách vai làm-kiểm"
+    title: "Lớp 5 cấp vòng staging round-NNN, khóa Design Reference SHA-256, kiểm 100% Ratchet lỗi lọt vòng trước & tách vai làm-kiểm"
     layer5_command: "1gov verify prepare-phase1 --blind-to-builder-logs --verify-maker-checker"
     mandatory_internal_skills:
       - skill_id: "1gov-verify"
@@ -52,7 +52,7 @@ steps:
 
   - step_id: "execute_phase1_blind_verification"
     kind: "cognitive"
-    title: "Pha 1: Verifier vận hành sản phẩm thật theo ACC-* & bắt buộc áp domain-evidence-matrix.md"
+    title: "Pha 1: Verifier vận hành sản phẩm thật theo từng ACC-* (trình duyệt bản địa gom lô Mode A/B hoặc verify capture Mode C), nạp bằng chứng & ghi visual-audit v2.4 qua stdin an toàn"
     role_id: "verifier"
     prompt_core_ref: "prompts/verifier.core.md"
     mandatory_internal_skills:
@@ -69,7 +69,7 @@ steps:
 
   - step_id: "seal_phase1_verdict_and_evidence"
     kind: "deterministic"
-    title: "Lớp 5 tự chạy phase1-seal.py quét bí mật, băm SHA-256, kiểm gọi 1gov-verify & niêm phong Pha 1"
+    title: "Lớp 5 kiểm phủ 1:1 ACC-*, DPR/entropy/trùng ảnh, log runtime, 100% capture_attempts, niêm phong Pha 1 & xuất Acceptance Dossier ký HMAC"
     layer5_command: "1gov verify seal-phase1 --scan-secrets --hash-evidence --verify-mandatory-skills"
     mandatory_internal_skills:
       - skill_id: "1gov-verify"
@@ -80,7 +80,7 @@ steps:
 
   - step_id: "execute_phase2_crosscheck"
     kind: "cognitive"
-    title: "Pha 2: Mở hồ sơ nội bộ so chéo với bản niêm phong Pha 1; lập danh sách lỗi lọt lưới"
+    title: "Pha 2: Xác minh niêm phong & Acceptance Dossier, mở hồ sơ nội bộ so chéo và chốt escaped_defect_ids"
     role_id: "verifier"
     prompt_core_ref: "prompts/verifier.core.md"
     mandatory_internal_skills:
@@ -93,7 +93,7 @@ steps:
 
   - step_id: "finalize_verify_and_reap"
     kind: "deterministic"
-    title: "Thu hồi tiến trình thử nghiệm; cách ly pháp y nếu gian lận, chuyển stage2/debug khóa Ratchet nếu lọt lỗi"
+    title: "Đối chiếu hash Dossier & v2-test-summary, thu hồi tiến trình preview, khóa lỗi lọt vòng hoặc cách ly gian lận"
     layer5_command: "1gov verify finalize --reap-children"
     gates: ["guard-lifecycle-breaker", "guard-state-checkpoint"]
     on_outcome:

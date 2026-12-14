@@ -13,22 +13,16 @@ from onegov.roles_session import normalize_role_id
 from onegov.router import route_workflow_outcome, validate_workflow_transition
 from onegov.router_receipts import invalidate_verified_five_whys, load_verified_five_whys, record_verified_five_whys
 from onegov.session_attest import evaluate_maker_checker_assurance
+from onegov.spec_audit import validate_stage1_cognitive_audits
 from onegov.state import load_stage1_spec_approval
 
 _WF_ALIAS_MAP: Dict[str, Tuple[str, str, str, str]] = {
-    "stage1-discover.yaml": ("stage1-discover.yaml", "stage1/discover", "dispatch_discover_review_verdict", "vision_prd"),
-    "stage1/discover": ("stage1-discover.yaml", "stage1/discover", "dispatch_discover_review_verdict", "vision_prd"),
-    "stage1-plan.yaml": ("stage1-plan.yaml", "stage1/plan", "dispatch_spec_review_verdict", "sdd_spec"),
-    "stage1/plan": ("stage1-plan.yaml", "stage1/plan", "dispatch_spec_review_verdict", "sdd_spec"),
-    "stage2-review.yaml": ("stage2-review.yaml", "stage2/review", "dispatch_review_verdict", "code"),
-    "stage2/review": ("stage2-review.yaml", "stage2/review", "dispatch_review_verdict", "code"),
+    "stage1-discover.yaml": ("stage1-discover.yaml", "stage1/discover", "dispatch_discover_review_verdict", "vision_prd"), "stage1/discover": ("stage1-discover.yaml", "stage1/discover", "dispatch_discover_review_verdict", "vision_prd"),
+    "stage1-plan.yaml": ("stage1-plan.yaml", "stage1/plan", "dispatch_spec_review_verdict", "sdd_spec"), "stage1/plan": ("stage1-plan.yaml", "stage1/plan", "dispatch_spec_review_verdict", "sdd_spec"),
+    "stage2-review.yaml": ("stage2-review.yaml", "stage2/review", "dispatch_review_verdict", "code"), "stage2/review": ("stage2-review.yaml", "stage2/review", "dispatch_review_verdict", "code"),
 }
-_LOC_TRAIL_RE = re.compile(r"\s+(?:\(L?\d+[^)]*\)|lines?\s+\d+.*)\Z", re.I)
-_WIN_DRIVE_RE = re.compile(r"\A[A-Za-z]:[\\/]")
-_ESCALATION_MAP = {"A1": "ask_owner", "A2": "ask_owner", "A3": "route_to_inbox", "A4": "pause_checkpoint"}
-_FIVE_WHYS_STAGE1 = frozenset({"vision_prd", "sdd_spec"})
-_RCA_KEYS = frozenset({"why_chain", "root_problem_confirmed", "dropped_intent_check"})
-
+_LOC_TRAIL_RE, _WIN_DRIVE_RE = re.compile(r"\s+(?:\(L?\d+[^)]*\)|lines?\s+\d+.*)\Z", re.I), re.compile(r"\A[A-Za-z]:[\\/]")
+_ESCALATION_MAP, _FIVE_WHYS_STAGE1, _RCA_KEYS = {"A1": "ask_owner", "A2": "ask_owner", "A3": "route_to_inbox", "A4": "pause_checkpoint"}, frozenset({"vision_prd", "sdd_spec"}), frozenset({"why_chain", "root_problem_confirmed", "dropped_intent_check"})
 def _resolve_wf_review_meta(raw_wf: Optional[str]) -> Tuple[Optional[Tuple[str, str, str, str]], Optional[str]]:
     key = (raw_wf or "stage2-review.yaml").strip()
     return (_WF_ALIAS_MAP[key], None) if key in _WF_ALIAS_MAP else (None, f"INVALID_REVIEW_WORKFLOW: '{key}'")
@@ -189,14 +183,11 @@ def _persist_sealed_review(state_dir: Path, repo: Path, ho: Dict[str, Any], *, t
     safe_tid, hp = validate_safe_id(tid, "task_id"), run_git(repo, ["rev-parse", "HEAD"])
     head_sha = str(cap.get("head_rev") or "").strip() or ((hp.stdout or "").rstrip("\r\n") if hp.returncode == 0 else "")
     body = {
-        "schema_version": "2.3", "task_id": safe_tid, "stage_id": sid, "workflow_id": wf_id,
-        "review_subject": subj, "verdict": eff_verdict, "auto_waived_from_rejected": bool(auto_waived_from_rejected),
-        "waived_residual_defect_ids": list(waived_ids), "head_sha": head_sha,
-        "capsule_sha256": str(cap.get("capsule_sha256") or "").strip(),
-        "author_session": str(cap.get("author_session") or cap.get("builder_session") or "").strip(),
-        "reviewer_session": (reviewer_session.strip() or str(cap.get("reviewer_session") or "").strip()),
-        "handoff_sha256": canonical_sha256(ho), "handoff_id": str(ho.get("handoff_id") or ""),
-        "from_role": from_role, "sealed_at_utc": utc_now_iso(),
+        "schema_version": "2.3", "task_id": safe_tid, "stage_id": sid, "workflow_id": wf_id, "review_subject": subj, "verdict": eff_verdict,
+        "auto_waived_from_rejected": bool(auto_waived_from_rejected), "waived_residual_defect_ids": list(waived_ids), "head_sha": head_sha,
+        "capsule_sha256": str(cap.get("capsule_sha256") or "").strip(), "author_session": str(cap.get("author_session") or cap.get("builder_session") or "").strip(),
+        "reviewer_session": (reviewer_session.strip() or str(cap.get("reviewer_session") or "").strip()), "handoff_sha256": canonical_sha256(ho),
+        "handoff_id": str(ho.get("handoff_id") or ""), "from_role": from_role, "sealed_at_utc": utc_now_iso(),
         **({"assurance_tier": assurance.get("assurance_tier"), "assurance_label": assurance.get("assurance_label")} if isinstance(assurance, dict) else {}),
     }
     out_p = Path(state_dir) / "handoffs" / f"review_packet.{safe_tid}.{subj}.sealed.json"
@@ -247,12 +238,18 @@ def _finalize_approved_review(ctx: Dict[str, Any], *, eff_verdict: str, auto_wai
         sinfo, serr = _stage1_spec_capsule_info(repo, state_dir, ctx["policy"], sid, cap=cap)
         if serr or sinfo is None:
             return 1, {"command": "review", "passed": False, "error": serr, "workflow": wf_id}
+        s1_chk = validate_stage1_cognitive_audits(ctx["ho"], ctx["policy"], require_domain_checks=(str(ctx["ho"].get("risk_tier") or "") == "L" or bool((load_stage1_spec_approval(state_dir) or {}).get("has_visual_acc"))))
+        if not s1_chk["passed"]:
+            return 1, {"command": "review", "passed": False, "workflow": wf_id, "verdict": eff_verdict, "outcome": "invalid_review_envelope", "error": s1_chk["error"], "spec_cognitive_audit": s1_chk}
     if ferr_brk := _dual_reset_breakers(state_dir, tid, sid, ctx["run_script_fn"]):
         return 2, {"command": "review", "passed": False, "error": ferr_brk, "workflow": wf_id, "verdict": "quarantined_fraud", "fraud_locked": True}
     if merr := _sync_five_whys_marker(state_dir, sid, ctx["exp_subj"], ctx["payload"], str(ctx["ho"].get("handoff_id") or ""), eff_verdict):
         return 1, {"command": "review", "passed": False, "error": merr, "workflow": wf_id, "verdict": eff_verdict}
     if wf_id == "stage1/plan" and sinfo is not None and ctx["record_spec_approved_fn"] is not None:
-        ctx["record_spec_approved_fn"](state_dir, sid, sinfo[0], sinfo[1], spec_files_sha256=sinfo[2])
+        fn = ctx["record_spec_approved_fn"]
+        blens = {k: (repo / k).stat().st_size for k in sinfo[2] if (repo / k).is_file() and not (repo / k).is_symlink()}
+        kw = {"spec_files_sha256": sinfo[2], **({"spec_files_byte_len": blens} if "spec_files_byte_len" in getattr(getattr(fn, "__code__", None), "co_varnames", ()) else {})}
+        fn(state_dir, sid, sinfo[0], sinfo[1], **kw)
     sealed_p = _persist_sealed_review(state_dir, repo, ctx["ho"], tid=tid, sid=sid, wf_id=wf_id, subj=ctx["exp_subj"], from_role=ctx["from_role"], cap=cap, eff_verdict=eff_verdict, auto_waived_from_rejected=auto_waived_from_rejected, waived_ids=waived_ids, assurance=mc, reviewer_session=checker_s)
     routing = route_workflow_outcome(state_dir, ctx["wf_file"], eff_verdict, step_id=ctx["step_id"], task_id=tid, stage_id=sid)
     extra: Dict[str, Any] = {**({"waived_residual_defect_ids": list(waived_ids)} if waived_ids else {}), **({"five_whys_reused_from": reused_from} if reused_from else {})}
@@ -353,6 +350,10 @@ def dispatch_review_handoff(
             return 1, {"command": "review", "passed": False, "error": ferr, "workflow": wf_id, "verdict": verdict}
     if exp_subj in _FIVE_WHYS_STAGE1 and sid and isinstance(payload.get("root_cause_audit"), dict) and payload["root_cause_audit"].get("root_problem_confirmed") is True and not _stage_matches_active(state_dir, sid):
         return 1, {"command": "review", "passed": False, "error": f"FIVE_WHYS_STAGE_MISMATCH: stage_id '{sid}' does not match active_stage_id", "workflow": wf_id, "verdict": verdict}
+    if exp_subj == "sdd_spec" and verdict not in ("approved", "approved_with_residual_waiver"):
+        s1_chk = validate_stage1_cognitive_audits(ho, policy, require_domain_checks=False)
+        if not s1_chk["passed"]:
+            return 1, {"command": "review", "passed": False, "workflow": wf_id, "verdict": verdict, "outcome": "invalid_review_envelope", "error": s1_chk["error"], "spec_cognitive_audit": s1_chk}
     ctx = {"ho": ho, "payload": payload, "defects": defects, "repo": repo, "policy": policy, "state_dir": state_dir, "wf_file": wf_file, "wf_id": wf_id, "step_id": step_id, "exp_subj": exp_subj, "tid": tid, "sid": sid, "from_role": from_role, "verdict": verdict, "require_five_whys": require_five_whys, "five_whys_reused_from": reused_from, "env_check": env_check, "ms": ms, "run_script_fn": run_script_fn, "open_pause_fn": open_pause_fn, "record_spec_approved_fn": record_spec_approved_fn, "reviewer_session_arg": (reviewer_session or "").strip()}
     if verdict in ("approved", "approved_with_residual_waiver"):
         waived = list(payload.get("waived_residual_defect_ids") or tax.get("residual_defects") or []) if verdict == "approved_with_residual_waiver" else []

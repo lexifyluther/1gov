@@ -9,6 +9,7 @@ from onegov.binder import bind_all, wire_repo_git_hook
 from onegov.budget import check_spike_expiry
 from onegov.budget_telemetry import GOVERNED_TELEMETRY_CMDS, record_auto_step_telemetry
 from onegov.capsule import build_index
+from onegov.cli_capsule import handle_converge_assess, handle_ecosystem_discover, handle_verify_v24
 from onegov.cli_flow import handle_converge, handle_handoff, handle_merge, handle_ratchet, handle_review, handle_verify
 from onegov.cli_ops import _smoke_skills, ctx_from_args, evaluate_checks, handle_capsule, handle_lint, handle_worktree, load_structured, repo_head_sha, resolve_task_scope, run_rigor, script_resp
 from onegov.cli_parser import build_parser
@@ -67,17 +68,11 @@ def cmd_preflight_init_bind(args: argparse.Namespace) -> Tuple[int, Dict[str, An
         hw = evaluate_headroom(policy, repo, requested_workers=args.workers)
         rt = verify_runtime_integrity(repo, state_dir)
         cp = load_latest_checkpoint(state_dir)
-        ok, err = evaluate_checks([
-            ("project_policy", proj_pol), ("v0_sync", v0), ("cli_root_hygiene", hyg),
-            ("hardware", hw), ("runtime_integrity", rt),
-        ])
+        ok, err = evaluate_checks([("project_policy", proj_pol), ("v0_sync", v0), ("cli_root_hygiene", hyg), ("hardware", hw), ("runtime_integrity", rt)])
         return (0 if ok else 1), {
-            "command": "preflight", "version": VERSION, "stage": args.stage, "passed": ok,
-            "initialized": bool(proj_pol.get("initialized", False)),
-            **({"error": err} if err and not ok else {}), "state_dir": str(state_dir),
-            "v0_sync": v0, "project_policy": proj_pol, "cli_root_hygiene": hyg,
-            "hardware": hw, "runtime_integrity": rt, "latest_checkpoint": cp,
-            "stage_summary": collect_stage_runtime_summary(state_dir, repo),
+            "command": "preflight", "version": VERSION, "stage": args.stage, "passed": ok, "initialized": bool(proj_pol.get("initialized", False)),
+            **({"error": err} if err and not ok else {}), "state_dir": str(state_dir), "v0_sync": v0, "project_policy": proj_pol,
+            "cli_root_hygiene": hyg, "hardware": hw, "runtime_integrity": rt, "latest_checkpoint": cp, "stage_summary": collect_stage_runtime_summary(state_dir, repo),
         }
     if args.cmd == "init":
         repo, _, state_dir = ctx_from_args(args, require_initialized=False)
@@ -206,10 +201,11 @@ def _handle_breaker(args: argparse.Namespace, repo: Path, policy: Dict[str, Any]
 
 def cmd_stage2_flows(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     repo, policy, state_dir = ctx_from_args(args, require_initialized=True)
-    handlers = {
-        "breaker": _handle_breaker, "handoff": handle_handoff, "ratchet": handle_ratchet,
-        "review": handle_review, "verify": handle_verify, "merge": handle_merge, "converge": handle_converge,
-    }
+    if args.cmd == "verify" and args.action in ("ingest-evidence", "register-brief", "record-visual-audit"):
+        return handle_verify_v24(args, repo, policy, state_dir)
+    if args.cmd == "converge" and args.action == "assess":
+        return handle_converge_assess(args, repo, policy, state_dir)
+    handlers = {"breaker": _handle_breaker, "handoff": handle_handoff, "ratchet": handle_ratchet, "review": handle_review, "verify": handle_verify, "merge": handle_merge, "converge": handle_converge}
     return handlers[args.cmd](args, repo, policy, state_dir)
 
 
@@ -251,12 +247,7 @@ def _handle_guard_cmd(args: argparse.Namespace, repo: Path, policy: Dict[str, An
 def cmd_state_and_guards(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     if args.cmd == "guard-tool":
         stdin_raw = sys.stdin.read() if (not args.cmd_text and not args.slot and not args.file and not sys.stdin.isatty()) else None
-        return guard_tool_invocation(
-            cmd_text=args.cmd_text, slot_ref=args.slot, file_path=args.file, tool_name=args.tool,
-            role=args.role, task_scope_csv=args.task_scope, task_id=args.task_id, stage_id=args.stage_id,
-            repo_arg=args.repo, state_dir_override=args.state_dir, stdin_raw=stdin_raw,
-            interactive_owner=bool(getattr(args, "interactive_owner", False)),
-        )
+        return guard_tool_invocation(cmd_text=args.cmd_text, slot_ref=args.slot, file_path=args.file, tool_name=args.tool, role=args.role, task_scope_csv=args.task_scope, task_id=args.task_id, stage_id=args.stage_id, repo_arg=args.repo, state_dir_override=args.state_dir, stdin_raw=stdin_raw, interactive_owner=bool(getattr(args, "interactive_owner", False)))
     repo, policy, state_dir = ctx_from_args(args, require_initialized=(args.cmd in _GOVERNED_INIT_CMDS))
     if args.cmd in ("profile", "status", "roles", "budget", "session", "guard-cmd"):
         return {"profile": handle_profile_cli, "status": handle_status_cli, "roles": handle_roles_cli, "budget": handle_budget_cli, "session": _handle_session_cli, "guard-cmd": _handle_guard_cmd}[args.cmd](args, repo, policy, state_dir)
@@ -277,6 +268,11 @@ def cmd_state_and_guards(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]
         rep = verify_waivers(state_dir, current_milestone=args.milestone)
         return (0 if rep["ok"] else 1), {"command": "waiver", "passed": rep["ok"], **rep}
     if args.cmd == "ecosystem":
+        if args.action == "discover":
+            return handle_ecosystem_discover(args, repo, policy, state_dir)
+        if not str(args.slot or "").strip():
+            return 1, {"command": "ecosystem", "passed": False, "error": "MISSING_SLOT: '1gov ecosystem check' requires --slot"}
+        role_arg = (args.role or "").strip() or "scout"
         if args.owner_approved and is_agent_session():
             return 1, {"command": "ecosystem", "passed": False, "error": "AGENT_SESSION_FORBIDDEN (LAW-17.3): agents cannot pass --owner-approved"}
         slot_p = Path(args.slot).resolve()
@@ -286,11 +282,11 @@ def cmd_state_and_guards(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]
             if not ok_tr:
                 return 1, {"command": "ecosystem", "passed": False, "error": terr or "UNTRUSTED_PROJECT_SLOT"}
         slot = load_structured(args.slot)
-        rprof = resolve_effective_role(repo, state_dir, args.role, PLUGIN_ROOT, policy=policy)
-        base_id = str(rprof.get("base_role_id") or args.role)
+        rprof = resolve_effective_role(repo, state_dir, role_arg, PLUGIN_ROOT, policy=policy)
+        base_id = str(rprof.get("base_role_id") or role_arg)
         blind = base_id in ("reviewer", "arbitrator") or (base_id == "verifier" and is_verifier_pre_seal_active(state_dir, getattr(args, "stage_id", "") or ""))
         errs = list(dict.fromkeys(validate_slot_descriptor(slot) + validate_against_schema(slot, "ecosystem-slot.schema.json")))
-        perm = check_slot_permission(slot, str(rprof.get("max_side_effect_class") or "read_only"), policy, owner_approved=args.owner_approved, role_id=args.role, base_role_id=base_id, blind_active=blind)
+        perm = check_slot_permission(slot, str(rprof.get("max_side_effect_class") or "read_only"), policy, owner_approved=args.owner_approved, role_id=role_arg, base_role_id=base_id, blind_active=blind)
         probe = probe_slot_availability(slot, policy) if args.probe and perm["allowed"] else None
         ok = bool(not errs and perm["allowed"] and (probe is None or probe["available"]))
         return (0 if ok else 1), {"command": "ecosystem", "passed": ok, "validation_errors": errs, "permission": perm, "probe": probe}

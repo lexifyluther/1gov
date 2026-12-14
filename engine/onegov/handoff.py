@@ -9,6 +9,7 @@ from onegov import PLUGIN_ROOT
 from onegov.common import is_int
 from onegov.roles_session import normalize_role_id
 from onegov.schema_check import validate_against_schema
+from onegov.spec_audit import validate_stage1_cognitive_audits
 from onegov.state import load_layer5_skill_receipts, verify_skill_receipt
 
 
@@ -364,6 +365,9 @@ def check_handoff_envelope(handoff: Dict[str, Any], policy: Dict[str, Any]) -> D
     ft = check_four_tier_prevention(ho, policy)
     if not ft["passed"]:
         errs.extend(ft["errors"])
+    s1a = validate_stage1_cognitive_audits(ho, policy)
+    if not s1a["passed"]:
+        errs.extend(s1a["errors"])
     hint = ("verify_phase2_report payload requires phase1_seal_hash (64-hex), escaped_defect_ids (id list), and requires_ratchet (bool)" if (errs and ho.get("handoff_type") == "verify_phase2_report") else None)
     return {"gate_id": "v0-handoff-schema-guard", "passed": not errs, "errors": list(dict.fromkeys(errs)), **({"fix_hint": hint} if hint else {}), "defect_taxonomy": tax, "four_tier_prevention": ft}
 

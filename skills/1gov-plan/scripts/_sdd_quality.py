@@ -36,6 +36,15 @@ ACC_IMPL_LEAK_RE = re.compile(
     r'(?:^|[\s`("\'])(?:engine|src|lib|app|pkg|internal|cmd|skills|workflows|schemas)/[A-Za-z0-9_./-]+\.(?:py|ts|tsx|js|jsx|go|rs|java|rb|sh|yaml|json)(?![A-Za-z0-9_])'
     r'|(?:^|[\s`("\'])(?:def|class|interface|struct|func)\s+[A-Za-z_][A-Za-z0-9_]*\s*[\(:{]'
 )
+_VACUOUS_THEN_RE = re.compile(
+    r"(?im)^\s*(?:[-*]\s+)?(?:\*\*)?(?:then|th[ìi])(?:\*\*)?\s*:?\s*(?:the\s+system|it|the\s+app|everything|he\s+thong)\s+"
+    r"(?:works|succeeds|runs|functions|behaves|is\s+fine|hoat\s+dong)(?:\s+(?:properly|correctly|well|normally|smoothly|tot|binh\s+thuong))?\s*[.!]?\s*$"
+)
+_REQ_TECH_LEAK_RE = re.compile(
+    r'(?:^|[\s`("\'])(?:engine|src|lib|app|pkg|internal|cmd)/[A-Za-z0-9_./-]+\.(?:py|ts|tsx|js|jsx|go|rs|java|rb)(?![A-Za-z0-9_])'
+    r'|\b(?:SELECT\s+\*\s+FROM|CREATE\s+TABLE|pip\s+install|npm\s+install)\b',
+    re.I,
+)
 PROOF_ARTIFACT_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:proof[\s_-]+artifact|bang[\s_-]+chung)(?:\*\*)?\s*:", re.I)
 REQ_META_RE = re.compile(
     r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:priority|traces\s+to|source\s+clauses|bounded\s+by|primary\s+prevention\s+tier|stage\s+id|milestone(?:\s+ref)?|"
@@ -201,10 +210,16 @@ def check_spec_quality(ents: Dict[str, Dict[str, Dict[str, Any]]], phase: str, e
             q_dest.append(f"VAGUE_REQ_UNMEASURED ({rid}): vague term(s) [{terms}] without numeric threshold or observable signal ({r['file']}:{r['line']}).")
         if missing := _missing_gwt(r["body"]):
             q_dest.append(f"MISSING_GWT_CRITERIA ({rid}): missing {', '.join(missing)} ({r['file']}:{r['line']}).")
+        if _VACUOUS_THEN_RE.search(fold_text(r["body"])) and not OBS_SIGNAL_RE.search(prose):
+            q_dest.append(f"UNMEASURED_THEN_CLAUSE ({rid}): Then clause states vacuous success without observable signal ({r['file']}:{r['line']}).")
+        if rleaks := [m.group(0).lstrip(" \t`(\"'") for m in _REQ_TECH_LEAK_RE.finditer(r["body"])]:
+            q_dest.append(f"REQ_IMPL_LEAK ({rid}): internal source path or SQL/package command leaked [{', '.join(dict.fromkeys(rleaks))}] ({r['file']}:{r['line']}).")
     if phase == "tasks":
         for aid, a in sorted(ents["ACC"].items()):
             if missing := _missing_gwt(a["body"]):
                 q_dest.append(f"MISSING_GWT_CRITERIA ({aid}): missing {', '.join(missing)} ({a['file']}:{a['line']}).")
+            if _VACUOUS_THEN_RE.search(fold_text(a["body"])) and not OBS_SIGNAL_RE.search(a["body"]):
+                q_dest.append(f"UNMEASURED_THEN_CLAUSE ({aid}): Then clause states vacuous success without observable signal ({a['file']}:{a['line']}).")
             leaks = [m.group(0).lstrip(" \t`(\"'") for m in ACC_IMPL_LEAK_RE.finditer(_strip_proof_artifact_lines(a["body"]))]
             if leaks:
                 hits = ", ".join(dict.fromkeys(leaks))

@@ -154,6 +154,8 @@ def map_cli_tools(role: Dict[str, Any], cli_name: str) -> List[str]:
                 out.extend(tmap["shell"])
         elif t == "delegate" and rid == "orchestrator":
             out.extend(tmap["delegate"])
+    if rid not in ("orchestrator", "arbitrator") and cli_name in HOOK_FILTERED_CLIS and [s for s in (role.get("allowed_native_subagents") or []) if str(s).strip()]:
+        out.extend(tmap["delegate"])
     if out and "coord" in tmap:
         out.extend(tmap["coord"])
     return list(dict.fromkeys(out))

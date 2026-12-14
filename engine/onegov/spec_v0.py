@@ -15,6 +15,7 @@ from onegov.gates_v1 import resolve_formal_modules_union
 from onegov.roles_data import load_policy_docs_safe
 from onegov.roles_flow import mark_stage1_plan_pending_review
 from onegov.roles_session import is_agent_session
+from onegov.spec_audit import run_layer_a_spec_audit
 from onegov.spec_v0_checks import (
     _EMPTY_METRIC_VALS, _ID_CORE, _ID_RES, _cell, _cell_invalid, _col_idx,
     _extract_clause_ledger, _extract_milestone_refs, _extract_spec_stage_id,
@@ -84,9 +85,9 @@ def _run_phase_checks(
         return None
     eff_sid = sid or _extract_spec_stage_id([_resolve_doc_path(str(d), repo) for d in spec_docs])
     pol_p, _ = resolve_pol_fn(repo, state_dir, None)
-    fpairs = (("--spec", getattr(args, "spec", None)), ("--req", getattr(args, "req", None)), ("--des", getattr(args, "des", None)), ("--tasks", getattr(args, "tasks", None)))
+    fpairs = (("--spec", getattr(args, "spec", None)), ("--req", getattr(args, "req", None)), ("--des", getattr(args, "des", None)), ("--tasks", getattr(args, "tasks", None)), ("--constitution", getattr(args, "constitution", None)), ("--data-model", getattr(args, "data_model", None)), ("--feature-dir", getattr(args, "feature_dir", None)))
     sa = (
-        ["--phase", phase, "--policy", str(pol_p), "--json"]
+        ["--phase", phase, "--policy", str(pol_p), "--repo", str(repo), "--json"]
         + (["--check-parallel-contracts"] if getattr(args, "check_parallel_contracts", False) else [])
         + (["--strict-quality"] if not no_strict else [])
         + [x for fl, v in fpairs if v for x in (fl, str(_resolve_doc_path(str(v), repo)))]
@@ -130,6 +131,8 @@ def run_v0_gate(
     spec_docs = [v for v in (getattr(args, "spec", None), getattr(args, "req", None), getattr(args, "des", None), getattr(args, "tasks", None)) if v]
     sid = (getattr(args, "stage_id", None) or os.environ.get("ONEGOV_STAGE_ID") or "").strip() or None
     ov_resolved = _run_phase_checks(args, repo, policy, state_dir, spec_docs, sid, resolve_pol_fn, sub)
+    if "sdd_trace" not in sub and any(getattr(args, k, None) for k in ("constitution", "data_model", "feature_dir")):
+        sub["spec_audit"] = run_layer_a_spec_audit(repo, [], {"REQ": {}, "DES": {}, "TASK": {}, "ACC": {}}, policy=policy, constitution_path=getattr(args, "constitution", None), data_model_path=getattr(args, "data_model", None), feature_dir=getattr(args, "feature_dir", None), strict_v24=True)
     if getattr(args, "no_strict_quality", False) and is_agent_session(explicit_role=getattr(args, "role", None)) and "sdd_trace" not in sub:
         err = "FORBIDDEN_OWNER_ONLY_FLAG: --no-strict-quality requires Owner session"
         sub["strict_quality_rbac"] = {"passed": False, "error": err, "errors": [err]}

@@ -21,8 +21,8 @@ from onegov.targets import (
 )
 from onegov.yamlish import load_yaml_file
 
-TRUST_MANIFEST_NAME, SCHEMA_VERSION = "trusted-roles.json", "2.3"
-SUPPORTED_TRUST_SCHEMA_VERSIONS: FrozenSet[str] = frozenset({"2.2", "2.3"})
+TRUST_MANIFEST_NAME, SCHEMA_VERSION = "trusted-roles.json", "2.4"
+SUPPORTED_TRUST_SCHEMA_VERSIONS: FrozenSet[str] = frozenset({"2.2", "2.3", "2.4"})
 SLOT_EXTS: Tuple[str, ...] = (".yaml", ".yml", ".json")
 PROJECT_ROLES_START, PROJECT_ROLES_END = "<!-- 1GOV:PROJECT-ROLES:START -->", "<!-- 1GOV:PROJECT-ROLES:END -->"
 _TRUST_ENV: Tuple[str, ...] = ("ONEGOV_WAIVER_SIGNING_KEY", "ONEGOV_SEAL_SIGNING_KEY")
@@ -255,7 +255,7 @@ def build_capability_from_profile(profile: Dict[str, Any], policy: Optional[Dict
         ef = tuple(dict.fromkeys((*ef, *p_ef)))
     sec, ind, mnt = (str(profile.get("max_side_effect_class") or "read_only").strip() or "read_only"), (profile.get("independence") if isinstance(profile.get("independence"), dict) else {}), (profile.get("mounts") if isinstance(profile.get("mounts"), dict) else {})
     tup = lambda xs: tuple(str(x).strip() for x in (xs or []) if str(x).strip())
-    return RoleCapability(role_id=rid, base_role_id=base_id, role_class=str(profile.get("role_class") or "scout"), side_effect_class=sec, read_only=(sec == "read_only" or not ws), write_scope=ws, extra_forbidden=ef, read_scope=tup(profile.get("read_scope")), allowed_tools=tup(profile.get("allowed_tools")), shell_policy=str(profile.get("shell_policy") or "none").strip() or "none", allowed_skills=tup(profile.get("allowed_skills")), blind_to_inputs=tup(ind.get("blind_to_inputs")), mounts_write=tup(mnt.get("write")))
+    return RoleCapability(role_id=rid, base_role_id=base_id, role_class=str(profile.get("role_class") or "scout"), side_effect_class=sec, read_only=(sec == "read_only" or not ws), write_scope=ws, extra_forbidden=ef, read_scope=tup(profile.get("read_scope")), allowed_tools=tup(profile.get("allowed_tools")), shell_policy=str(profile.get("shell_policy") or "none").strip() or "none", allowed_skills=tup(profile.get("allowed_skills")), blind_to_inputs=tup(ind.get("blind_to_inputs")), mounts_write=tup(mnt.get("write")), allowed_native_capability_tags=tup(profile.get("allowed_native_capability_tags")), allowed_native_subagents=tup(profile.get("allowed_native_subagents")))
 
 def is_project_slot_trusted(repo_root: Path, state_dir: Path, slot_path: Path) -> Tuple[bool, Optional[str]]:
     repo_real = _anchor_repo(repo_root)

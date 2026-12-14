@@ -1,8 +1,8 @@
-schema_version: "2.3"
+schema_version: "2.4"
 workflow_id: "stage2/converge"
 stage: "stage2_execution"
-title: "Hội Tụ Vĩ Mô, Xử Lý Kháng Cáo A4/Hộp Thư, Chống Xé Lẻ, Dọn Dẹp An Toàn & Đo ROI Zero-Tax"
-purpose: "Bắt buộc dùng cơ quan hội tụ 1gov-converge đóng gói sẵn để tái kiểm cổng/ngoại lệ/chống xé lẻ, đối chiếu mục tiêu gốc, dọn tệp tạm an toàn và đo ROI Zero-Tax — tự động bên trong /1gov."
+title: "Hội Tụ Hai Lớp Khóa Tiền Tố Giai Đoạn 1, Xử Lý Kháng Cáo A4/Hộp Thư, Chống Xé Lẻ, Dọn Dẹp An Toàn & Đo ROI Zero-Tax"
+purpose: "Bắt buộc dùng cơ quan hội tụ 1gov-converge đóng gói sẵn để tái kiểm cổng/ngoại lệ/chống xé lẻ, đối chiếu mã nguồn thực tế với Hiến chương & đặc tả bằng hội tụ hai lớp khóa tiền tố mật mã, dọn tệp tạm an toàn và đo ROI Zero-Tax."
 entry_skill: "1gov-converge"
 invocation_policy:
   auto_mandatory_via_1gov: true
@@ -87,7 +87,7 @@ steps:
     kind: "cognitive"
     only_for_tiers: ["M", "L"]
     when: "is_milestone_end == true || stages_since_convergence >= autonomy.macro_convergence_every_stages"
-    title: "Hội tụ Vĩ mô (M/L): Orchestrator bắt buộc dùng mẫu milestone-brief.md đối chiếu sản phẩm thật với mục tiêu gốc"
+    title: "Hội tụ Vĩ mô (M/L): Đối chiếu mã nguồn thực tế (bỏ qua checkbox [x]) bằng Reviewer/Scout chỉ-đọc và mẫu milestone-brief.md"
     role_id: "orchestrator"
     prompt_core_ref: "prompts/orchestrator.core.md"
     mandatory_internal_skills:
@@ -96,6 +96,15 @@ steps:
         enforcement: "agent_mandatory_call"
     handoff_type: "converge_packet"
     gates: ["v0-capsule-and-index-guard", "v0-handoff-schema-guard"]
+    on_fail: "route_to_inbox"
+
+  - step_id: "assess_codebase_vs_spec_convergence"
+    kind: "deterministic"
+    only_for_tiers: ["M", "L"]
+    when: "is_milestone_end == true || stages_since_convergence >= autonomy.macro_convergence_every_stages"
+    title: "Lớp 5 kiểm đối chiếu mã nguồn vs đặc tả hai lớp, giữ nguyên tiền tố Giai đoạn 1 và nối TASK-CONV-* có giới hạn vòng"
+    layer5_command: "1gov converge assess --apply-append"
+    gates: ["v0-handoff-schema-guard", "guard-state-checkpoint"]
     on_fail: "route_to_inbox"
 
   - step_id: "sync_docs_telemetry_and_safe_gc"

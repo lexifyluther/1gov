@@ -1,20 +1,23 @@
 from __future__ import annotations
 
-import argparse, os
+import argparse, json, os, sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from onegov import PLUGIN_ROOT
 from onegov.capsule import assemble_capsule, extract_traps
+from onegov.cli_capabilities import discover_cli_capabilities
 from onegov.common import atomic_write_text, check_agent_out_path, run_git, validate_safe_id
 from onegov.display_isolation import load_debug_progress, resume_debug_progress, save_debug_progress
 from onegov.gates import run_bundled_script
-from onegov.roles_flow import record_debug_snapshot
+from onegov.roles_flow import record_debug_snapshot, resolve_runtime_session_role
 from onegov.roles_project import resolve_effective_role
 from onegov.roles_session import normalize_role_id
 from onegov.router import route_workflow_outcome
+from onegov.spec_converge import assess_convergence
 from onegov.spec_v0 import _extract_spec_stage_id
 from onegov.state import load_stage1_spec_approval
+from onegov.verify_evidence import ingest_verify_evidence, record_visual_audit, register_browser_brief
 
 _REVIEW_CAPSULE_STEP: Dict[str, Tuple[str, str]] = {
     "vision_prd": ("stage1-discover.yaml", "assemble_discover_review_capsule"), "sdd_spec": ("stage1-plan.yaml", "assemble_spec_review_capsule"), "code": ("stage2-review.yaml", "assemble_clean_review_capsule"),
@@ -87,4 +90,64 @@ def handle_capsule(args: argparse.Namespace, repo: Path, policy: Dict[str, Any],
         atomic_write_text(Path(args.out).resolve(), cap["markdown"], secret_policy="redact")
     return (0 if cap.get("ok") else 1), {"command": "capsule", "passed": bool(cap.get("ok")), **({"error": cap.get("error")} if not cap.get("ok") else {}), "max_tokens": eff_tok, "estimated_tokens": cap.get("estimated_tokens"), "truncated": cap.get("truncated"), "traps_injected": len(traps), "manifest": cap.get("manifest"), **({"debug_resume": dbg_resume} if dbg_resume is not None else {})}
 
-__all__ = ["handle_capsule"]
+def _read_json_input(spec: Optional[str]) -> Tuple[Optional[Any], Optional[str]]:
+    if not spec:
+        return None, None
+    try:
+        raw = sys.stdin.read() if spec.strip() == "-" else Path(spec).read_text(encoding="utf-8")
+        return json.loads(raw), None
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return None, f"INVALID_JSON_INPUT: {exc}"
+
+
+def _read_text_input(spec: Optional[str]) -> Tuple[str, Optional[str]]:
+    if not spec:
+        return "", "MISSING_INPUT: provide --input - or file path"
+    try:
+        return (sys.stdin.read() if spec.strip() == "-" else Path(spec).read_text(encoding="utf-8")), None
+    except OSError as exc:
+        return "", f"UNREADABLE_INPUT: {exc}"
+
+
+def handle_ecosystem_discover(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
+    res = discover_cli_capabilities(repo, state_dir, policy, cli_override=(getattr(args, "cli", "") or "").strip() or None, role_filter=(getattr(args, "role", "") or "").strip() or None)
+    return (0 if res.get("passed", True) else 1), {"command": "ecosystem", "action": "discover", **res}
+
+
+def handle_verify_v24(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
+    sid = validate_safe_id(args.stage_id, "stage_id")
+    eff_role = resolve_runtime_session_role(state_dir, repo=repo, policy=policy, explicit=None) or "verifier"
+    if args.action == "register-brief":
+        txt, err = _read_text_input(getattr(args, "input", None))
+        if err:
+            return 1, {"command": "verify", "action": args.action, "passed": False, "error": err}
+        accs = [a.strip() for a in str(getattr(args, "acc_ids", "") or "").split(",") if a.strip()]
+        res = register_browser_brief(repo, state_dir, sid, str(getattr(args, "target_url", "") or ""), accs, txt, policy=policy, role_id=eff_role, verifier_session=getattr(args, "verifier_session", None))
+        return (0 if res.get("passed") else 1), {"command": "verify", "action": args.action, **res}
+    if args.action == "record-visual-audit":
+        doc, err = _read_json_input(getattr(args, "input", None))
+        if err or not isinstance(doc, dict):
+            return 1, {"command": "verify", "action": args.action, "passed": False, "error": err or "INVALID_VISUAL_AUDIT_JSON"}
+        res = record_visual_audit(repo, state_dir, sid, doc, policy=policy, role_id=eff_role)
+        return (0 if res.get("passed") else 1), {"command": "verify", "action": args.action, **res}
+    batch_spec = getattr(args, "batch_manifest", None)
+    if batch_spec:
+        bdoc, err = _read_json_input(batch_spec)
+        if err or not isinstance(bdoc, dict):
+            return 1, {"command": "verify", "action": args.action, "passed": False, "error": err or "INVALID_BATCH_MANIFEST_JSON"}
+        res = ingest_verify_evidence(repo, state_dir, sid, policy=policy, role_id=eff_role, batch_manifest=bdoc)
+    else:
+        res = ingest_verify_evidence(repo, state_dir, sid, policy=policy, role_id=eff_role, acc_id=str(getattr(args, "acc_id", "") or ""), artifact_role=str(getattr(args, "artifact_role", "") or ""), channel=str(getattr(args, "channel", "") or ""), source=str(getattr(args, "source", "") or ""), out_name=str(getattr(args, "out_name", "") or ""), viewport=(getattr(args, "viewport", None) or None), ui_state=str(getattr(args, "ui_state", "default") or "default"))
+    return (0 if res.get("passed") else 1), {"command": "verify", "action": args.action, **res}
+
+
+def handle_converge_assess(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
+    sid = validate_safe_id(str(getattr(args, "stage_id", "") or "MS-01"), "stage_id")
+    fdoc, err = _read_json_input(getattr(args, "findings_json", None))
+    if err:
+        return 1, {"command": "converge", "action": "assess", "passed": False, "error": err}
+    res = assess_convergence(repo, state_dir, sid, policy, cognitive_findings=fdoc, apply_append=bool(getattr(args, "apply_append", False)), fmt=str(getattr(args, "format", "1gov") or "1gov"), doc_override=getattr(args, "doc", None))
+    return (0 if res.get("passed") else 1), {"command": "converge", "action": "assess", **res}
+
+
+__all__ = ["handle_capsule", "handle_ecosystem_discover", "handle_verify_v24", "handle_converge_assess"]

@@ -8,7 +8,7 @@ from onegov.lint_rules import (
 )
 from onegov.roles_data import load_role_capability, resolve_sdd_doc_globs, resolve_write_globs
 
-_SCHEMA_VERS = ("2.2", "2.3", "")
+_SCHEMA_VERS = ("2.2", "2.3", "2.4", "")
 _REQ_CASES = (
     "discover_packet", "plan_requirements", "plan_design", "plan_tasks",
     "build_packet", "debug_honest", "debug_infra", "review_with_defect", "review_clean",
@@ -136,7 +136,7 @@ def _dag_eval(src_mod: str, dst_mod: str) -> bool:
     return any(v.get("rule_id") == "LINT_ENGINE_LAYER_VIOLATION" for v in lint_file_content(f"engine/onegov/{src_mod}.py", f"import onegov.{dst_mod}\n", {}))
 
 def _dag_76stem_axiom(src_mod: Any, dst_mod: Any) -> bool:
-    if src_mod not in ENGINE_LAYER_MAP or dst_mod not in ENGINE_LAYER_MAP or len(ENGINE_LAYER_MAP) != 76 or not all(0 <= lv <= 5 for lv in ENGINE_LAYER_MAP.values()):
+    if src_mod not in ENGINE_LAYER_MAP or dst_mod not in ENGINE_LAYER_MAP or len(ENGINE_LAYER_MAP) != 82 or not all(0 <= lv <= 5 for lv in ENGINE_LAYER_MAP.values()):
         return False
     must_fail = src_mod != dst_mod and (ENGINE_LAYER_MAP[dst_mod] > ENGINE_LAYER_MAP[src_mod] or (src_mod, dst_mod) in EXPLICIT_ENGINE_PEER_BANS)
     if _dag_eval(src_mod, dst_mod) != must_fail:
@@ -145,7 +145,7 @@ def _dag_76stem_axiom(src_mod: Any, dst_mod: Any) -> bool:
         if any(not _dag_eval(ps, pd) for ps, pd in EXPLICIT_ENGINE_PEER_BANS):
             return False
         arch = inspect_engine_architecture(".")
-        return bool(arch["stems_match"] and len(arch["disk_stems"]) == 76 and arch["files_scanned"] == 76 and arch["lint_passed"] and not arch["violations"])
+        return bool(arch["stems_match"] and len(arch["disk_stems"]) == 82 and arch["files_scanned"] == 82 and arch["lint_passed"] and not arch["violations"])
     return True
 
 def _shared_27file_axiom(src_mod: Any, dst_mod: Any) -> bool:
@@ -154,7 +154,7 @@ def _shared_27file_axiom(src_mod: Any, dst_mod: Any) -> bool:
     if src_mod == "jsonc" and dst_mod == "jsonc":
         arch = inspect_engine_architecture(".")
         sfiles = arch["shared_files"]
-        return bool(len(sfiles) == 27 and len(set(sfiles)) == 27 and _REQ_SHARED <= set(sfiles) and all(0 <= ENGINE_LAYER_MAP.get(st, 99) <= 2 for st in arch["shared_stems"]) and arch["lint_passed"] and not any(v.get("rule_id") == "LINT_ENGINE_SHARED_CLOSURE_LEAK" for v in arch["violations"]))
+        return bool(len(sfiles) == 29 and len(set(sfiles)) == 29 and _REQ_SHARED <= set(sfiles) and all(0 <= ENGINE_LAYER_MAP.get(st, 99) <= 2 for st in arch["shared_stems"]) and arch["lint_passed"] and not any(v.get("rule_id") == "LINT_ENGINE_SHARED_CLOSURE_LEAK" for v in arch["violations"]))
     return True
 
 def _semi_eval(case_idx: int, block_semi: bool) -> Tuple[int, ...]:

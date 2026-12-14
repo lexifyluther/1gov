@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt, hmac, json, re
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from onegov.common import atomic_write_json, canonical_sha256, is_int, parse_utc, read_json, state_lock, utc_now_iso, validate_safe_id
 from onegov.receipt_auth import sign_record, verify_record_hmac
@@ -179,6 +179,66 @@ def _check_ratchet_receipts(
         return f"VERIFY_ROUND_RATCHET_SCOPE_MISMATCH (LAW-09.3): ratchet receipt must bind stage '{sid}' and qualifying task_id"
     return "VERIFY_ROUND_RATCHET_STALE (LAW-09.3): ratchet receipt must be recorded after prior verify seal"
 
+def record_round_escaped_defects(state_dir: Union[str, Path], stage_id: str, rnum: Optional[int], escaped_defect_ids: Sequence[str]) -> Optional[Path]:
+    clean = list(dict.fromkeys(str(x).strip() for x in (escaped_defect_ids or ()) if str(x).strip()))
+    if not clean or not rnum or int(rnum) < 1:
+        return None
+    sd, sid = Path(state_dir), validate_safe_id(str(stage_id or "").strip(), "stage_id")
+    rdir = sd / "verify" / sid / "rounds" / f"round-{int(rnum):03d}"
+    out_p = rdir / "escaped-defects.json"
+    if rdir.is_symlink() or out_p.is_symlink():
+        raise ValueError("ESCAPED_DEFECTS_SYMLINK_FORBIDDEN")
+    body = {"schema_version": "2.4", "stage_id": sid, "round": int(rnum), "escaped_defect_ids": clean, "recorded_at_utc": utc_now_iso()}
+    atomic_write_json(out_p, {**body, "hmac_signed": True, "receipt_hmac": sign_record(body, sd)}, secret_policy="redact")
+    return out_p
+
+def _load_prior_escaped_defects(sd: Path, sid: str, prev_round: int) -> List[str]:
+    ep = sd / "verify" / sid / "rounds" / f"round-{max(1, int(prev_round)):03d}" / "escaped-defects.json"
+    if ep.is_file() and not ep.is_symlink() and isinstance(doc := read_json(ep, default=None), dict) and verify_record_hmac(doc, sd, sig_field="receipt_hmac")[0]:
+        return [str(x).strip() for x in (doc.get("escaped_defect_ids") or []) if str(x).strip()]
+    return []
+
+def _check_escaped_defect_ratchets(sd: Path, sid: str, tsha: str, prev_dt: dt.datetime, prev_sha: str, escaped_ids: Sequence[str]) -> Optional[str]:
+    if not escaped_ids:
+        return None
+    rdir = sd / "ratchet"
+    receipts: List[Dict[str, Any]] = []
+    if rdir.is_dir() and not rdir.is_symlink():
+        for fp in sorted(rdir.glob("*.json")):
+            if not fp.is_symlink() and isinstance(d := read_json(fp, default=None), dict):
+                if "receipt_hmac" in d and not verify_record_hmac(d, sd, sig_field="receipt_hmac")[0]:
+                    return f"VERIFY_ROUND_RATCHET_HMAC_INVALID: '{fp.name}'"
+                receipts.append(d)
+    for rec in load_layer5_skill_receipts(sd):
+        if verify_skill_receipt(rec, sd)[0] and rec.get("asset_ref") == RATCHET_ASSET_REF and rec.get("exit_code") == 0:
+            receipts.append(rec)
+    covered: Set[str] = set()
+    for rec in receipts:
+        did = str(rec.get("defect_id") or (rec.get("ratchet_proof") or {}).get("defect_id") or "").strip()
+        if not did or did not in escaped_ids:
+            continue
+        pfix = str(rec.get("pre_fix_sha") or rec.get("pre_fix_commit_sha") or (rec.get("ratchet_proof") or {}).get("pre_fix_sha") or "").strip()
+        if prev_sha and pfix and not prev_sha.startswith(pfix) and not pfix.startswith(prev_sha):
+            return f"VERIFY_ROUND_RATCHET_PREFIX_SHA_MISMATCH (LAW-09.3): defect '{did}' pre_fix_sha '{pfix[:12]}' != prior round commit '{prev_sha[:12]}'"
+        covered.add(did)
+    if missing := [d for d in escaped_ids if d not in covered]:
+        return f"VERIFY_ROUND_ESCAPED_DEFECT_UNCOVERED (LAW-09.3): missing ratchet proof for prior escaped defect(s): {', '.join(missing)}"
+    return None
+
+def verify_tier_m_non_ui_fast_path(state_dir: Union[str, Path], stage_id: str, *, target_commit_sha: str = "") -> Dict[str, Any]:
+    sd, sid = Path(state_dir), validate_safe_id(str(stage_id or "").strip(), "stage_id")
+    v2p = sd / "gates" / "v2-test-summary.json"
+    if not v2p.is_file() or v2p.is_symlink():
+        return {"passed": False, "error": "TIER_M_MISSING_V2_TEST_SUMMARY: run V2 tests before Tier M fast-path"}
+    doc = read_json(v2p, default=None)
+    if not isinstance(doc, dict) or not verify_record_hmac(doc, sd, sig_field="receipt_hmac")[0]:
+        return {"passed": False, "error": "TIER_M_V2_SUMMARY_HMAC_INVALID"}
+    if not doc.get("passed") or int(doc.get("test_count_total") or 0) <= 0:
+        return {"passed": False, "error": "TIER_M_V2_ZERO_OR_FAILED_TESTS"}
+    if target_commit_sha and str(doc.get("commit_sha") or "").strip() and str(doc.get("commit_sha") or "").strip() != target_commit_sha.strip():
+        return {"passed": False, "error": "TIER_M_V2_COMMIT_MISMATCH"}
+    return {"passed": True, "stage_id": sid, "test_count_total": int(doc["test_count_total"]), "v2_summary_path": str(v2p)}
+
 def check_verify_prerequisites(
     state_dir: Union[str, Path], stage_id: str, target_commit_sha: str, *,
     task_id: Optional[str] = None, prev_round_info: Optional[Mapping[str, Any]] = None,
@@ -203,6 +263,9 @@ def check_verify_prerequisites(
         return 1, dbg_err
     if rat_err := _check_ratchet_receipts(sd, sid, tsha, prev_dt, prev_sha, allowed_tids):
         return 1, rat_err
+    if esc_ids := _load_prior_escaped_defects(sd, sid, int(prev.get("round") or 1)):
+        if eerr := _check_escaped_defect_ratchets(sd, sid, tsha, prev_dt, prev_sha, esc_ids):
+            return 1, eerr
     return 0, None
 
 def mark_round_finalized(state_dir: Union[str, Path], stage_id: str, rnum: Optional[int], payload: Dict[str, Any]) -> None:
@@ -222,5 +285,6 @@ def mark_round_finalized(state_dir: Union[str, Path], stage_id: str, rnum: Optio
 
 __all__ = [
     "APPROVED_REVIEW_VERDICTS", "RATCHET_ASSET_REF", "check_verify_prerequisites",
-    "latest_sealed_verify_round", "mark_round_finalized", "sign_sealed_debug_packet",
+    "latest_sealed_verify_round", "mark_round_finalized", "record_round_escaped_defects",
+    "sign_sealed_debug_packet", "verify_tier_m_non_ui_fast_path",
 ]

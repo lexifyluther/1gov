@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from onegov.common import is_agent_session, is_int, normalize_role_id, redact_secrets
+from onegov.roles_session import detect_native_cli
 from onegov.schema_check import validate_against_schema
 
 SIDE_EFFECT_RANK: Dict[str, int] = {"read_only": 0, "workspace_write": 1, "external_side_effect": 2}
@@ -110,6 +111,12 @@ def probe_slot_availability(slot: Dict[str, Any], policy: Dict[str, Any]) -> Dic
         return {"available": ok, "slot_id": slot_id, "fallback_action": None if ok else fb, "detail": detail}
     if not probe:
         return _res(False, "empty_probe")
+    if probe.startswith("cli_host:"):
+        parts = probe.split(":")
+        target_cli = parts[1].strip().lower() if len(parts) >= 2 else ""
+        active = (detect_native_cli() or "").strip().lower()
+        ok = bool(target_cli) and (target_cli == "*" or active == target_cli)
+        return _res(ok, f"cli_host={active or 'none'} expected={target_cli}")
     if probe.startswith("path:"):
         ok = Path(probe[5:].strip()).expanduser().exists()
         return _res(ok, f"path_exists={ok}")

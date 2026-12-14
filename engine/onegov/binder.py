@@ -33,6 +33,7 @@ _SHARED_ENGINE_FILES: Tuple[str, ...] = (
     "display_isolation.py", "targets_patch.py", "roles_lease.py", "guard_shell_tools.py",
     "public_hygiene_git.py", "session_attest.py", "common_git.py", "guard_git_flags.py",
     "lint_lex_polyglot.py", "jsonc.py", "lint_rules_js.py",
+    "spec_audit.py", "verify_dossier.py",
 )
 
 _GIT_HOOK_META: Dict[str, Tuple[str, str, str]] = {

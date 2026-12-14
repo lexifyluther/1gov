@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://1gov.dev/schemas/role.schema.json",
-  "title": "1GOV Layer 3B Workforce Role Profile Schema (v2.3)",
+  "title": "1GOV Layer 3B Workforce Role Profile Schema (v2.4)",
   "description": "Two-branch machine-readable schema for 1GOV Layer 3B Workforce roles (LAW-02.1, LAW-07.3). Branch A validates zero-prose project specialists (.1gov/roles/*.yaml) carrying 'extends'; Branch B validates the 8 immutable core role profiles (roles/*.yaml). Uses strictly the Draft 2020-12 subset enforced by engine/onegov/schema_check.py.",
   "type": "object",
   "if": {
@@ -22,7 +22,8 @@
         "type": "string",
         "enum": [
           "2.2",
-          "2.3"
+          "2.3",
+          "2.4"
         ]
       },
       "role_id": {
@@ -80,7 +81,7 @@
         "uniqueItems": true,
         "items": {
           "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$"
+          "pattern": "^[a-z0-9][a-z0-9._:-]{1,64}$"
         },
         "description": "Optional preferred Open Ecosystem slot IDs (still subject to LAW-17.3 permission lattice)."
       },
@@ -145,7 +146,8 @@
         "type": "string",
         "enum": [
           "2.2",
-          "2.3"
+          "2.3",
+          "2.4"
         ]
       },
       "role_id": {
@@ -466,6 +468,25 @@
         "uniqueItems": true,
         "items": {
           "$ref": "#/$defs/handoffType"
+        }
+      },
+      "allowed_native_capability_tags": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{1,48}$"
+        }
+      },
+      "allowed_native_subagents": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{1,31}$",
+          "not": {
+            "pattern": "^(1gov-|self$)"
+          }
         }
       }
     }

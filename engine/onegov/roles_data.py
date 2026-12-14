@@ -55,6 +55,8 @@ class RoleCapability:
     allowed_skills: Tuple[str, ...]
     blind_to_inputs: Tuple[str, ...]
     mounts_write: Tuple[str, ...]
+    allowed_native_capability_tags: Tuple[str, ...] = ()
+    allowed_native_subagents: Tuple[str, ...] = ()
 
 def resolve_roles_dir(plugin_root: Optional[Path] = None) -> Path:
     here = Path(__file__).resolve()
@@ -128,6 +130,8 @@ def load_role_capability(role_id: str, plugin_root: Optional[Path] = None, *, po
         read_scope=tup(rp.get("read_scope")), allowed_tools=tup(rp.get("allowed_tools")),
         shell_policy=str(rp.get("shell_policy") or "none").strip() or "none",
         allowed_skills=tup(rp.get("allowed_skills")), blind_to_inputs=tup(ind.get("blind_to_inputs")), mounts_write=tup(mnt.get("write")),
+        allowed_native_capability_tags=tup(rp.get("allowed_native_capability_tags")),
+        allowed_native_subagents=tup(rp.get("allowed_native_subagents")),
     )
 
 def _verify_trust_doc(state_dir: Path) -> Dict[str, Any]:
@@ -189,6 +193,8 @@ def load_effective_capability(role_id: str, *, repo_root: Optional[Path] = None,
         read_only=pcap.read_only, write_scope=ws, extra_forbidden=pcap.extra_forbidden, read_scope=pcap.read_scope,
         allowed_tools=pcap.allowed_tools, shell_policy=pcap.shell_policy, allowed_skills=pcap.allowed_skills,
         blind_to_inputs=pcap.blind_to_inputs, mounts_write=pcap.mounts_write,
+        allowed_native_capability_tags=pcap.allowed_native_capability_tags,
+        allowed_native_subagents=pcap.allowed_native_subagents,
     )
 
 def _stage_seal_valid(state_dir: Path, sid: str, ctx_p: Path, key: Optional[bytes], round_dir: str = "") -> bool:

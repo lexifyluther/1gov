@@ -319,15 +319,17 @@ def load_gate_receipts(state_dir: Path) -> List[Dict[str, Any]]:
 def load_stage1_spec_approval(state_dir: Path) -> Optional[Dict[str, Any]]:
     p = Path(state_dir) / "stage1_spec_approval.json"
     doc = read_json(p, default=None) if p.is_file() and not p.is_symlink() else None
-    return doc if isinstance(doc, dict) else None
-
+    if not isinstance(doc, dict):
+        return None
+    if (doc.get("schema_version") == "2.4" or doc.get("hmac_signed") is True or "receipt_hmac" in doc) and not verify_record_hmac(doc, Path(state_dir), sig_field="receipt_hmac")[0]:
+        return {"status": "tampered", "error": "STAGE1_SPEC_APPROVAL_HMAC_INVALID"}
+    return doc
 
 def get_task_appeal_count(state_dir: Path, task_id: str) -> int:
     raw = read_json(Path(state_dir) / "telemetry" / "appeals.json", default={})
     tmap = raw.get("tasks") if isinstance(raw, dict) and isinstance(raw.get("tasks"), dict) else {}
     val = tmap.get(_validate_safe_id(task_id, "task_id"), 0)
     return int(val) if is_int(val) else 0
-
 
 def record_task_appeal(state_dir: Path, task_id: str, handoff_id: str = "") -> Dict[str, Any]:
     stid = _validate_safe_id(task_id, "task_id")

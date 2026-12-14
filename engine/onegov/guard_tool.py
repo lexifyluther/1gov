@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from onegov.budget_telemetry import record_auto_step_telemetry
 from onegov.common import resolve_effective_task_scope, resolve_repo_root, resolve_state_dir
+from onegov.guard_cli_native import WEB_TOOLS_ALL, check_native_subagent_call, check_send_message_guard, check_web_tool_guard, extract_native_delegate_target
 from onegov.guard_cmd import check_destructive_command, check_read_target_policy
 from onegov.guard_lex import lex_and_split_segments
 from onegov.guard_lint_hook import evaluate_top_level_agent_tool, run_write_lint_hook
@@ -46,6 +47,8 @@ def _extract_delegate_role(tc: Dict[str, Any]) -> str:
     if str(tc.get("name") or tc.get("tool_name") or "").strip().lower() not in DELEGATE_TOOLS_LOWER:
         return ""
     raw = _safe_json(tc.get("args") or tc.get("arguments") or tc.get("tool_input") or tc.get("input"))
+    if isinstance(raw, dict) and (nt := extract_native_delegate_target([raw]))[0] == "native" and nt[1]:
+        return f"native:{nt[1]}"
     nmap = {_norm_key(k): v for k, v in raw.items()} if isinstance(raw, dict) else {}
     for rk in ("type_name", "subagent_type", "agent_name", "agent_type"):
         if not isinstance((v := nmap.get(rk)), str) or not (s := v.strip()):
@@ -245,7 +248,7 @@ def _evaluate_read_targets(file_paths: Sequence[Tuple[str, bool]], tool_name: st
             if rerr := check_read_target_policy(fp, bcwd if bcwd is not None else repo_real, repo_real, state_real, cap, policy, pre_seal, force_uri=f_uri, is_search=is_search, scan_dir=is_search, is_dir_list=is_dir_list):
                 return 1, {"command": "guard-tool", "passed": False, "role": cap.role_id, "error": rerr}
     return None
-def _evaluate_delegated_tool(*, eff_role: str, tool_name: str, tlow: str, is_shell: bool, is_mcp: bool, slot_ref: str, explicit_file: bool, top_cwds: Sequence[str], nested_cwds: Sequence[str], file_paths: Sequence[Tuple[str, bool]], cmds: Sequence[str], raw_roots: Sequence[Any], repo: Path, state_dir: Path, policy: Dict[str, Any], eff_tid: str, eff_sid: str, task_scope_csv: str, parent_session_id: str) -> Tuple[int, Dict[str, Any]]:
+def _evaluate_delegated_tool(*, eff_role: str, tool_name: str, tlow: str, is_shell: bool, is_mcp: bool, slot_ref: str, explicit_file: bool, top_cwds: Sequence[str], nested_cwds: Sequence[str], file_paths: Sequence[Tuple[str, bool]], cmds: Sequence[str], raw_roots: Sequence[Any], repo: Path, state_dir: Path, policy: Dict[str, Any], eff_tid: str, eff_sid: str, task_scope_csv: str, parent_session_id: str, is_subagent: bool = False) -> Tuple[int, Dict[str, Any]]:
     deny = lambda err, **kw: (1, {"command": "guard-tool", "passed": False, "role": eff_role, "error": err, **kw})
     cap, spike_wds, cerr_cap = _resolve_effective_cap(repo, state_dir, eff_role, policy, eff_tid)
     if cerr_cap or cap is None:
@@ -262,9 +265,12 @@ def _evaluate_delegated_tool(*, eff_role: str, tool_name: str, tlow: str, is_she
     if is_coord:
         if tlow == "manage_task" and (merr := check_manage_task_guard(raw_roots, cap, repo=repo, state_dir=state_dir, policy=policy, eff_cwds=eff_cwds, task_scope=t_scope, task_forbidden=t_forb, spike_work_dirs=spike_wds, stage_id=eff_sid, pre_seal=pre_seal, top_level=False, git_bypass_fn=lambda c: next((g for bc in eff_cwds if (g := check_interactive_git_bypass(c, bc or repo, state_dir, cwd_hints=cwd_hints))), None))):
             return deny(merr)
+        if tlow == "send_message" and (serr := check_send_message_guard(raw_roots, is_subagent=is_subagent, parent_session_id=parent_session_id, state_dir=state_dir, policy=policy, stage_id=eff_sid)):
+            return deny(serr)
     elif is_delegate:
-        if "delegate" not in cap.allowed_tools:
-            return deny(f"FORBIDDEN_DELEGATE_ROLE: role '{eff_role}' cannot delegate subagents via '{tool_name}' (LAW-02.4)")
+        nerr, ntgt = check_native_subagent_call(raw_roots, cap=cap, repo=repo, state_dir=state_dir, policy=policy, top_level=False, stage_id=eff_sid, parent_session_id=parent_session_id)
+        if nerr or (ntgt is None and "delegate" not in cap.allowed_tools):
+            return deny(nerr or f"FORBIDDEN_DELEGATE_ROLE: role '{eff_role}' cannot delegate subagents via '{tool_name}' (LAW-02.4)")
     else:
         is_write = (tlow in WRITE_TOOLS_LOWER) or (explicit_file and not is_ro_tool) or (not is_mcp and not is_shell and not is_ro_tool and (bool(_MUTATING_TOOL_RE.search(tlow)) or bool(file_paths)))
         if is_write and (wfail := _evaluate_write_targets(file_paths, eff_role, repo, state_dir, t_scope, t_forb, eff_cwds, cap=cap, policy=policy, spike_work_dirs=spike_wds)):
@@ -273,6 +279,8 @@ def _evaluate_delegated_tool(*, eff_role: str, tool_name: str, tlow: str, is_she
             return lfail[0], {**lfail[1], "role": eff_role}
         if is_ro_tool and (rfail := _evaluate_read_targets(file_paths, tool_name, tlow, cap, repo, state_dir, policy, pre_seal, eff_cwds)):
             return rfail
+        if is_ro_tool and tlow in WEB_TOOLS_ALL and (werr := check_web_tool_guard(tool_name, raw_roots, cap=cap, policy=policy, pre_seal=pre_seal, top_level=False)):
+            return deny(werr)
         if is_shell and not cmds:
             return deny("MISSING_SHELL_COMMAND_FAIL_CLOSED: shell tool invoked without command")
         if tool_name and not is_mcp and not is_shell and not is_write and not slot_ref and not is_ro_tool:
@@ -332,7 +340,7 @@ def guard_tool_invocation(*, cmd_text: str = "", slot_ref: str = "", file_path: 
     e_cid, e_rid = env_meta.get("conv_id"), env_meta.get("root_conv_id")
     if not interactive_owner and (env_meta.get("is_subagent") or (e_cid and e_rid and e_cid != e_rid)) and not env_meta.get("l1_role") and not role and not os.environ.get("ONEGOV_ROLE"):
         inf_role, inf_pid = _infer_antigravity_subagent_role_with_parent(stdin_raw, state_dir, e_cid, e_rid)
-        if inf_role:
+        if inf_role and not inf_role.startswith("native:"):
             env_meta = {**env_meta, "l1_role": inf_role, **({"root_conv_id": inf_pid} if (not e_rid and inf_pid) else {})}
     role_res = resolve_hook_session_role(explicit_role=role, env_meta=env_meta, state_dir=state_dir, interactive_owner=interactive_owner)
     if not role_res["passed"]:
@@ -342,12 +350,10 @@ def guard_tool_invocation(*, cmd_text: str = "", slot_ref: str = "", file_path: 
     if not tool_name and not cmds and not slot_ref and not file_paths:
         return deny("MISSING_TOOL_CONTEXT_FAIL_CLOSED: hook payload missing tool_name/command/path")
     policy = load_anchored_policy_pep420(repo)
-    eff_tid = (task_id or os.environ.get("ONEGOV_TASK_ID") or role_res.get("task_id") or env_meta.get("task_id") or "").strip()
-    eff_sid = (stage_id or os.environ.get("ONEGOV_STAGE_ID") or role_res.get("stage_id") or env_meta.get("stage_id") or "").strip()
+    eff_tid, eff_sid = (task_id or os.environ.get("ONEGOV_TASK_ID") or role_res.get("task_id") or env_meta.get("task_id") or "").strip(), (stage_id or os.environ.get("ONEGOV_STAGE_ID") or role_res.get("stage_id") or env_meta.get("stage_id") or "").strip()
     tlow = tool_name.lower()
     is_shell = (tlow in SHELL_TOOLS_LOWER) or tlow.startswith("bash(")
-    is_mcp = bool(tool_name) and not is_shell and (tlow.startswith("mcp__") or ":" in tool_name)
-    parent_sid = str(role_res.get("root_conv_id") or role_res.get("conv_id") or "")
+    is_mcp, parent_sid = (bool(tool_name) and not is_shell and (tlow.startswith("mcp__") or ":" in tool_name)), str(role_res.get("root_conv_id") or role_res.get("conv_id") or "")
     if role_res["session_kind"] == SessionKind.NATIVE_CLI_TOP_LEVEL_AGENT and not slot_ref:
         spike_wds = resolve_active_spike_workdirs(state_dir, eff_tid, repo_root=repo)
         ev_reals, cwd_err = resolve_hook_cwds_safe(top_cwds, nested_cwds, repo, extra_roots=spike_wds, state_dir=state_dir, file_paths=file_paths, cmds=cmds, tool_name=tool_name, is_mcp=is_mcp)
@@ -356,7 +362,7 @@ def guard_tool_invocation(*, cmd_text: str = "", slot_ref: str = "", file_path: 
         rc, out = evaluate_top_level_agent_tool(tool_name=tool_name, raw_roots=raw_roots, file_paths=file_paths, cmds=cmds, repo=repo, state_dir=state_dir, policy=policy, ev_cwds=list(ev_reals) if ev_reals else [None], explicit_file=explicit_file, cwd_hints=[*top_cwds, *nested_cwds], spike_work_dirs=spike_wds, parent_session_id=parent_sid, task_id=eff_tid, stage_id=eff_sid)
     else:
         eff_role = str(role_res.get("role_id") or normalize_role_id(role) or "scout")
-        rc, out = _evaluate_delegated_tool(eff_role=eff_role, tool_name=tool_name, tlow=tlow, is_shell=is_shell, is_mcp=is_mcp, slot_ref=slot_ref, explicit_file=explicit_file, top_cwds=top_cwds, nested_cwds=nested_cwds, file_paths=file_paths, cmds=cmds, raw_roots=raw_roots, repo=repo, state_dir=state_dir, policy=policy, eff_tid=eff_tid, eff_sid=eff_sid, task_scope_csv=task_scope_csv, parent_session_id=parent_sid)
+        rc, out = _evaluate_delegated_tool(eff_role=eff_role, tool_name=tool_name, tlow=tlow, is_shell=is_shell, is_mcp=is_mcp, slot_ref=slot_ref, explicit_file=explicit_file, top_cwds=top_cwds, nested_cwds=nested_cwds, file_paths=file_paths, cmds=cmds, raw_roots=raw_roots, repo=repo, state_dir=state_dir, policy=policy, eff_tid=eff_tid, eff_sid=eff_sid, task_scope_csv=task_scope_csv, parent_session_id=parent_sid, is_subagent=bool(role_res.get("is_subagent")))
     if rc == 0:
         if aerr := _record_tool_attestation(repo, state_dir, role_res, env_meta, out, tool_name, tlow, is_shell, is_mcp, explicit_file, file_paths, cmds):
             return deny(aerr)

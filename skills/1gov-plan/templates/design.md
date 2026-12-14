@@ -21,6 +21,18 @@
 | --- | --- | --- | --- |
 | `<state_dir>/<store.json>` | `<module:writer_fn>` | `<module:reader_fn>` | `<lifecycle states, validation & expiry invariant>` |
 
+### 1b. Canonical Data Model (`Entity.field` Constrained Fields)
+*Single source of truth for constrained entity attributes (cited directly by non-test implementing `TASK-*` without duplicating constraint prose).*
+
+| `Entity.field` | Type | Constraints (Bounds, Nullability, Enums, Uniqueness) |
+| --- | --- | --- |
+| `<EntityName.field_name>` | `string` | `required`, `max_len=64`, `nullable=false` |
+
+### 1c. Pre-Design & Post-Design Constitution Check
+- **Resolved Constitution Source:** `<explicit | .specify/memory/constitution.md | docs/CONSTITUTION.md | docs/PROJECT-OVERVIEW.md>`
+- **Pre-Design Check:** `PASS` *(record advisory `SHOULD` trade-offs in `§4 AD-*`; any `MUST` exception routes strictly to `LAW-05` external exception ledger — zero prose self-waivers)*
+- **Post-Design Check:** `PASS` *(re-evaluated after `§1b`–`§3`; attested in `plan_packet.payload.constitution_audit`)*
+
 ## 2. Component & Contract Design (`DES-*`)
 
 ### DES-001 — <Component / Subsystem Handle>

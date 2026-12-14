@@ -4,7 +4,7 @@
 
 **Khung quản trị kỹ thuật phần mềm tự trị cho đội ngũ AI coding agent — xây dựng và bàn giao sản phẩm chạy thật đúng trọn vẹn ý đồ của bạn, từ đầu đến cuối.**
 
-`v2.3.0` · `Giấy phép MIT` · `Python 3.9+ stdlib (0 gói phụ thuộc)` · `6 Code CLI` · `macOS & Linux`
+`v2.4.0` · `Giấy phép MIT` · `Python 3.9+ stdlib (0 gói phụ thuộc)` · `6 Code CLI` · `macOS & Linux`
 
 ---
 
@@ -25,9 +25,9 @@ AI coding agent xử lý rất nhanh các chỉnh sửa cục bộ, nhưng khi c
 
 1GOV giải quyết tận gốc bằng cấu trúc hệ thống thay vì viết thêm prompt dài:
 
-- **Cưỡng chế tất định bằng 0 token:** Điều phối bước, cô lập Git worktree, kẹp phạm vi ghi, quét bí mật, kiểm tra tính trung thực mã nguồn & lint kiến trúc/chú thích/dấu chấm phẩy 0-token, phòng ngừa lỗi 4 tầng, kiểm toán đặc tả Khâu 1, bộ máy chứng minh hình thức `V3`/`V4` tích hợp sẵn, kiểm định ảnh chụp UI và lớp chặn đi đường vòng đều chạy bằng mã Python thuần — không tốn một token suy luận nào.
-- **Phễu kiểm định chất lượng Khâu 1 chặt chẽ:** Mọi công việc quan trọng đều khóa chặt ý đồ cốt lõi của Chủ nhân (`INT-*`), bảng chân lý SSOT, hợp đồng khung giao diện UX/UI, tự phản biện 5-Why và bắt buộc qua `reviewer` độc lập rà soát toàn bộ bộ đặc tả (`Yêu cầu → Thiết kế → Tác vụ & Nghiệm thu`) **trước khi** trình Chủ nhân duyệt hay viết bất kỳ dòng mã sản phẩm nào.
-- **Tách vai làm–kiểm thực thụ:** Bên thi công không bao giờ tự duyệt diff hay tự nghiệm thu; bên rà soát chỉ nhận gói diff đã tước bỏ văn xuôi giải trình; bên nghiệm thu chạy thử sản phẩm thật khi bị bịt mắt trước nhật ký nội bộ (bắt buộc kèm kiểm định ảnh chụp màn hình desktop/mobile cho sản phẩm có giao diện) và niêm phong kết luận bằng SHA-256 trước khi đối chiếu chéo.
+- **Cưỡng chế tất định bằng 0 token:** Điều phối bước, cô lập Git worktree, kẹp phạm vi ghi, quét bí mật, kiểm tra tính trung thực mã nguồn & lint kiến trúc/chú thích/dấu chấm phẩy 0-token, phòng ngừa lỗi 4 tầng, kiểm toán đặc tả SpecKit hai lớp (`spec_audit.py`), bộ máy chứng minh hình thức `V3`/`V4` tích hợp sẵn (`v3_cli_native_guard`, `v4_per_acc_evidence`), kiểm định ảnh chụp 1:1 theo `ACC-*` và lớp chặn đi đường vòng đều chạy bằng mã Python thuần — không tốn một token suy luận nào.
+- **Phễu đặc tả SpecKit Hai Lớp Khâu 1 & Hội tụ Khóa Tiền Tố:** Mọi công việc quan trọng khóa chặt Hiến chương dự án hợp nhất, lát cắt MVP `US-*`, ý đồ Chủ nhân (`INT-*`), trích dẫn chuẩn `Entity.field`, `domain_quality_checks[]` chỉ-đọc, phân tích 6 lượt, liên thông chỉ-đọc `.specify/`, và hội tụ mã nguồn–đặc tả Khâu 2.5 khóa tiền tố mật mã (`1gov converge assess`) không gây `STAGE1_SPEC_HASH_DRIFT`.
+- **Tách vai làm–kiểm thực thụ, nguồn gốc trung thực `EP-1/2/3` & cầu nối bản địa 6 CLI mở:** Bên nghiệm thu chạy thử sản phẩm thật khi bị bịt mắt, ưu tiên **Antigravity `/browser` bậc 1** theo thang Mode A/B/C gom lô tiết kiệm token (`1gov ecosystem discover`, `register-brief`, `ingest-evidence --batch-manifest -`, `record-visual-audit`), phân tầng nguồn gốc trung thực `EP-1`/`EP-2`/`EP-3`, niêm phong SHA-256 và xuất Hồ sơ Nghiệm thu ký HMAC ngoài repo (`acceptance-dossier.{json,md}`).
 - **Thủ tục thích ứng, giao tiếp theo vai trò Chủ nhân & rào chắn cứng:** Việc nhỏ đi đường nhanh, việc lớn tự động nâng mức kiểm chứng, `1gov profile` & `1gov status` điều chỉnh phong cách giải thích và lộ trình theo đúng nền tảng của bạn (`dev`, `pm_po`, `vibecoder`), còn bốn chế độ tự trị (`A1`–`A4`) cho phép chọn mức đồng hành trong khi mọi Ranh Giới Đỏ Vật Lý luôn được khóa cứng.
 
 ---
@@ -192,12 +192,12 @@ Mỗi nền tảng Code CLI cung cấp mức độ hỗ trợ móc chặn tiền
 
 ## Trạng Thái Dự Án & Lộ Trình
 
-**Trạng thái hiện tại: `v2.3.0`**
-Kiến trúc lõi 5 lớp, bộ máy thực thi 0-token bằng Python thuần (`76` mô-đun), bộ chứng minh hình thức `V3`/`V4` tích hợp sẵn (`7` mô hình `V3` & `23` chứng minh `V4`), bộ lint kiến trúc & chú thích đa ngôn ngữ 0-token, cổng phòng ngừa lỗi 4 tầng, phễu kiểm định Khâu 1, cổng kiểm định ảnh chụp UI, hồ sơ & bảng lộ trình Chủ nhân, 8 hồ sơ vai trò, 9 skill đóng gói sẵn và trình cài đặt 6 CLI (bao gồm hook `PreToolUse` bản địa cho `codex`) đã hoàn thiện và sẵn sàng sử dụng.
+**Trạng thái hiện tại: `v2.4.0`**
+Kiến trúc lõi 5 lớp, bộ máy thực thi 0-token bằng Python thuần (`82` mô-đun), bộ chứng minh hình thức `V3`/`V4` tích hợp sẵn (`8` mô hình `V3` & `26` chứng minh `V4`), bộ kiểm định đặc tả SDD 2 tầng kế thừa SpecKit (`spec_audit.py` + tương thích chỉ-đọc `.specify/`), hệ thống nghiệm thu chuẩn bằng chứng (`verify_dossier.py` + `verify_evidence.py` phủ 1:1 từng `ACC-*`, kiểm định ảnh DPR/entropy, phân tầng xuất xứ `EP-1`/`EP-2`/`EP-3`, hồ sơ nghiệm thu ký HMAC), cầu nối năng lực bản địa 6 CLI (ưu tiên Antigravity `/browser` Bậc 1), bộ lint kiến trúc & chú thích đa ngôn ngữ 0-token, 8 hồ sơ vai trò, 9 skill đóng gói sẵn và trình cài đặt 6 CLI đã hoàn thiện và sẵn sàng sử dụng.
 
-- **Tính năng chính trong `v2.3.0`:** Bộ máy Lớp 5 0-token (`1gov` CLI), hook `PreToolUse` bản địa cho `codex` (`~/.codex/hooks.json`), cờ `--with-git-hook` hợp nhất cả `pre-commit` + `pre-push`, lối nhanh UI `<1ms` đóng mặc định an toàn (loại trừ `manage_task`), bộ lint chú thích/kiến trúc/ranh giới tầng/dấu chấm phẩy đa ngôn ngữ 0-token (`v1-arch-and-comment-lint`), cưỡng chế phòng ngừa lỗi 4 tầng, `1gov profile` & bảng lộ trình `1gov status --markdown`, phễu kiểm định Khâu 1, bộ máy chứng minh hình thức `V3`/`V4` tích hợp sẵn, kiểm định ảnh chụp màn hình UI bắt buộc và lớp chặn đi đường vòng Git tương tác.
+- **Tính năng chính trong `v2.4.0`:** Kiểm định đặc tả SDD 2 tầng (`resolve_constitution`, phân cắt `US-*` MVP, truy vết `Entity.field` & bắt mâu thuẫn hằng số, `domain_quality_checks[]` & 6 lượt `spec_analysis`, tương thích chỉ-đọc `.specify/`), hội tụ Khâu 2.5 khóa tiền tố băm (`1gov converge assess`), nghiệm thu Khâu 2.4 chuẩn bằng chứng (`1gov verify register-brief` / `ingest-evidence --batch-manifest -` / `record-visual-audit`, biên lai `v2-test-summary.json` ký HMAC, khóa Ratchet 100% lỗi thoát vòng trước, hồ sơ `acceptance-dossier.{json,md}`), cầu nối năng lực bản địa mở cho 6 CLI (`config/native-slots.yaml`, `1gov ecosystem discover`, ưu tiên Antigravity `/browser` với đủ 6 rào chắn Lớp 5), cùng toàn bộ nền tảng `v2.3.x`.
 - **Mảng tiếp theo:** Xuất bản bộ tài liệu quản trị tiếng Anh cho `docs/`, mở rộng các mẫu Khe cắm Hệ sinh thái Mở và tối ưu thêm luồng hợp nhất song song nhiều nhánh.
-- **Mảng tương lai (`v2.4+`):** Mở rộng móc chặn tiền công cụ bản địa cho thêm nhiều CLI (như `opencode`) khi các nền tảng bổ sung API.
+- **Mảng tương lai (`v2.5+`):** Mở rộng móc chặn tiền công cụ bản địa cho thêm nhiều CLI (như `opencode`) khi các nền tảng bổ sung API.
 
 ---
 
@@ -211,7 +211,7 @@ Mã nguồn, CLI, lược đồ JSON, hồ sơ vai trò và cấu hình prompt c
 | [docs/02-LAWS.md](docs/02-LAWS.md) | Bộ Luật: 18 điều luật vận hành & bảo mật ánh xạ 1:1 với `registry/laws.registry.json` |
 | [docs/03-PLAYBOOK-OVERVIEW.md](docs/03-PLAYBOOK-OVERVIEW.md) | Playbook Tổng quát: 8 luồng vận hành chi tiết, lược đồ bàn giao và phân cỡ rủi ro |
 | [docs/04-RUNTIME-INFRASTRUCTURE.md](docs/04-RUNTIME-INFRASTRUCTURE.md) | Hạ tầng Thực thi Lớp 5: bộ máy 0-token, trình đóng gói đa CLI và kho trạng thái ngoài Git |
-| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Đặc tả và chứng minh toán học cho các bất biến quản trị lõi (`I1`–`I16`, `7` mô hình `V3` & `23` chứng minh `V4`) |
+| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Đặc tả và chứng minh toán học cho các bất biến quản trị lõi (`I1`–`I18`, `8` mô hình `V3` & `26` chứng minh `V4`) |
 | [docs/05-WORKFORCE-AND-ROLES.md](docs/05-WORKFORCE-AND-ROLES.md) | Hồ sơ Tổ chức & Nhân sự: 8 vai trò bất biến, hạn mức 3 chiều và ma trận đảm bảo 6 CLI |
 
 ---
