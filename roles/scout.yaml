@@ -1,4 +1,4 @@
-schema_version: "2.3"
+schema_version: "2.4"
 role_id: "scout"
 display_name: "Scout"
 functional_team: "build_and_discovery"
@@ -45,3 +45,5 @@ budgets:
   extension_approver: "orchestrator"
 
 handoff_outputs: ["explore_packet"]
+allowed_native_capability_tags: ["codebase.research", "read.only", "web.lookup", "docs.search"]
+allowed_native_subagents: ["research", "explore"]

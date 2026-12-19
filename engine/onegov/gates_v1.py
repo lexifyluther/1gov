@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import difflib, hashlib, json, os, re, subprocess, sys, time, uuid
+import difflib, hashlib, importlib.util, json, os, re, subprocess, sys, threading, time, uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -9,19 +9,14 @@ from onegov.common import (
     decode_bytes_with_bom, glob_match, is_protected_governance_rel, norm_rel,
     read_json, read_text_with_bom, redact_secrets, run_git,
 )
-from onegov.gates_v2 import (
-    _V2_RAW_SCAN_MAX_CHARS, _V2_TEST_RUNNERS, _bounded_scan_text,
-    _exec_shell, _exec_shell_with_raw, _extract_test_count, _extract_test_counts,
-    extract_test_count, extract_test_counts, resolve_formal_modules_union,
-    run_formal_gate, run_v2_tests,
-)
-from onegov.guard_cmd import check_destructive_command
-from onegov.lint_rules import lint_repo_files
-from onegov.public_hygiene import scan_public_hygiene
 from onegov.state import record_layer5_skill_receipt
 from onegov.targets import path_is_within
 
 _LICENSE_REF_RE = re.compile(r"licenses/[A-Za-z0-9._-]+\.txt")
+_HONESTY_REL = "skills/1gov-build/scripts/honesty-gate.py"
+_HONESTY_LOCK = threading.Lock()
+_HONESTY_MOD: Any = None
+_EXPLORE_MODS: Dict[str, Any] = {}
 
 def _check_spdx_notices(root: Path) -> Dict[str, Any]:
     notices, lic_dir, errs = root / "THIRD_PARTY_NOTICES.md", root / "licenses", []
@@ -157,8 +152,10 @@ def classify_risk_tier(repo_root: Path, base_ref: str, policy: Dict[str, Any], s
     if not is_staged and (up := run_git(repo_root, ["ls-files", "--others", "--exclude-standard", "-z"])).returncode == 0:
         for raw in (up.stdout or "").split("\x00"):
             rel = _norm_git_z_path(raw)
+            if not rel or rel == ".specify" or rel.startswith(".specify/"):
+                continue
             fp = repo_root / rel
-            if rel and rel not in seen and fp.is_file():
+            if rel not in seen and fp.is_file():
                 paths.append(rel)
                 seen.add(rel)
                 entries += 1
@@ -189,7 +186,8 @@ def run_bundled_script(script_rel: str, args: Sequence[str], cwd: Optional[Path]
         return {"script": rel, "exit_code": 1, "passed": False, "error": f"BUNDLED_SCRIPT_NOT_FOUND: {rel}", "stdout": "", "stderr": "", "parsed": None}
     sid, t0 = (rel.split("/")[1] if len(rel.split("/")) >= 2 else "1gov"), time.monotonic()
     try:
-        p = subprocess.run([sys.executable, str(spath), *list(args)], cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, check=False)
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        p = subprocess.run([sys.executable, str(spath), *list(args)], cwd=str(cwd) if cwd else None, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout, check=False)
         rc, out, err = p.returncode, p.stdout or "", p.stderr or ""
     except subprocess.TimeoutExpired as exc:
         rc, out, err = 124, (exc.stdout if isinstance(exc.stdout, str) else ""), f"SCRIPT_TIMEOUT: exceeded {timeout}s"
@@ -204,12 +202,98 @@ def run_bundled_script(script_rel: str, args: Sequence[str], cwd: Optional[Path]
             parsed = None
     return {"script": rel, "exit_code": rc, "passed": rc == 0, "duration_ms": int((time.monotonic() - t0) * 1000), "stdout": out, "stderr": err, "parsed": parsed, "invoked_skill_record": {"skill_id": sid, "asset_ref": rel, "executed_by": "layer5", "exit_code": rc}}
 
+def _load_honesty_mod() -> Any:
+    global _HONESTY_MOD
+    if _HONESTY_MOD is not None:
+        return _HONESTY_MOD
+    sroot, raw_p = (PLUGIN_ROOT / "skills").resolve(), PLUGIN_ROOT / _HONESTY_REL
+    if raw_p.is_symlink():
+        return None
+    spath = raw_p.resolve()
+    if sroot not in spath.parents or not spath.is_file():
+        return None
+    with _HONESTY_LOCK:
+        if _HONESTY_MOD is None:
+            spec = importlib.util.spec_from_file_location("_onegov_honesty_gate", spath)
+            if spec is None or spec.loader is None:
+                return None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _HONESTY_MOD = mod
+    return _HONESTY_MOD
+
+def run_inproc_honesty_gate(
+    args_list: Sequence[str], *, state_dir: Optional[Path] = None,
+    task_id: Optional[str] = None, stage_id: Optional[str] = None,
+    workflow_id: Optional[str] = None, commit_sha: Optional[str] = None,
+) -> Dict[str, Any]:
+    str_args, t0 = [str(a) for a in args_list], time.monotonic()
+    mod = _load_honesty_mod()
+    if mod is None:
+        return {"script": _HONESTY_REL, "exit_code": 1, "passed": False, "error": f"BUNDLED_SCRIPT_NOT_FOUND: {_HONESTY_REL}", "stdout": "", "stderr": "", "parsed": None}
+    rc, payload, err = 1, None, ""
+    try:
+        rc, payload = mod.evaluate_honesty(str_args)
+        if rc == 2 and isinstance(payload, dict):
+            err, payload = str(payload.get("error") or ""), None
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    finally:
+        if state_dir is not None:
+            dig = hashlib.sha256((_HONESTY_REL + "\0" + "\0".join(str_args)).encode("utf-8")).hexdigest()[:16]
+            record_layer5_skill_receipt(state_dir, "1gov-build", _HONESTY_REL, rc, task_id=task_id, stage_id=stage_id, workflow_id=workflow_id, input_digest=dig, run_id=uuid.uuid4().hex[:12], commit_sha=commit_sha)
+    out = json.dumps(payload) if (isinstance(payload, dict) and "--json" in str_args) else ""
+    return {"script": _HONESTY_REL, "exit_code": rc, "passed": rc == 0, "duration_ms": int((time.monotonic() - t0) * 1000), "stdout": out, "stderr": err, "parsed": payload, "invoked_skill_record": {"skill_id": "1gov-build", "asset_ref": _HONESTY_REL, "executed_by": "layer5", "exit_code": rc}}
+
+def run_inproc_explore_script(
+    script_rel: str, args_list: Sequence[str], *, state_dir: Optional[Path] = None,
+    task_id: Optional[str] = None, stage_id: Optional[str] = None,
+    workflow_id: Optional[str] = None, commit_sha: Optional[str] = None,
+) -> Dict[str, Any]:
+    import contextlib, io
+    rel, str_args, t0 = norm_rel(script_rel), [str(a) for a in args_list], time.monotonic()
+    sroot, raw_p = (PLUGIN_ROOT / "skills").resolve(), PLUGIN_ROOT / rel
+    if raw_p.is_symlink() or sroot not in (spath := raw_p.resolve()).parents or not spath.is_file():
+        return {"script": rel, "exit_code": 1, "passed": False, "error": f"BUNDLED_SCRIPT_NOT_FOUND: {rel}", "stdout": "", "stderr": "", "parsed": None}
+    with _HONESTY_LOCK:
+        mod = _EXPLORE_MODS.get(rel)
+        if mod is None:
+            sdir = str(spath.parent)
+            if sdir not in sys.path:
+                sys.path.insert(0, sdir)
+            spec = importlib.util.spec_from_file_location(f"_onegov_exp_{spath.stem.replace('-', '_')}", spath)
+            if spec is None or spec.loader is None:
+                return {"script": rel, "exit_code": 1, "passed": False, "error": f"BUNDLED_SCRIPT_NOT_FOUND: {rel}", "stdout": "", "stderr": "", "parsed": None}
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _EXPLORE_MODS[rel] = mod
+    rc, buf_out, buf_err = 1, io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+            rc = int(mod.main(str_args))
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        if isinstance(exc.code, str):
+            buf_err.write(exc.code)
+    finally:
+        if state_dir is not None:
+            dig = hashlib.sha256((rel + "\0" + "\0".join(str_args)).encode("utf-8")).hexdigest()[:16]
+            record_layer5_skill_receipt(state_dir, "1gov-explore", rel, rc, task_id=task_id, stage_id=stage_id, workflow_id=workflow_id, input_digest=dig, run_id=uuid.uuid4().hex[:12], commit_sha=commit_sha)
+    out, err, parsed = buf_out.getvalue(), buf_err.getvalue(), None
+    if rc == 0 and out.strip().startswith("{"):
+        try:
+            parsed = json.loads(out.strip())
+        except json.JSONDecodeError:
+            parsed = None
+    return {"script": rel, "exit_code": rc, "passed": rc == 0, "duration_ms": int((time.monotonic() - t0) * 1000), "stdout": out, "stderr": err, "parsed": parsed, "invoked_skill_record": {"skill_id": "1gov-explore", "asset_ref": rel, "executed_by": "layer5", "exit_code": rc}}
+
 def run_v1_public_hygiene(
     repo_root: Path, policy: Dict[str, Any], *,
     base_ref: Optional[str] = None, staged: bool = False,
     scan_history: Optional[bool] = None, release_check: bool = False,
     rev_range: Optional[str] = None,
 ) -> Dict[str, Any]:
+    from onegov.public_hygiene import scan_public_hygiene
     return scan_public_hygiene(
         repo_root, policy, base_ref=base_ref, staged=staged,
         scan_history=scan_history, release_check=release_check, rev_range=rev_range,
@@ -219,16 +303,18 @@ def _collect_lint_paths(repo_root: Path, *, base_ref: Optional[str], staged: boo
     root = Path(repo_root).resolve()
     if files:
         return list(dict.fromkeys(r for f in files if str(f).strip() for r in (norm_rel(str((Path(f).resolve().relative_to(root)) if Path(f).is_absolute() and path_is_within(Path(f).resolve(), root, strict_allow=True)[0] else f)),) if r)), "files"
+    _skip_sp = lambda p: not p or p == ".specify" or p.startswith(".specify/")
     if full_repo:
-        p = run_git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
-        if p.returncode == 0:
-            return sorted({norm_rel(x) for x in (p.stdout or "").split("\x00") if x}), "full_repo"
-        return sorted(norm_rel(str((Path(r) / fn).relative_to(root))) for r, ds, fs in os.walk(root) for _ in [ds.__setitem__(slice(None), [d for d in ds if d not in {".git", "node_modules", "__pycache__", ".venv", "venv"}])] for fn in fs), "full_repo"
+        if any((d / ".git").exists() for d in (root, *root.parents)):
+            p = run_git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+            if p.returncode == 0:
+                return sorted({r for x in (p.stdout or "").split("\x00") if x and not _skip_sp(r := norm_rel(x))}), "full_repo"
+        return sorted(norm_rel(str((Path(r) / fn).relative_to(root))) for r, ds, fs in os.walk(root) for _ in [ds.__setitem__(slice(None), [d for d in ds if d not in {".git", ".specify", "node_modules", "__pycache__", ".venv", "venv"}])] for fn in fs), "full_repo"
     if staged:
         p = run_git(root, ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRTUXB"])
-        return (sorted({norm_rel(x) for x in (p.stdout or "").split("\x00") if x}) if p.returncode == 0 else []), "staged"
+        return (sorted({r for x in (p.stdout or "").split("\x00") if x and not _skip_sp(r := norm_rel(x))}) if p.returncode == 0 else []), "staged"
     dp, up = run_git(root, ["diff", "--name-only", "-z", "--diff-filter=ACMRTUXB", base_ref or "HEAD"]), run_git(root, ["ls-files", "--others", "--exclude-standard", "-z"])
-    return sorted({norm_rel(x) for x in ((dp.stdout if dp.returncode == 0 else "") + "\x00" + (up.stdout if up.returncode == 0 else "")).split("\x00") if x}), "diff"
+    return sorted({r for x in ((dp.stdout if dp.returncode == 0 else "") + "\x00" + (up.stdout if up.returncode == 0 else "")).split("\x00") if x and not _skip_sp(r := norm_rel(x))}), "diff"
 
 def _git_show_text(repo_root: Path, rev_spec: str) -> Optional[str]:
     p = run_git(repo_root, ["show", rev_spec], text=False)
@@ -250,11 +336,23 @@ def run_v1_arch_and_comment_lint(repo_root: Path, policy: Dict[str, Any], *, bas
     elif scope == "diff":
         eff_base = base_ref or "HEAD"
         old_contents = {rel: _git_show_text(root, f"{eff_base}:{rel}") for rel in rels}
+    from onegov.lint_rules import lint_repo_files
     return {**lint_repo_files(root, rels, policy, old_contents=old_contents, file_contents=file_contents), "scope": scope}
+
+_V2_ATTRS = frozenset({"_V2_RAW_SCAN_MAX_CHARS", "_V2_TEST_RUNNERS", "_bounded_scan_text", "_exec_shell", "_exec_shell_with_raw", "_extract_test_count", "_extract_test_counts", "extract_test_count", "extract_test_counts", "resolve_formal_modules_union", "run_formal_gate", "run_v2_tests"})
+
+def __getattr__(name: str) -> Any:
+    if name == "check_destructive_command":
+        from onegov.guard_cmd import check_destructive_command
+        return check_destructive_command
+    if name in _V2_ATTRS:
+        import onegov.gates_v2 as _gv2
+        return getattr(_gv2, name)
+    raise AttributeError(f"module 'onegov.gates_v1' has no attribute {name!r}")
 
 __all__ = [
     "check_destructive_command", "scan_secrets_in_files", "scan_secrets_in_blobs",
     "run_v1_public_hygiene", "run_v1_arch_and_comment_lint", "classify_risk_tier",
-    "run_bundled_script", "extract_test_count", "extract_test_counts",
+    "run_bundled_script", "run_inproc_explore_script", "run_inproc_honesty_gate", "extract_test_count", "extract_test_counts",
     "run_v2_tests", "run_formal_gate", "resolve_formal_modules_union",
 ]

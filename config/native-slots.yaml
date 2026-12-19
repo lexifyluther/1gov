@@ -9,9 +9,9 @@ slots:
       - "browser.native"
       - "visual.audit"
     attach_to_flows:
-      - "stage2-verify"
+      - "stage2/verify"
     attach_to_slots:
-      - "ui_runtime_probe"
+      - "domain_verifier_browser_or_probe"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:antigravity:browser"
@@ -60,9 +60,9 @@ slots:
       - "codebase.research"
       - "read.only"
     attach_to_flows:
-      - "stage1-explore"
-      - "stage1-plan"
-      - "stage2-debug"
+      - "stage1/explore"
+      - "stage1/plan"
+      - "stage2/debug"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:antigravity:research"
@@ -109,9 +109,9 @@ slots:
       - "web.lookup"
       - "docs.search"
     attach_to_flows:
-      - "stage1-discover"
-      - "stage1-explore"
-      - "stage2-debug"
+      - "stage1/discover"
+      - "stage1/explore"
+      - "stage2/debug"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:antigravity:search_web"
@@ -156,9 +156,9 @@ slots:
       - "ui.verify"
       - "browser.mcp"
     attach_to_flows:
-      - "stage2-verify"
+      - "stage2/verify"
     attach_to_slots:
-      - "ui_runtime_probe"
+      - "domain_verifier_browser_or_probe"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:claude-code:mcp_browser"
@@ -202,9 +202,9 @@ slots:
       - "codebase.research"
       - "read.only"
     attach_to_flows:
-      - "stage1-explore"
-      - "stage1-plan"
-      - "stage2-debug"
+      - "stage1/explore"
+      - "stage1/plan"
+      - "stage2/debug"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:claude-code:explore"
@@ -225,7 +225,7 @@ slots:
     native_binding:
       host_cli: "claude-code"
       tool_name: "Agent"
-      subagent_type: "Explore"
+      subagent_type: "explore"
       allowed_roles:
         - "architect"
         - "scout"
@@ -251,9 +251,9 @@ slots:
       - "web.lookup"
       - "docs.search"
     attach_to_flows:
-      - "stage1-discover"
-      - "stage1-explore"
-      - "stage2-debug"
+      - "stage1/discover"
+      - "stage1/explore"
+      - "stage2/debug"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:claude-code:web_search"
@@ -298,9 +298,9 @@ slots:
       - "ui.verify"
       - "browser.mcp"
     attach_to_flows:
-      - "stage2-verify"
+      - "stage2/verify"
     attach_to_slots:
-      - "ui_runtime_probe"
+      - "domain_verifier_browser_or_probe"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:cursor:browser_mcp"
@@ -344,9 +344,9 @@ slots:
       - "web.lookup"
       - "docs.search"
     attach_to_flows:
-      - "stage1-discover"
-      - "stage1-explore"
-      - "stage2-debug"
+      - "stage1/discover"
+      - "stage1/explore"
+      - "stage2/debug"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:cursor:web_search"
@@ -391,9 +391,9 @@ slots:
       - "web.lookup"
       - "docs.search"
     attach_to_flows:
-      - "stage1-discover"
-      - "stage1-explore"
-      - "stage2-debug"
+      - "stage1/discover"
+      - "stage1/explore"
+      - "stage2/debug"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:gemini-cli:web_search"
@@ -438,9 +438,9 @@ slots:
       - "web.lookup"
       - "docs.search"
     attach_to_flows:
-      - "stage1-discover"
-      - "stage1-explore"
-      - "stage2-debug"
+      - "stage1/discover"
+      - "stage1/explore"
+      - "stage2/debug"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:codex:web_search"
@@ -485,9 +485,9 @@ slots:
       - "web.lookup"
       - "docs.search"
     attach_to_flows:
-      - "stage1-discover"
-      - "stage1-explore"
-      - "stage2-debug"
+      - "stage1/discover"
+      - "stage1/explore"
+      - "stage2/debug"
     side_effect_class: "read_only"
     red_line: false
     availability_probe: "cli_host:opencode:web_search"

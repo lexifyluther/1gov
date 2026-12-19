@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from onegov.common import is_agent_session, is_int, normalize_role_id, redact_secrets
+from onegov.platform_compat import strip_exe_suffix, utf8_subprocess_kwargs
 from onegov.roles_session import detect_native_cli
 from onegov.schema_check import validate_against_schema
 
@@ -16,13 +17,14 @@ _DESTRUCTIVE_TARGET_RE = re.compile(r"(?:\brm\b(?=[^\n]*(?:-[a-z]*r|--recursive)
 _FALLBACK_MODES = {"degrade_to_core", "warn_and_skip", "block_and_ask_owner"}
 _UNSAFE_SHELL_RE = re.compile(r"[;&|`$><\n\r]")
 _BLOCKED_PROBE_EXES = {
-    "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "python", "python2", "python3", "pypy", "pypy3",
-    "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "pwsh", "rm", "mv", "dd", "curl", "wget",
+    "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "rundll32",
+    "python", "python2", "python3", "pypy", "pypy3",
+    "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "rm", "mv", "dd", "curl", "wget",
     "eval", "exec", "env", "xargs", "sudo", "su", "chmod", "chown", "tee", "nc", "ncat", "socat", "ssh", "scp",
     "rsync", "make", "gmake", "cmake", "just", "rake", "npm", "yarn", "pnpm", "cargo", "go", "awk", "sed", "find",
     "open", "osascript", "sqlite3",
 }
-_BLOCKED_INTERP_RE = re.compile(r"^(?:python|ruby|perl|php|node|bash|zsh|sh)\d*(?:\.\d+)*$")
+_BLOCKED_INTERP_RE = re.compile(r"^(?:python|ruby|perl|php|node|bash|zsh|sh|powershell|pwsh|cmd)\d*(?:\.\d+)*$")
 _SAFE_PROBE_ARGS = {"--version", "-v", "-V", "--help", "-h", "--status", "--ping", "--health", "--check"}
 
 
@@ -77,12 +79,12 @@ def check_slot_permission(
         return {"allowed": False, **base, "reason": "INVALID_SLOT_DESCRIPTOR", "errors": errors}
     if role_max_side_effect not in SIDE_EFFECT_RANK:
         return {"allowed": False, **base, "reason": "INVALID_ROLE_MAX_SIDE_EFFECT"}
-    if slot_cls == "read_only":
-        return {"allowed": True, **base, "reason": "ALLOWED"}
-    if slot_cls == "workspace_write":
-        return {"allowed": True, **base, "reason": "ALLOWED"} if role_max_side_effect == "workspace_write" else {"allowed": False, **base, "reason": f"SIDE_EFFECT_EXCEEDS_ROLE_CAP: {slot_cls} > {role_max_side_effect}"}
-    if slot_cls != "external_side_effect":
+    if slot_cls not in SIDE_EFFECT_RANK:
         return {"allowed": False, **base, "reason": f"INVALID_SIDE_EFFECT_CLASS: {slot_cls}"}
+    if SIDE_EFFECT_RANK[slot_cls] > SIDE_EFFECT_RANK[role_max_side_effect]:
+        return {"allowed": False, **base, "reason": f"SIDE_EFFECT_EXCEEDS_ROLE_CAP: {slot_cls} > {role_max_side_effect}"}
+    if slot_cls in ("read_only", "workspace_write"):
+        return {"allowed": True, **base, "reason": "ALLOWED"}
     eff_role = (role_id or "").strip()
     core_role = (base_role_id or "").strip() or eff_role
     if blind_active and core_role in _BLIND_CHECKER_ROLES:
@@ -91,7 +93,7 @@ def check_slot_permission(
     raw_allow = eco.get("allowed_external_side_effect_slots") if isinstance(eco, dict) else None
     allowlist = {str(x) for x in raw_allow} if isinstance(raw_allow, (list, tuple, set, frozenset)) else set()
     non_blind = core_role not in _BLIND_CHECKER_ROLES
-    allow_plain = non_blind and (slot_id in allowlist) and (role_max_side_effect != "read_only" or core_role == "orchestrator")
+    allow_plain = non_blind and (slot_id in allowlist)
     allow_scoped = non_blind and ((bool(eff_role) and f"{eff_role}:{slot_id}" in allowlist) or (bool(core_role) and f"{core_role}:{slot_id}" in allowlist))
     eff_owner = bool(owner_approved) and (not is_agent_session())
     if not (allow_plain or allow_scoped or eff_owner):
@@ -133,7 +135,7 @@ def probe_slot_availability(slot: Dict[str, Any], policy: Dict[str, Any]) -> Dic
         exe, argv = argv[1], [argv[1]]
     if "/" in exe or "\\" in exe:
         return _res(False, f"blocked_path_probe_executable:{exe}")
-    base = Path(exe).name.lower()
+    base = strip_exe_suffix(Path(exe).name.lower())
     if base in _BLOCKED_PROBE_EXES or _BLOCKED_INTERP_RE.match(base):
         return _res(False, f"blocked_probe_executable:{Path(exe).name}")
     if not (found := shutil.which(exe)):
@@ -145,7 +147,7 @@ def probe_slot_availability(slot: Dict[str, Any], policy: Dict[str, Any]) -> Dic
     raw_to = slot.get("timeout_sec", 10) if isinstance(slot, dict) else 10
     timeout_sec = max(1, min(int(raw_to) if is_int(raw_to) else 10, 15))
     try:
-        proc = subprocess.run([found, *argv[1:]], capture_output=True, text=True, timeout=timeout_sec, check=False)
+        proc = subprocess.run([found, *argv[1:]], capture_output=True, timeout=timeout_sec, check=False, **utf8_subprocess_kwargs())
         return _res(True, (proc.stdout or proc.stderr or "ok").strip()[:200]) if proc.returncode == 0 else _res(False, f"exit_code={proc.returncode}")
     except (subprocess.SubprocessError, OSError) as exc:
         return _res(False, f"{type(exc).__name__}:{exc}")

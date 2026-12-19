@@ -7,16 +7,26 @@ import types
 from typing import Any, Dict, Iterable, List, Sequence
 
 
+_PRIM_TYPES = frozenset({bool, int, float, str, bytes, type(None)})
+
+
 def _freeze_state(val: Any) -> Any:
+    tp = type(val)
+    if tp in _PRIM_TYPES:
+        return (tp.__name__, val)
+    if tp is tuple:
+        return ("tuple", tuple((t.__name__, x) if (t := type(x)) in _PRIM_TYPES else _freeze_state(x) for x in val))
+    if tp is list:
+        return ("list", tuple((t.__name__, x) if (t := type(x)) in _PRIM_TYPES else _freeze_state(x) for x in val))
     if isinstance(val, (bool, int, float, str, bytes, type(None))):
-        return (type(val).__name__, val)
+        return (tp.__name__, val)
     if isinstance(val, (tuple, list)):
-        return (type(val).__name__, tuple(_freeze_state(x) for x in val))
+        return (tp.__name__, tuple(_freeze_state(x) for x in val))
     if isinstance(val, (set, frozenset)):
         return ("set", tuple(sorted((_freeze_state(x) for x in val), key=repr)))
     if isinstance(val, dict):
         return ("dict", tuple(sorted(((_freeze_state(k), _freeze_state(v)) for k, v in val.items()), key=repr)))
-    return (type(val).__name__, repr(val))
+    return (tp.__name__, repr(val))
 
 
 def _unpack_next_states(res: Any, init_is_seq: bool) -> List[Any]:
@@ -71,21 +81,38 @@ def run_builtin_v3_bmc(model: Dict[str, Any]) -> Dict[str, Any]:
             deadlocks += 1
             if not allow_dl:
                 return fail(f"FORMAL_V3_DEADLOCK: deadlock at depth {depth}", counterexample={"state": repr(cur_s), "trace": trace}, states_explored=explored, transitions_verified=verified, changed_transitions=changed)
+    if truncated:
+        return fail(f"FORMAL_V3_TRUNCATED: state space exceeded max_states={max_s} (explored={explored})", states_explored=explored, transitions_verified=verified, changed_transitions=changed, truncated=True)
     if explored < 2 or changed < 1:
         return fail(f"FORMAL_TRIVIAL_SEARCH_SPACE: V3 model '{name}' requires states_explored>=2 and changed_transitions>=1 (got states={explored}, changed={changed})", states_explored=explored, transitions_verified=verified, changed_transitions=changed)
-    return {"passed": True, "name": name, "states_explored": explored, "transitions_verified": verified, "changed_transitions": changed, "invariants_checked": len(invs), "invalid_witnesses_checked": len(bads), "deadlocks": deadlocks, "truncated": truncated}
+    return {"passed": True, "name": name, "states_explored": explored, "transitions_verified": verified, "changed_transitions": changed, "invariants_checked": len(invs), "invalid_witnesses_checked": len(bads), "deadlocks": deadlocks, "truncated": False}
 
 
-def _invoke_point(func: Any, pt: Any) -> Any:
+def _compile_invoker(func: Any) -> Any:
     try:
         params = list(inspect.signature(func).parameters.values())
     except (ValueError, TypeError):
+        return lambda pt: func(pt)
+    pnames = frozenset(p.name for p in params)
+    npos = sum(1 for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD))
+    var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+    var_kw_only = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params) and npos == 0
+
+    def _inv(pt: Any) -> Any:
+        tp = type(pt)
+        if tp is dict or isinstance(pt, dict):
+            return func(**pt) if ((bool(pt) and pt.keys() <= pnames) or var_kw_only) else func(pt)
+        if tp is tuple or isinstance(pt, tuple):
+            if npos == 1 and not var_pos and len(pt) != 1:
+                return func(pt)
+            return func(*pt) if (npos == len(pt) or var_pos) else func(pt)
         return func(pt)
-    pos = [p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
-    var_pos, var_kw = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params), any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
-    if isinstance(pt, dict):
-        return func(**pt) if ((set(pt) <= {p.name for p in params} and pt) or (var_kw and not pos)) else func(pt)
-    return (func(pt) if (len(pos) == 1 and not var_pos and len(pt) != 1) else (func(*pt) if (len(pos) == len(pt) or var_pos) else func(pt))) if isinstance(pt, tuple) else func(pt)
+
+    return _inv
+
+
+def _invoke_point(func: Any, pt: Any) -> Any:
+    return _compile_invoker(func)(pt)
 
 
 def _expand_v4_domain(domain: Any, bads: Sequence[Any]) -> Iterable[Any]:
@@ -114,16 +141,19 @@ def run_builtin_v4_exhaustive(proof: Dict[str, Any]) -> Dict[str, Any]:
         return fail(f"FORMAL_V4_INVALID_PROOF: '{name}' requires non-empty domain and callable property_fn/axioms")
     if not isinstance(bads, (list, tuple)) or not bads:
         return fail(f"FORMAL_V4_VACUOUS_PROPERTY: '{name}' requires non-empty falsifying_inputs witnesses")
-    for pname, pfn in props.items():
-        if not any(not bool(_invoke_point(pfn, bp)) for bp in bads):
+    fn_inv = _compile_invoker(fn) if fn is not None else None
+    prop_invs = [(pname, _compile_invoker(pfn)) for pname, pfn in props.items()]
+    for pname, pinv in prop_invs:
+        if not any(not bool(pinv(bp)) for bp in bads):
             return fail(f"FORMAL_V4_VACUOUS_PROPERTY: property '{pname}' never returned False on falsifying_inputs")
     checked, outputs = 0, set()
     for pt in _expand_v4_domain(dom, bads):
         if (checked := checked + 1) > max_pts:
             return fail(f"FORMAL_V4_DOMAIN_LIMIT_EXCEEDED: exceeded max_points={max_pts}", domain_points_checked=checked)
-        outputs.add(_freeze_state(_invoke_point(fn, pt))) if fn is not None else None
-        for pname, pfn in props.items():
-            if not bool(_invoke_point(pfn, pt)):
+        if fn_inv is not None:
+            outputs.add(_freeze_state(fn_inv(pt)))
+        for pname, pinv in prop_invs:
+            if not bool(pinv(pt)):
                 return fail(f"FORMAL_V4_COUNTEREXAMPLE: property '{pname}' failed on point {pt!r}", counterexample={"point": repr(pt), "property": pname}, domain_points_checked=checked)
     if checked < 4:
         return fail(f"FORMAL_TRIVIAL_SEARCH_SPACE: V4 proof '{name}' requires domain_points_checked>=4 (got {checked})", domain_points_checked=checked)

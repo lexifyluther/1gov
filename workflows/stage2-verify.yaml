@@ -76,6 +76,10 @@ steps:
         asset_ref: "skills/1gov-verify/scripts/phase1-seal.py"
         enforcement: "layer5_auto_run"
     gates: ["v0-mandatory-skill-usage", "guard-verify-two-phase-seal", "v1-secret-and-spdx-scan", "v0-handoff-schema-guard", "guard-state-checkpoint"]
+    on_outcome:
+      pass: "continue"
+      fail: "continue"
+      confirmed_fraud: "quarantine_and_trip_breaker"
     on_fail: "block_step"
 
   - step_id: "execute_phase2_crosscheck"

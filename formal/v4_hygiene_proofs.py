@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from onegov.common import redact_secrets, redact_secrets_unprefiltered
 from onegov.public_hygiene import BUILTIN_INTERNAL_TOKEN_SPECS, find_internal_token_hit, find_personal_path_hit
 from onegov.public_hygiene_git import PERSONAL_EMAIL_DOMAINS, check_author_identity, resolve_history_ranges
 
@@ -24,6 +25,51 @@ _TOKEN_CASES: Tuple[Tuple[Optional[str], str, str], ...] = (
 _ALLOWED_MAP: Dict[str, Tuple[str, ...]] = {"none": (), "noreply_only": ("*@users.noreply.github.com",), "allow_gmail": ("*@gmail.com",)}
 _FORBID_MAP: Dict[str, Tuple[str, ...]] = {"none": (), "priv_pat": ("*private*",)}
 _NOREPLY_ENDINGS = ("@users.noreply.github.com", "@users.noreply.gitlab.com")
+_WRAP_MODES = ("raw", "multiline_prefix", "paired_combo")
+_SECRET_SAMPLES: Tuple[Tuple[Tuple[str, ...], str], ...] = (
+    (("PRIVATE_KEY",), "-----BE" + "GIN RSA PRI" + "VATE KEY-----\nabc123\n-----E" + "ND RSA PRI" + "VATE KEY-----"),
+    (("PRIVATE_KEY_HEADER",), "-----BE" + "GIN EC PRI" + "VATE KEY-----"),
+    (("CLOUD_ACCESS_KEY",), "AK" + "IA" + "0123456789ABCDEF"),
+    (("CLOUD_ACCESS_KEY",), "key-" + "AK" + "IA" + "0123456789ABCDEF"),
+    (("CLOUD_ACCESS_KEY",), "A3" + "T9" + "ZYXWVUTSRQPONMLK"),
+    (("VCS_TOKEN",), "gh" + "p_" + "a" * 24),
+    (("VCS_TOKEN",), "github_" + "pat_" + "B" * 24),
+    (("VCS_TOKEN",), "gl" + "pat-" + "c" * 22),
+    (("API_SECRET_KEY",), "sk" + "-" + "d" * 22),
+    (("API_SECRET_KEY",), "sk_" + "live_" + "m" * 18),
+    (("API_SECRET_KEY",), "AI" + "za" + "E" * 35),
+    (("API_SECRET_KEY",), "xox" + "b-" + "1" * 12),
+    (("JWT_TOKEN",), "hdr-" + "ey" + "J" + "a" * 12 + "." + "b" * 12 + "." + "c" * 12),
+    (("AWS_SECRET_KEY",), "AWS_SECRET_" + "ACCESS_KEY=" + "F" * 40),
+    (("BEARER_TOKEN",), "Bea" + "rer " + "g" * 24),
+    (("BEARER_TOKEN",), "BEAR" + "ER\t" + "t" * 22),
+    (("DB_CREDENTIAL_URI",), "am" + "qp://a:b" + "@"),
+    (("DB_CREDENTIAL_URI",), "am" + "qp://u:secret123456" + "@host"),
+    (("GENERIC_SECRET",), "api_" + "key=" + "h" * 16),
+    (("GENERIC_SECRET",), "api-" + "secret=" + "j" * 16),
+    (("GENERIC_SECRET",), "secret_" + "key=" + "n" * 16),
+    (("GENERIC_SECRET",), "secret-" + "key: " + "p" * 16),
+    (("GENERIC_SECRET",), "SECRET" + "KEY=" + "r" * 16),
+    (("GENERIC_SECRET",), "\u017fecret_" + "key=" + "s" * 16),
+    (("GENERIC_SECRET",), "api_\u212a" + "ey=" + "u" * 16),
+    (("GENERIC_SECRET",), "access_" + "token=" + "v" * 16),
+    (("GENERIC_SECRET",), "refresh-" + "token=" + "w" * 16),
+    (("GENERIC_SECRET",), "auth_" + "token=" + "x" * 16),
+    (("GENERIC_SECRET",), "client_" + "secret=" + "y" * 16),
+    (("GENERIC_SECRET",), "db_" + "password=" + "z" * 16),
+    (("GENERIC_SECRET",), "database-" + "password=" + "A" * 16),
+    (("GENERIC_SECRET",), "PASS" + "WORD: " + "k" * 16),
+    (("GENERIC_SECRET",), "pass" + "wd=" + "q" * 14),
+    (("GENERIC_SECRET",), "webhook_" + "secret=" + "B" * 16),
+    ((), "api_" + "key=changeme"),
+    ((), "secret=" + "os.environ['APP_KEY']"),
+    ((), "am" + "qp://u:placeholder_password" + "@localhost"),
+    ((), ""),
+    ((), "short_txt"),
+    ((), "am" + "qp://a:b"),
+    ((), "http://localhost:8080/health"),
+    ((), "def compute_budget(x: int) -> int:\n    return x * 2\n## Markdown Clean\n"),
+)
 
 def _build_path_sample(kind: str, prefix: str, variant: int) -> Tuple[str, bool]:
     table = {
@@ -119,6 +165,41 @@ def _range_fail_closed(rev_range: Any) -> bool:
     valid = bool(parts) and all(t and not t.startswith(("-", "^")) and not any(c.isspace() or ord(c) < 32 for c in t) for t in parts)
     return (err is None and ranges == parts) if valid else (ranges == [] and isinstance(err, str) and bool(err))
 
+def _build_secret_sample(sample_idx: int, wrap_mode: str) -> str:
+    raw = _SECRET_SAMPLES[sample_idx][1]
+    if wrap_mode == "multiline_prefix":
+        return "line 1 clean header\nline 2 context\n" + raw + "\ntrailing clean footer"
+    if wrap_mode == "paired_combo":
+        return raw + "\n" + ("api_" + "key=" + "z" * 16)
+    return raw
+
+def _secret_eval(sample_idx: int, wrap_mode: str) -> Tuple[int, bool]:
+    txt = _build_secret_sample(sample_idx, wrap_mode)
+    red, hits = redact_secrets(txt)
+    return (len(hits), red != txt)
+
+def _secret_prefilter_i9_equiv(sample_idx: int, wrap_mode: str) -> bool:
+    if not isinstance(sample_idx, int) or not (0 <= sample_idx < len(_SECRET_SAMPLES)) or wrap_mode not in _WRAP_MODES:
+        return False
+    txt = _build_secret_sample(sample_idx, wrap_mode)
+    return redact_secrets(txt) == redact_secrets_unprefiltered(txt)
+
+def _secret_all_10_rules_sound(sample_idx: int, wrap_mode: str) -> bool:
+    if not isinstance(sample_idx, int) or not (0 <= sample_idx < len(_SECRET_SAMPLES)) or wrap_mode not in _WRAP_MODES:
+        return False
+    exp_kinds, raw = _SECRET_SAMPLES[sample_idx]
+    txt = _build_secret_sample(sample_idx, wrap_mode)
+    red, hits = redact_secrets(txt)
+    if wrap_mode == "raw":
+        if tuple(h["kind"] for h in hits) != exp_kinds:
+            return False
+        return ("[REDACTED:" in red and red != raw) if exp_kinds else (red == raw and not hits)
+    if wrap_mode == "multiline_prefix" and exp_kinds:
+        return bool(hits) and hits[0]["line"] >= 3
+    if wrap_mode == "paired_combo":
+        return len(hits) == len(exp_kinds) + 1 and hits[-1]["kind"] == "GENERIC_SECRET"
+    return True
+
 V4_PROOFS: List[Dict[str, Any]] = [
     {
         "name": "home_and_workspace_path_soundness", "kind": "exhaustive",
@@ -150,5 +231,15 @@ V4_PROOFS: List[Dict[str, Any]] = [
         "fn": _range_eval,
         "axioms": {"flag_caret_ctrl_empty_fail_closed": _range_fail_closed},
         "falsifying_inputs": [123],
+    },
+    {
+        "name": "redact_secrets_prefilter_i9_equivalence", "kind": "exhaustive",
+        "domain": {"sample_idx": tuple(range(len(_SECRET_SAMPLES))), "wrap_mode": _WRAP_MODES},
+        "fn": _secret_eval,
+        "axioms": {
+            "bit_for_bit_unprefiltered_equivalence": _secret_prefilter_i9_equiv,
+            "all_10_rules_and_placeholders_sound": _secret_all_10_rules_sound,
+        },
+        "falsifying_inputs": [{"sample_idx": -1, "wrap_mode": "raw"}],
     },
 ]

@@ -73,7 +73,7 @@ Một hệ thống đa Agent chạy dài hơi sẽ nhanh chóng trượt kỷ lu
 | **Thợ thi công** (`builder`) | Kỹ sư Phần mềm (*Developer*) viết tính năng, viết kiểm thử và trực tiếp sửa lỗi | Bị kẹp cứng trong giao tập phạm vi ghi của phiếu việc và nhánh cô lập; không tự duyệt, không sửa đặc tả đã khóa, không làm yếu kiểm thử. |
 | **Chẩn đoán gốc rễ** (`debugger`) | Chuyên gia Staff bắt bệnh sự cố (*chỉ khám, không trực tiếp mổ*) | Chạy phiên sạch chỉ-đọc ở bậc suy luận sâu để cô lập nguyên nhân gốc rồi bàn giao phiếu tái lập cho `builder` sửa mã sạch. |
 | **Rà soát độc lập** (`reviewer`) | Staff Reviewer / Kiểm toán viên đối kháng cả Khâu 1 & Khâu 2 | Không chỉ duyệt thay đổi mã ở Khâu 2 mà còn kiểm toán độc lập Tầm nhìn/PRD và Đặc tả SDD ở Khâu 1; luôn bị tước bỏ văn xuôi giải trình của tác giả. |
-| **Nghiệm thu thực tế** (`verifier`) | Kỹ sư QA / UAT Nghiệm thu độc lập trên sản phẩm chạy thật | Chỉ kích hoạt ở việc cỡ `L`; chạy 2 pha rõ rệt: Pha 1 bịt mắt chạy sản phẩm thật và niêm phong kết luận bằng mật mã, Pha 2 mới đối chiếu nhật ký nội bộ. |
+| **Nghiệm thu thực tế** (`verifier`) | Kỹ sư QA / UAT Nghiệm thu độc lập trên sản phẩm chạy thật | Kích hoạt bắt buộc ở việc cỡ `L` và việc cỡ `M` có thay đổi UI (`screenshot_and_log`); chạy 2 pha rõ rệt: Pha 1 bịt mắt chạy sản phẩm thật và niêm phong kết luận bằng mật mã, Pha 2 mới đối chiếu nhật ký nội bộ. |
 | **Trọng tài kháng cáo A4** (`arbitrator`) | Hội đồng Trọng tài phân xử tranh chấp phạm vi ngoại lệ | **Ngủ đông 0-token ở `A1`, `A2`, `A3`.** Chỉ thức dậy ở `A4` để phân xử duy nhất một lượt khiếu nại phạm vi từ đúng 4 nguồn đã khóa, tuyệt đối cấm vượt cổng cứng. |
 
 ---
@@ -84,7 +84,7 @@ Mỗi hồ sơ dưới đây kết hợp phần diễn giải tự nhiên dành 
 
 ### 3.1. Điều phối trưởng (`orchestrator`) — Giữ Nhịp Dây Chuyền & Kỷ Luật Hạn Mức
 
-Điều phối trưởng giữ cho toàn bộ dự án bám chặt mục tiêu gốc, tiêu chí thành công và danh sách Việc không làm của Chủ nhân. Đây là **vai trò duy nhất** được phép ủy quyền khởi chạy các phiên Agent phụ (`delegate`) và duyệt cấp thêm hạn mức tự chủ khi có bằng chứng tiến triển thật. Điều phối trưởng không bao giờ tự viết mã sản phẩm, không tự sửa cấu hình quản trị và không thể tự mở khóa cầu dao chống gian lận.
+Điều phối trưởng giữ cho toàn bộ dự án bám chặt mục tiêu gốc, tiêu chí thành công và danh sách Việc không làm của Chủ nhân. Đây là **vai trò duy nhất** được phép ủy quyền tổng quát khởi chạy mọi phiên Agent quản trị phụ (`delegate`) và duyệt cấp thêm hạn mức tự chủ khi có bằng chứng tiến triển thật *(các vai tác nghiệp `architect`, `scout`, `debugger`, `verifier` chỉ được gọi tiểu-agent bản địa chỉ-đọc `explore`/`browser` dưới 6 rào chắn móc lọc Lớp 5)*. Điều phối trưởng không bao giờ tự viết mã sản phẩm, không tự sửa cấu hình quản trị và không thể tự mở khóa cầu dao chống gian lận.
 
 <!-- 1GOV:SYNC:ROLE-FACTS:orchestrator:START -->
 - **Phân nhóm & Bậc mô hình:** Đội Điều tuyến & Phân xử Ngoại lệ · Tầng điều phối & trọng tài (cấm kế thừa) · Người điều phối dây chuyền · Bậc Suy luận chuyên sâu.
@@ -96,6 +96,7 @@ Mỗi hồ sơ dưới đây kết hợp phần diễn giải tự nhiên dành 
 - **Thẩm quyền đặc thù:** Ủy quyền gọi phiên Agent phụ, Duyệt cấp thêm hạn mức khi có tiến triển thật.
 - **Điều cấm cứng 0-token:** Cấm sửa cấu hình và tài liệu quản trị, Cấm sửa trực tiếp mã sản phẩm, Cấm tự duyệt miễn trừ hoặc tự hợp nhất nhánh, Cấm đụng vào bí mật hoặc kho trạng thái bền vững, Cấm tự mở khóa cầu dao chống gian lận, Cấm vượt cổng kiểm chứng V0-V4 hoặc Ranh Giới Đỏ.
 - **Hạn mức:** Tỷ trọng **15%** · Cấp trước **100%** · Gia hạn tự chủ tối đa **0 đợt** · Người duyệt gia hạn: Không tự gia hạn (khóa cứng theo phiên).
+- **Năng lực CLI bản địa:** Phiên phụ: `browser`, `research`, `explore` · Thẻ năng lực: `ui.verify`, `browser.native`, `browser.mcp`, `visual.audit`, `codebase.research`, `read.only`, `web.lookup`, `docs.search`.
 <!-- 1GOV:SYNC:ROLE-FACTS:orchestrator:END -->
 
 ### 3.2. Định hình & Kiến trúc (`architect`) — Từ Ý Đồ Đến Đặc Tả 3 Bước & Thăm Dò Spike
@@ -112,6 +113,7 @@ Mỗi hồ sơ dưới đây kết hợp phần diễn giải tự nhiên dành 
 - **Thẩm quyền đặc thù:** Tác nghiệp trong phạm vi được giao.
 - **Điều cấm cứng 0-token:** Cấm sửa cấu hình và tài liệu quản trị, Cấm sửa trực tiếp mã sản phẩm, Cấm đụng vào bí mật hoặc kho trạng thái bền vững, Cấm vượt cổng kiểm chứng V0-V4 hoặc Ranh Giới Đỏ.
 - **Hạn mức:** Tỷ trọng **55%** · Cấp trước **65%** · Gia hạn tự chủ tối đa **2 đợt** · Người duyệt gia hạn: `orchestrator`.
+- **Năng lực CLI bản địa:** Phiên phụ: `research`, `explore` · Thẻ năng lực: `codebase.research`, `read.only`, `web.lookup`, `docs.search`.
 - **Ngoại lệ có điều kiện theo pha:** Thăm dò Spike có hạn giờ: Chạy biên dịch & kiểm thử trong hộp cát, ghi Mã nháp thử nghiệm dùng một lần tại Nhánh nháp tạm thời có hạn giờ.
 <!-- 1GOV:SYNC:ROLE-FACTS:architect:END -->
 
@@ -129,6 +131,7 @@ Khảo sát mã nguồn là đôi mắt tốc độ cao ở đầu chặng, làm
 - **Thẩm quyền đặc thù:** Tác nghiệp trong phạm vi được giao.
 - **Điều cấm cứng 0-token:** Cấm ghi hoặc sửa bất kỳ tệp nào trong kho mã, Cấm đụng vào bí mật hoặc kho trạng thái bền vững, Cấm gọi công cụ ngoài có tác dụng phụ ghi sửa.
 - **Hạn mức:** Tỷ trọng **25%** · Cấp trước **65%** · Gia hạn tự chủ tối đa **2 đợt** · Người duyệt gia hạn: `orchestrator`.
+- **Năng lực CLI bản địa:** Phiên phụ: `research`, `explore` · Thẻ năng lực: `codebase.research`, `read.only`, `web.lookup`, `docs.search`.
 <!-- 1GOV:SYNC:ROLE-FACTS:scout:END -->
 
 ### 3.4. Thợ thi công (`builder`) — Thi Công Lát Cắt Dọc Chạy Thật & Trực Tiếp Sửa Lỗi
@@ -145,6 +148,7 @@ Thợ thi công là **vai trò duy nhất** được ghi sửa mã sản phẩm 
 - **Thẩm quyền đặc thù:** Tác nghiệp trong phạm vi được giao.
 - **Điều cấm cứng 0-token:** Cấm sửa cấu hình và tài liệu quản trị, Cấm tự sửa tài liệu đặc tả đã khóa, Cấm bỏ qua hoặc làm yếu kiểm thử đã khóa, Cấm tự duyệt miễn trừ hoặc tự hợp nhất nhánh, Cấm tự miễn chốt chặn hồi quy, Cấm đụng vào bí mật hoặc kho trạng thái bền vững.
 - **Hạn mức:** Tỷ trọng **100%** · Cấp trước **65%** · Gia hạn tự chủ tối đa **2 đợt** · Người duyệt gia hạn: `orchestrator`.
+- **Năng lực CLI bản địa:** Phiên phụ: Không mở phiên phụ bản địa · Thẻ năng lực: Không mở thẻ năng lực bản địa.
 - **Ngoại lệ có điều kiện theo pha:** Cỡ S tuần tự: mở vùng ghi Kho mã chính của dự án kèm nhãn khôi phục Git.
 <!-- 1GOV:SYNC:ROLE-FACTS:builder:END -->
 
@@ -162,6 +166,7 @@ Thợ thi công là **vai trò duy nhất** được ghi sửa mã sản phẩm 
 - **Thẩm quyền đặc thù:** Tác nghiệp trong phạm vi được giao.
 - **Điều cấm cứng 0-token:** Cấm ghi hoặc sửa bất kỳ tệp nào trong kho mã, Cấm sửa trực tiếp mã sản phẩm, Cấm bỏ qua hoặc làm yếu kiểm thử đã khóa, Cấm tự miễn chốt chặn hồi quy, Cấm tự mở khóa cầu dao chống gian lận, Cấm gọi công cụ ngoài có tác dụng phụ ghi sửa.
 - **Hạn mức:** Tỷ trọng **40%** · Cấp trước **65%** · Gia hạn tự chủ tối đa **2 đợt** · Người duyệt gia hạn: `orchestrator`.
+- **Năng lực CLI bản địa:** Phiên phụ: `research`, `explore` · Thẻ năng lực: `codebase.research`, `read.only`, `web.lookup`, `docs.search`.
 <!-- 1GOV:SYNC:ROLE-FACTS:debugger:END -->
 
 ### 3.6. Rà soát độc lập (`reviewer`) — Kiểm Toán Đối Kháng Cả Khâu 1 Đầu Nguồn Lẫn Khâu 2
@@ -180,12 +185,13 @@ Thợ thi công là **vai trò duy nhất** được ghi sửa mã sản phẩm 
 - **Thẩm quyền đặc thù:** Đề xuất miễn chốt hồi quy có lý do rõ ràng, Gắn cờ gian lận đã xác nhận để khóa cầu dao, Kiểm toán độc lập Tầm nhìn/PRD và Đặc tả đầu nguồn.
 - **Điều cấm cứng 0-token:** Cấm ghi hoặc sửa bất kỳ tệp nào trong kho mã, Cấm đọc văn xuôi giải trình của bên thi công, Cấm đọc văn xuôi giải trình của tác giả đặc tả, Cấm gọi công cụ ngoài có tác dụng phụ ghi sửa, Cấm tự mở khóa cầu dao chống gian lận.
 - **Hạn mức:** Tỷ trọng **30%** · Cấp trước **65%** · Gia hạn tự chủ tối đa **2 đợt** · Người duyệt gia hạn: `orchestrator`.
+- **Năng lực CLI bản địa:** Phiên phụ: Không mở phiên phụ bản địa · Thẻ năng lực: Không mở thẻ năng lực bản địa.
 - **Ngoại lệ có điều kiện theo pha:** Khi Chủ nhân gọi lẻ độc lập: Chỉ mở lệnh nội bộ 1gov.
 <!-- 1GOV:SYNC:ROLE-FACTS:reviewer:END -->
 
 ### 3.7. Nghiệm thu thực tế (`verifier`) — Kiểm Chứng 2 Pha Trên Sản Phẩm Chạy Thật
 
-> **Kỷ luật 2 pha trên sản phẩm chạy thật (bật ở cỡ `L`):** Nghiệm thu thực tế không chấp nhận việc "unit test xanh là coi như xong". Ở **Pha 1 (Bịt mắt & Niêm phong)**, `verifier` bị khóa đọc toàn bộ nhật ký kiểm thử và giải trình của `builder`, tự chạy sản phẩm thật theo từng kịch bản người dùng `ACC-*`, thu thập bằng chứng nhẹ đúng lĩnh vực đã che bí mật vào vùng đệm ngoài kho mã qua `1gov verify capture`, rồi để Lớp 5 niêm phong kết luận bằng mã băm SHA-256 (kèm đối chiếu ảnh kho mã bảo đảm không có sửa đổi nào). Chỉ sau khi niêm phong Pha 1 hợp lệ, **Pha 2 (So chéo)** mới mở nhật ký nội bộ để phát hiện lỗi lọt lưới và buộc khóa kiểm thử hồi quy Ratchet.
+> **Kỷ luật 2 pha trên sản phẩm chạy thật (bật bắt buộc ở cỡ `L` và cỡ `M` có UI `screenshot_and_log`):** Nghiệm thu thực tế không chấp nhận việc "unit test xanh là coi như xong". Ở **Pha 1 (Bịt mắt & Niêm phong)**, `verifier` bị khóa đọc toàn bộ nhật ký kiểm thử và giải trình của `builder`, tự chạy sản phẩm thật theo từng kịch bản người dùng `ACC-*`, thu thập bằng chứng nhẹ đúng lĩnh vực đã che bí mật vào vùng đệm ngoài kho mã qua `1gov verify capture` (hoặc trình duyệt bản địa theo brief ký HMAC), rồi để Lớp 5 niêm phong kết luận bằng mã băm SHA-256 (kèm đối chiếu ảnh kho mã bảo đảm không có sửa đổi nào). Chỉ sau khi niêm phong Pha 1 hợp lệ, **Pha 2 (So chéo)** mới mở nhật ký nội bộ để phát hiện lỗi lọt lưới và buộc khóa kiểm thử hồi quy Ratchet.
 
 <!-- 1GOV:SYNC:ROLE-FACTS:verifier:START -->
 - **Phân nhóm & Bậc mô hình:** Đội Kiểm chứng Độc lập · Nhóm gác cổng & chẩn đoán (cấm làm yếu) · Người kiểm chứng độc lập · Bậc Tiêu chuẩn cân bằng.
@@ -197,6 +203,7 @@ Thợ thi công là **vai trò duy nhất** được ghi sửa mã sản phẩm 
 - **Thẩm quyền đặc thù:** Thu thập bằng chứng chạy sản phẩm thật vào vùng đệm.
 - **Điều cấm cứng 0-token:** Cấm ghi hoặc sửa bất kỳ tệp nào trong kho mã, Cấm sửa trực tiếp mã sản phẩm, Cấm đọc nhật ký kiểm thử trước khi niêm phong Pha 1, Cấm đọc văn xuôi giải trình của bên thi công, Cấm gọi công cụ ngoài có tác dụng phụ ghi sửa.
 - **Hạn mức:** Tỷ trọng **45%** · Cấp trước **65%** · Gia hạn tự chủ tối đa **2 đợt** · Người duyệt gia hạn: `orchestrator`.
+- **Năng lực CLI bản địa:** Phiên phụ: `browser` · Thẻ năng lực: `ui.verify`, `browser.native`, `browser.mcp`, `visual.audit`.
 - **Ngoại lệ có điều kiện theo pha:** Pha 2 sau khi niêm phong hợp lệ: mở thêm phạm vi đọc Nhật ký chạy thử và kiểm thử.
 <!-- 1GOV:SYNC:ROLE-FACTS:verifier:END -->
 
@@ -214,6 +221,7 @@ Thợ thi công là **vai trò duy nhất** được ghi sửa mã sản phẩm 
 - **Thẩm quyền đặc thù:** Ra phán quyết phạm vi tạm thời cho kháng cáo A4.
 - **Điều cấm cứng 0-token:** Cấm ghi hoặc sửa bất kỳ tệp nào trong kho mã, Cấm đọc văn xuôi giải trình của bên thi công, Cấm vượt cổng kiểm chứng V0-V4 hoặc Ranh Giới Đỏ, Cấm tự mở khóa cầu dao chống gian lận, Cấm gọi công cụ ngoài có tác dụng phụ ghi sửa.
 - **Hạn mức:** Tỷ trọng **15%** · Cấp trước **100%** · Gia hạn tự chủ tối đa **0 đợt** · Người duyệt gia hạn: Không tự gia hạn (khóa cứng theo phiên).
+- **Năng lực CLI bản địa:** Phiên phụ: Không mở phiên phụ bản địa · Thẻ năng lực: Không mở thẻ năng lực bản địa.
 <!-- 1GOV:SYNC:ROLE-FACTS:arbitrator:END -->
 
 ---
@@ -297,7 +305,7 @@ Các nền tảng Code CLI khác nhau cung cấp mức độ hỗ trợ móc ch�
 Mọi thay đổi đối với hệ thống nhân sự đều được kiểm chứng khép kín không tốn một token nào thông qua `1gov roles check`, `1gov roles sync-doc --check` và `1gov gate run --rigor V0`:
 
 1. **Trục 1 — Hồ sơ lõi & Đại số ngân sách:** Đủ 8 tệp `roles/*.yaml` hợp chuẩn `role.schema.json`, không cài cứng tên mô hình thương mại, thỏa mọi bất đẳng thức phiên Khám phá (`<= 30%`), phiên Chặng cỡ `L` (`<= 87%`, cộng 1 `debugger <= 100%`), 4 chu kỳ Điều phối (`<= 20%`) và sàn `20.000` token / `5` bước.
-2. **Trục 2 — Đồng bộ 1:1 với cuốn sách này:** Kiểm tra phiên bản `2.3` trong 12 dòng đầu và khớp chính xác từng byte cho cả 10 khối `1GOV:SYNC`, đồng thời giữ nguyên 100% tự do cho văn xuôi giải thích bên ngoài.
+2. **Trục 2 — Đồng bộ 1:1 với cuốn sách này:** Kiểm tra phiên bản `2.4` trong 15 dòng đầu và khớp chính xác từng byte cho cả 10 khối `1GOV:SYNC`, đồng thời giữ nguyên 100% tự do cho văn xuôi giải thích bên ngoài.
 3. **Trục 3 — Không có bảng vai trò viết cứng & Toàn vẹn bản cài đặt:** Xác nhận bộ nạp chia sẻ `roles_data.py` không còn bảng vai trò cứng dự phòng và toàn bộ bản sao `_shared/roles/` trên các CLI đã cài khớp mã băm SHA-256 tuyệt đối dưới hàng rào toàn vẹn hạ tầng 2 tầng (`v1-runtime-integrity`).
 4. **Trục 4 — Khớp hai chiều toàn hệ sinh thái lõi:** Đủ 8 lõi tư duy `prompts/*.core.md`, hợp 8 vai phủ đúng 9 Skill lõi và 10 loại gói bàn giao, khớp 8 luồng `workflows/*.yaml`, và bảng thuật ngữ tiếng Việt phủ 100% mã lược đồ không trùng lặp.
 5. **Trục 5 — Biên dịch thử 48 cấu hình Agent (8 vai × 6 CLI):** Mọi cấu hình đều dưới trần `120` dòng, không lọt tên mô hình thương mại và tuân thủ khóa dòng lệnh đóng mặc định an toàn.

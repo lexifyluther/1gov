@@ -66,20 +66,21 @@ def decode_image_info(raw: bytes) -> Tuple[Optional[Tuple[str, int, int, bool]],
                 break
             if m in _SOF_MARKERS and sl >= 7 and pos + 7 <= n:
                 h, w = struct.unpack(">HH", raw[pos + 3 : pos + 7])
-                return (("jpeg", w, h, False), None) if (w >= 64 and h >= 64) else (None, f"VISUAL_IMAGE_TOO_SMALL: {w}x{h}")
+                degen = len(set(raw[24 : min(n, 4096)])) <= 6
+                return (("jpeg", w, h, degen), None) if (w >= 64 and h >= 64) else (None, f"VISUAL_IMAGE_TOO_SMALL: {w}x{h}")
             pos += sl
     if n >= 30 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-        ck = raw[12:16]
+        ck, degen = raw[12:16], (len(set(raw[24 : min(n, 4096)])) <= 6)
         if ck == b"VP8 " and raw[23:26] == b"\x9d\x01\x2a":
             w, h = (v & 0x3FFF for v in struct.unpack("<HH", raw[26:30]))
-            return (("webp", w, h, False), None) if (w >= 64 and h >= 64) else (None, f"VISUAL_IMAGE_TOO_SMALL: {w}x{h}")
+            return (("webp", w, h, degen), None) if (w >= 64 and h >= 64) else (None, f"VISUAL_IMAGE_TOO_SMALL: {w}x{h}")
         if ck == b"VP8L" and raw[20] == 0x2F:
             bits = struct.unpack("<I", raw[21:25])[0]
             w, h = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
-            return (("webp", w, h, False), None) if (w >= 64 and h >= 64) else (None, f"VISUAL_IMAGE_TOO_SMALL: {w}x{h}")
+            return (("webp", w, h, degen), None) if (w >= 64 and h >= 64) else (None, f"VISUAL_IMAGE_TOO_SMALL: {w}x{h}")
         if ck == b"VP8X":
             w, h = int.from_bytes(raw[24:27], "little") + 1, int.from_bytes(raw[27:30], "little") + 1
-            return (("webp", w, h, False), None) if (w >= 64 and h >= 64) else (None, f"VISUAL_IMAGE_TOO_SMALL: {w}x{h}")
+            return (("webp", w, h, degen), None) if (w >= 64 and h >= 64) else (None, f"VISUAL_IMAGE_TOO_SMALL: {w}x{h}")
     return None, "INVALID_VISUAL_IMAGE_FORMAT: unsupported or corrupt binary image"
 
 
@@ -167,7 +168,7 @@ def validate_per_acc_evidence_coverage(
         m_ent = arts.get(rel) if isinstance(arts.get(rel), Mapping) else {}
         sig = _parse_log_signals(fp) if fp.suffix.lower() in (".log", ".txt", ".out", ".err") else {}
         exit_c = m_ent.get("exit_code") if isinstance(m_ent.get("exit_code"), int) else sig.get("exit_code")
-        rec = {**ef, "acc_id": aid, "artifact_role": str(m_ent.get("artifact_role") or ef.get("kind") or "cli_output"), "channel": str(m_ent.get("channel") or "shell_capture"), "provenance_tier": str(m_ent.get("provenance_tier") or "EP-1"), "host_facts_verified": bool(m_ent.get("host_facts_verified", False)), "exit_code": exit_c}
+        rec = {**ef, "acc_id": aid, "artifact_role": str(m_ent.get("artifact_role") or ef.get("kind") or "cli_output"), "channel": str(m_ent.get("channel") or "shell_capture"), "provenance_tier": str(m_ent.get("provenance_tier") or "EP-1"), "host_facts_verified": bool(m_ent.get("host_facts_verified", False)), "exit_code": exit_c, "console_errors": int(sig.get("console_errors") or 0), "network_failures": int(sig.get("network_failures") or 0)}
         by_acc[aid].append(rec)
         ev_refs.append({"subject_id": aid, "kind": ef.get("kind", "cli_output"), "path": rel[:260], "sha256": ef["sha256"], "secret_scanned": True})
         if verdict == "pass" and exit_c is not None:
@@ -216,7 +217,8 @@ def resolve_stage2_lineage_hashes(state_dir: Path, commit_sha: str = "") -> Tupl
     sd, csha = Path(state_dir), (commit_sha or "").strip()
     v2_p, v2_h, rev_h = sd / "gates" / "v2-test-summary.json", "", ""
     if v2_p.is_file() and not v2_p.is_symlink() and isinstance(vdoc := read_json(v2_p, default=None), dict) and verify_record_hmac(vdoc, sd, sig_field="receipt_hmac")[0]:
-        if not csha or not str(vdoc.get("commit_sha") or "").strip() or str(vdoc.get("commit_sha") or "").strip() == csha:
+        v_sha = str(vdoc.get("commit_sha") or "").strip()
+        if not csha or (v_sha and v_sha == csha):
             v2_h = file_sha256(v2_p)
     hdir = sd / "handoffs"
     if hdir.is_dir() and not hdir.is_symlink():
@@ -245,6 +247,7 @@ def compile_acceptance_dossier(
     v2_test_receipt_hash: str = "", review_packet_seal_hash: str = "",
     capture_attempts_total: int = 0, capture_attempts_ingested: int = 0,
     ratchet_lineage: Sequence[Mapping[str, Any]] = (),
+    visual_audit: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     sid, rnum = validate_safe_id(stage_id, "stage_id"), max(1, int(round_num))
     rdir = Path(state_dir) / "verify" / sid / "rounds" / f"round-{rnum:03d}"
@@ -255,10 +258,15 @@ def compile_acceptance_dossier(
     eff_v2, eff_rev = (v2_test_receipt_hash or auto_v2), (review_packet_seal_hash or auto_rev)
     eff_mode = _infer_execution_mode(by_acc) if execution_mode == "auto" else execution_mode
     prov_sum = {"EP-1": 0, "EP-2": 0, "EP-3": 0}
+    va_errs: Dict[str, int] = {}
+    if isinstance(visual_audit, Mapping) and isinstance(visual_audit.get("audits"), list):
+        for ent in visual_audit["audits"]:
+            if isinstance(ent, Mapping) and (va_aid := str(ent.get("acc_id") or "").strip()):
+                va_errs[va_aid] = va_errs.get(va_aid, 0) + int(ent.get("console_errors_count") or 0) + int(ent.get("failed_network_requests_count") or 0)
     matrix: List[Dict[str, Any]] = []
     verdict = str((seal_doc.get("payload") or {}).get("verdict") or "pass")
     for aid, items in sorted(by_acc.items()):
-        chans, tiers, hashes = [], [], {}
+        chans, tiers, hashes, log_errs = [], [], {}, 0
         for it in items:
             pt = str(it.get("provenance_tier") or "EP-1")
             prov_sum[pt] = prov_sum.get(pt, 0) + 1
@@ -267,7 +275,8 @@ def compile_acceptance_dossier(
             if pt not in tiers:
                 tiers.append(pt)
             hashes[str(it.get("rel_path") or "")] = str(it.get("sha256") or "")
-        matrix.append({"acc_id": aid, "verdict": verdict, "channels": chans, "provenance_tiers": tiers, "artifact_hashes": hashes, "runtime_errors": 0})
+            log_errs += int(it.get("console_errors") or 0) + int(it.get("network_failures") or 0)
+        matrix.append({"acc_id": aid, "verdict": verdict, "channels": chans, "provenance_tiers": tiers, "artifact_hashes": hashes, "runtime_errors": max(log_errs, va_errs.get(aid, 0))})
     draft: Dict[str, Any] = {
         "schema_version": "2.4", "stage_id": sid, "round_number": rnum, "execution_mode": eff_mode,
         "phase1_seal_hash": str(seal_hash).strip().lower(), "v2_test_receipt_hash": eff_v2 or ("0" * 64),

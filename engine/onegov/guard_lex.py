@@ -8,6 +8,7 @@ from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 from onegov.display_isolation import run_guarded_argv
 from onegov.guard_flags import validate_runner_path_arg
 from onegov.guard_shell_tools import check_dev_runner_safe, check_node_dev_safe, check_python_stdlib_module_safe, extract_python_json_tool_args, require_architect_spike_cwd
+from onegov.platform_compat import strip_exe_suffix
 
 _SAFE_INLINE_ENV_VARS = frozenset({"CI", "TZ", "LANG", "LC_ALL", "LC_CTYPE", "NO_COLOR", "FORCE_COLOR", "TERM", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "DEBUG", "VERBOSE"})
 _FORBIDDEN_EXP_VARS = frozenset({"ENV", "PATH", "HOME", "IFS", "OLDPWD"})
@@ -179,7 +180,9 @@ def _read_word_token(seg: str, i: int) -> Tuple[WordToken, int]:
             break
         else:
             started = True
-            if ch in ("\\", "'", '"'):
+            if ch == "\\" and i + 1 < n and (seg[i + 1].isalnum() or seg[i + 1] in "._-"):
+                buf.append("\\")
+            elif ch in ("\\", "'", '"'):
                 saw_q_eq |= eq_idx == -1
                 esc, in_s, in_d = (ch == "\\"), (ch == "'"), (ch == '"')
             else:
@@ -296,7 +299,7 @@ def _is_probe_harness_runner(script_arg: str, runner_extra_roots: Sequence[Path]
 def extract_python_1gov_args(toks: List[str], *, include_scripts: bool = False) -> Optional[List[str]]:
     if not toks:
         return None
-    exe = Path(toks[0]).name.lower()
+    exe = strip_exe_suffix(Path(toks[0]).name.lower())
     if exe == "1gov":
         return toks[1:]
     if not _PY_EXE_RE.match(exe):

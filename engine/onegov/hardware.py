@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from onegov.platform_compat import is_windows, probe_disk_free_mb, probe_windows_ram_mb, utf8_subprocess_kwargs
+
 _PAGE_SIZE_RE = re.compile(r"page size of (\d+) bytes", re.IGNORECASE)
 _VM_LINE_RE = re.compile(r"^([^:]+):\s+(\d+)\.?$")
 _MEMINFO_RE = re.compile(r"^([A-Za-z0-9_()]+):\s+(\d+)\s*kB$")
@@ -14,13 +16,15 @@ _MEMINFO_RE = re.compile(r"^([A-Za-z0-9_()]+):\s+(\d+)\s*kB$")
 
 def _run_short(cmd: List[str]) -> str:
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0, check=False)
+        p = subprocess.run(cmd, capture_output=True, timeout=3.0, check=False, **utf8_subprocess_kwargs())
         return p.stdout if p.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""
 
 
 def _probe_ram() -> Tuple[int, int]:
+    if is_windows():
+        return probe_windows_ram_mb()
     if sys.platform == "darwin":
         tot_s = _run_short(["sysctl", "-n", "hw.memsize"]).strip()
         tot_mb = int(tot_s) // (1024 * 1024) if tot_s.isdigit() else 0
@@ -47,11 +51,7 @@ def probe_hardware(repo_root: Path) -> Dict[str, Any]:
     target = Path(repo_root).expanduser()
     while not target.exists() and target != target.parent:
         target = target.parent
-    try:
-        st = os.statvfs(str(target))
-        free_disk_mb = int((st.f_bavail * st.f_frsize) // (1024 * 1024))
-    except (OSError, AttributeError):
-        free_disk_mb = 0
+    free_disk_mb = probe_disk_free_mb(target)
     cpu_count = os.cpu_count() or 1
     try:
         load_1m = float(os.getloadavg()[0])

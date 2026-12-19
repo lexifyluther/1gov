@@ -28,6 +28,7 @@ from onegov.common import (
     run_git, state_lock, utc_now, utc_now_iso, validate_safe_id, validate_state_dir,
 )
 from onegov.display_isolation import load_debug_progress, resume_debug_progress, save_debug_progress
+from onegov.receipt_auth import verify_record_hmac
 
 SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 OWNER_HASH_FILENAME = "owner-unlock.sha256"
@@ -46,7 +47,7 @@ def load_breaker(sf: Path, task_id: str) -> Dict[str, Any]:
             raise ValueError(f"Corrupt breaker state in {sf}")
         return init_saturation_fields(data)
     return init_saturation_fields({
-        "schema_version": "2.3", "task_id": task_id, "infra_retries": 0, "tech_retries": 0,
+        "schema_version": "2.4", "task_id": task_id, "infra_retries": 0, "tech_retries": 0,
         "fraud_locked": False, "quarantine_records": [], "unlock_audit": [], "history": [],
         "updated_at_utc": utc_now_iso(),
     })
@@ -78,7 +79,7 @@ def capture_quarantine(
     atomic_write_text(sf, (git_status or "(clean or non-git)") + "\n", secret_policy="redact")
     mf = q_dir / "manifest.json"
     manifest = {
-        "schema_version": "2.3", "task_id": task_id, "error_class": "confirmed_fraud",
+        "schema_version": "2.4", "task_id": task_id, "error_class": "confirmed_fraud",
         "captured_at_utc": ts, "repo": str(Path(repo_arg).resolve()) if repo_arg else None,
         "branch": branch, "git_rev": git_rev,
         "artifacts": {"diff-stat.txt": _sha256(df.read_bytes()), "git-status.txt": _sha256(sf.read_bytes())},
@@ -273,8 +274,26 @@ def list_breakers(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     return 0, {"passed": True, "count": len(items), "fraud_locked_count": sum(1 for x in items if x.get("fraud_locked")), "breakers": items}
 
 
+def _has_valid_approved_review_seal(state_dir: Path, tid: str, seal_arg: str) -> bool:
+    if not seal_arg:
+        return False
+    sp = Path(seal_arg)
+    hdir = (state_dir / "handoffs").resolve()
+    if sp.is_symlink() or not sp.is_file() or hdir not in sp.resolve().parents:
+        return False
+    try:
+        doc = json.loads(sp.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(doc, dict) or not verify_record_hmac(doc, state_dir, sig_field="receipt_hmac")[0]:
+        return False
+    return doc.get("verdict") in ("approved", "approved_with_residual_waiver") and tid in (str(doc.get("task_id") or "").strip(), str(doc.get("stage_id") or "").strip())
+
+
 def reset_tech_retries(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     tid, state_dir = validate_safe_id(args.task_id, "task_id"), Path(args.state_dir).resolve()
+    if is_agent_session() and not _has_valid_approved_review_seal(state_dir, tid, str(getattr(args, "approved_review_seal", "") or "").strip()):
+        return 1, {"task_id": tid, "reset_tech": False, "error": "AGENT_BREAKER_RESET_FORBIDDEN: only Owner or HMAC-verified approved review may run 'breaker reset-tech' (LAW-15.2)"}
     if serr := validate_state_dir(state_dir):
         return 1, {"task_id": tid, "reset_tech": False, "error": serr}
     clear_infra, mark_resolved = bool(getattr(args, "clear_infra", False)), bool(getattr(args, "mark_resolved", False))
@@ -331,7 +350,7 @@ def main() -> int:
         "set-owner-unlock-token": (("--state-dir", {"required": True}), ("--owner-token", {"required": True}), jf),
         "reset": (("--state-dir", {"required": True}), ("--task-id", {"required": True}), ("--reason", {"default": ""}), jf),
         "list": (("--state-dir", {"required": True}), jf),
-        "reset-tech": (("--state-dir", {"required": True}), ("--task-id", {"required": True}), ("--clear-infra", {"action": "store_true"}), ("--mark-resolved", {"action": "store_true"}), jf),
+        "reset-tech": (("--state-dir", {"required": True}), ("--task-id", {"required": True}), ("--clear-infra", {"action": "store_true"}), ("--mark-resolved", {"action": "store_true"}), ("--approved-review-seal", {"default": ""}), jf),
         "resume": (("--state-dir", {"required": True}), ("--task-id", {"required": True}), ("--repo", {"default": None}), ("--handoff-id", {"default": ""}), jf),
     }
     for name, fls in specs.items():

@@ -5,10 +5,12 @@ import hashlib
 import hmac
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from onegov.common import atomic_write_json, file_sha256, normalize_spec_key, path_is_within, read_text_with_bom, state_lock, utc_now_iso, validate_safe_id
+from onegov.common import atomic_write_json, file_sha256, is_protected_governance_rel, normalize_spec_key, path_is_within, read_json, read_text_with_bom, redact_secrets, state_lock, utc_now_iso, validate_safe_id
+from onegov.platform_compat import is_path_within_case_aware
 from onegov.receipt_auth import sign_record
 from onegov.roles_data import load_policy_docs_safe
 from onegov.state import load_stage1_spec_approval
@@ -110,7 +112,14 @@ def _resolve_target_spec_doc(repo: Path, policy: Dict[str, Any], app: Optional[M
         p = Path(str(doc_override).strip())
         return p if p.is_absolute() else (repo / p)
     if fmt == "speckit":
-        cands = sorted((repo / ".specify" / "specs").glob("*/tasks.md")) if (repo / ".specify" / "specs").is_dir() else []
+        fmeta = read_json(repo / ".specify" / "feature.json", default=None)
+        if isinstance(fmeta, dict):
+            fdir_s = str(fmeta.get("feature_directory") or fmeta.get("feature_dir") or "").strip()
+            if fdir_s:
+                cand = (Path(fdir_s) if Path(fdir_s).is_absolute() else (repo / fdir_s)) / "tasks.md"
+                if cand.is_file() and not cand.is_symlink():
+                    return cand
+        cands = sorted((repo / "specs").glob("*/tasks.md")) if (repo / "specs").is_dir() else []
         if cands:
             return cands[0]
     if isinstance(app, Mapping) and str(app.get("primary_tasks_path") or "").strip():
@@ -149,43 +158,62 @@ def _format_append_block(gaps: Sequence[Mapping[str, Any]], round_num: int, fmt:
     return "\n".join(lines), tids
 
 
+def _atomic_write_bytes_exact(doc_p: Path, payload: bytes) -> None:
+    tmp_p = doc_p.parent / f".{doc_p.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with tmp_p.open("wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_p, doc_p)
+    except Exception:
+        tmp_p.unlink(missing_ok=True)
+        raise
+
+
 def _verify_and_append_prefix_locked(
-    repo: Path, state_dir: Path, doc_p: Path, app: Optional[Dict[str, Any]], gaps: Sequence[Mapping[str, Any]],
-    next_round: int, fmt: str,
+    repo: Path, state_dir: Path, doc_p: Path, gaps: Sequence[Mapping[str, Any]],
+    max_rounds: int, fmt: str,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     if doc_p.is_symlink() or not doc_p.is_file():
         return None, f"CONVERGE_SPEC_DOC_MISSING: '{doc_p}' not found or symlink"
-    orig_bytes = doc_p.read_bytes()
-    spec_key = normalize_spec_key(doc_p, repo)
-    prefix_sha, prefix_len = hashlib.sha256(orig_bytes).hexdigest(), len(orig_bytes)
-    if isinstance(app, dict) and app.get("status") == "approved":
-        p_shas = app.get("stage1_prefix_sha256") if isinstance(app.get("stage1_prefix_sha256"), dict) else {}
-        p_lens = app.get("stage1_prefix_byte_len") if isinstance(app.get("stage1_prefix_byte_len"), dict) else {}
-        if spec_key in p_shas and spec_key in p_lens:
-            exp_psha, exp_plen = str(p_shas[spec_key]).strip().lower(), int(p_lens[spec_key])
-            if len(orig_bytes) < exp_plen or not hmac.compare_digest(hashlib.sha256(orig_bytes[:exp_plen]).hexdigest(), exp_psha):
-                return None, f"STAGE1_PREFIX_TAMPERED: locked Stage 1 prefix of '{doc_p.name}' was modified"
-            prefix_sha, prefix_len = exp_psha, exp_plen
-        elif isinstance(sf := app.get("spec_files_sha256"), dict) and spec_key in sf:
-            exp_full = str(sf[spec_key]).strip().lower()
-            if not hmac.compare_digest(hashlib.sha256(orig_bytes).hexdigest(), exp_full):
-                return None, f"STAGE1_PREFIX_TAMPERED: approved spec '{doc_p.name}' drifted before convergence"
-            prefix_sha, prefix_len = exp_full, len(orig_bytes)
-    block, appended_ids = _format_append_block(gaps, next_round, fmt, orig_bytes.decode("utf-8", errors="replace"))
-    new_bytes = orig_bytes + block.encode("utf-8")
-    if not hmac.compare_digest(hashlib.sha256(new_bytes[:prefix_len]).hexdigest(), prefix_sha):
-        return None, "STAGE1_PREFIX_TAMPERED: append operation failed prefix invariance check"
-    tmp_p = doc_p.with_suffix(doc_p.suffix + ".tmp")
-    tmp_p.write_bytes(new_bytes)
-    os.replace(tmp_p, doc_p)
-    new_full_sha = file_sha256(doc_p)
-    if isinstance(app, dict) and app.get("status") == "approved":
-        with state_lock(state_dir, "stage1-spec-approval"):
+    with state_lock(state_dir, "stage1-spec-approval"):
+        app = load_stage1_spec_approval(state_dir)
+        if isinstance(app, dict) and app.get("status") == "tampered":
+            return None, str(app.get("error") or "STAGE1_SPEC_APPROVAL_HMAC_INVALID")
+        cur_round = int((app or {}).get("convergence_round") or 0)
+        if cur_round >= max_rounds:
+            return None, f"CONVERGENCE_ROUND_CAP_EXCEEDED: round {cur_round} reached max_convergence_rounds={max_rounds}; Owner escalation required"
+        next_round = cur_round + 1
+        orig_bytes = doc_p.read_bytes()
+        spec_key = normalize_spec_key(doc_p, repo)
+        prefix_sha, prefix_len = hashlib.sha256(orig_bytes).hexdigest(), len(orig_bytes)
+        if isinstance(app, dict) and app.get("status") == "approved":
+            p_shas = app.get("stage1_prefix_sha256") if isinstance(app.get("stage1_prefix_sha256"), dict) else {}
+            p_lens = app.get("stage1_prefix_byte_len") if isinstance(app.get("stage1_prefix_byte_len"), dict) else {}
+            if spec_key in p_shas and spec_key in p_lens:
+                exp_psha, exp_plen = str(p_shas[spec_key]).strip().lower(), int(p_lens[spec_key])
+                if len(orig_bytes) < exp_plen or not hmac.compare_digest(hashlib.sha256(orig_bytes[:exp_plen]).hexdigest(), exp_psha):
+                    return None, f"STAGE1_PREFIX_TAMPERED: locked Stage 1 prefix of '{doc_p.name}' was modified"
+                prefix_sha, prefix_len = exp_psha, exp_plen
+            elif isinstance(sf := app.get("spec_files_sha256"), dict) and spec_key in sf:
+                exp_full = str(sf[spec_key]).strip().lower()
+                if not hmac.compare_digest(hashlib.sha256(orig_bytes).hexdigest(), exp_full):
+                    return None, f"STAGE1_PREFIX_TAMPERED: approved spec '{doc_p.name}' drifted before convergence"
+                prefix_sha, prefix_len = exp_full, len(orig_bytes)
+        block, appended_ids = _format_append_block(gaps, next_round, fmt, orig_bytes.decode("utf-8", errors="replace"))
+        if redact_secrets(block)[1]:
+            return None, "SECRET_LEAK_BLOCKED: secret detected in convergence append block"
+        new_bytes = orig_bytes + block.encode("utf-8")
+        if not hmac.compare_digest(hashlib.sha256(new_bytes[:prefix_len]).hexdigest(), prefix_sha):
+            return None, "STAGE1_PREFIX_TAMPERED: append operation failed prefix invariance check"
+        _atomic_write_bytes_exact(doc_p, new_bytes)
+        new_full_sha = file_sha256(doc_p)
+        if isinstance(app, dict) and app.get("status") == "approved":
             upd = {k: v for k, v in app.items() if k not in ("hmac_signed", "receipt_hmac")}
             sf_map = dict(upd.get("spec_files_sha256") or {})
             sf_map[spec_key] = new_full_sha
-            ps_map = dict(upd.get("stage1_prefix_sha256") or {})
-            pl_map = dict(upd.get("stage1_prefix_byte_len") or {})
+            ps_map, pl_map = dict(upd.get("stage1_prefix_sha256") or {}), dict(upd.get("stage1_prefix_byte_len") or {})
             ps_map.setdefault(spec_key, prefix_sha)
             pl_map.setdefault(spec_key, prefix_len)
             upd.update({
@@ -196,7 +224,7 @@ def _verify_and_append_prefix_locked(
             if normalize_spec_key(Path(str(upd.get("spec_doc_path") or "")), repo) == spec_key:
                 upd["spec_doc_sha256"] = new_full_sha
             atomic_write_json(state_dir / "stage1_spec_approval.json", {**upd, "hmac_signed": True, "receipt_hmac": sign_record(upd, state_dir)}, secret_policy="redact")
-    return {"appended_task_ids": appended_ids, "bytes_modified": len(new_bytes) - len(orig_bytes), "stage1_prefix_sha256": prefix_sha, "stage1_prefix_byte_len": prefix_len, "updated_full_sha256": new_full_sha}, None
+    return {"appended_task_ids": appended_ids, "bytes_modified": len(new_bytes) - len(orig_bytes), "stage1_prefix_sha256": prefix_sha, "stage1_prefix_byte_len": prefix_len, "updated_full_sha256": new_full_sha, "convergence_round": next_round}, None
 
 
 def assess_convergence(
@@ -208,6 +236,10 @@ def assess_convergence(
     if isinstance(app, dict) and app.get("status") == "tampered":
         return {"passed": False, "error": app.get("error") or "STAGE1_SPEC_APPROVAL_HMAC_INVALID", "stage_id": sid}
     doc_p = _resolve_target_spec_doc(repo, policy, app, fmt, doc_override)
+    if doc_p.is_symlink() or not is_path_within_case_aware(doc_p, repo):
+        return {"passed": False, "error": f"CONVERGE_SPEC_DOC_OUTSIDE_REPO: '{doc_p}' must be a regular file inside repo", "stage_id": sid}
+    if is_protected_governance_rel(normalize_spec_key(doc_p, repo)):
+        return {"passed": False, "error": f"CONVERGE_PROTECTED_PATH_FORBIDDEN: '{doc_p}' is a protected governance file", "stage_id": sid}
     spec_text = read_text_with_bom(doc_p) if doc_p.is_file() else ""
     cur_round = int((app or {}).get("convergence_round") or 0)
     max_rounds = int((policy.get("autonomy") or {}).get("max_convergence_rounds", 2))
@@ -222,19 +254,21 @@ def assess_convergence(
         if k not in seen_k:
             seen_k.add(k)
             merged.append(g)
-    outcome = "converged" if not merged else ("gaps_appended" if apply_append else "gaps_found")
+    conv_out = "converged" if not merged else ("round_cap_exceeded" if cur_round >= max_rounds else "tasks_appended")
+    outcome = "converged" if not merged else ("tasks_appended" if apply_append else "gaps_found")
     res: Dict[str, Any] = {
         "passed": True, "stage_id": sid, "doc_path": str(doc_p), "format": fmt,
         "convergence_round": cur_round, "max_convergence_rounds": max_rounds,
-        "outcome": outcome, "gaps": merged, "appended_task_ids": [], "bytes_modified": 0,
+        "outcome": outcome, "convergence_outcome": conv_out, "gaps": merged, "appended_task_ids": [], "bytes_modified": 0,
     }
     if merged and apply_append:
         if cur_round >= max_rounds:
-            return {**res, "passed": False, "outcome": "round_cap_exceeded", "error": f"CONVERGENCE_ROUND_CAP_EXCEEDED: round {cur_round} reached max_convergence_rounds={max_rounds}; Owner escalation required"}
-        app_res, aerr = _verify_and_append_prefix_locked(repo, state_dir, doc_p, app, merged, cur_round + 1, fmt)
+            return {**res, "passed": False, "outcome": "round_cap_exceeded", "convergence_outcome": "round_cap_exceeded", "error": f"CONVERGENCE_ROUND_CAP_EXCEEDED: round {cur_round} reached max_convergence_rounds={max_rounds}; Owner escalation required"}
+        app_res, aerr = _verify_and_append_prefix_locked(repo, state_dir, doc_p, merged, max_rounds, fmt)
         if aerr or app_res is None:
-            return {**res, "passed": False, "outcome": "error", "error": aerr or "CONVERGE_APPEND_FAILED"}
-        res.update({**app_res, "convergence_round": cur_round + 1})
+            is_cap = bool(aerr and "CONVERGENCE_ROUND_CAP_EXCEEDED" in aerr)
+            return {**res, "passed": False, "outcome": "round_cap_exceeded" if is_cap else "error", "convergence_outcome": "round_cap_exceeded" if is_cap else conv_out, "error": aerr or "CONVERGE_APPEND_FAILED"}
+        res.update(app_res)
     pkt_p = Path(state_dir) / "handoffs" / f"converge_assessment.{sid}.json"
     if not pkt_p.parent.is_symlink() and not pkt_p.is_symlink():
         pkt = {**res, "recorded_at_utc": utc_now_iso()}

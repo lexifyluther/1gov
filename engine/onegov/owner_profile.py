@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from onegov.budget import release_task_budget
 from onegov.common import atomic_write_json, collect_state_holds, is_agent_session, normalize_spec_key, read_json, redact_secrets, run_git, state_lock, utc_now, utc_now_iso, validate_safe_id, validate_state_dir, worktree_is_held
+from onegov.platform_compat import is_path_within_case_aware, safe_home_dir
 from onegov.roles_data import load_policy_docs_safe
 from onegov.roles_flow import load_stage1_spec_approval
 from onegov.router import load_workflow_state
@@ -47,7 +48,7 @@ _STAGE_TEXT: Dict[str, Dict[str, Tuple[str, str, str, str]]] = {
 }
 
 def global_profile_path(home: Optional[Path] = None) -> Path:
-    return (Path(home).expanduser() if home is not None else Path.home()) / ".local" / "state" / "1gov" / "global" / "owner_profile.json"
+    return (Path(home).expanduser() if home is not None else safe_home_dir()) / ".local" / "state" / "1gov" / "global" / "owner_profile.json"
 
 def _safe_read_dict(path: Path) -> Optional[Dict[str, Any]]:
     if not path.is_file() or path.is_symlink():
@@ -71,7 +72,7 @@ def _apply_profile_doc(dst: Dict[str, Any], src: Dict[str, Any]) -> bool:
 
 def load_owner_profile(state_dir: Optional[Path] = None, *, home: Optional[Path] = None) -> Dict[str, Any]:
     g_path = global_profile_path(home=home)
-    profile: Dict[str, Any] = {"schema_version": "2.3", "persona": "dev", "language": "auto", "explain_terms": False, "configured": False, "source": "default", "updated_at_utc": None, "profile_path": str(g_path)}
+    profile: Dict[str, Any] = {"schema_version": "2.4", "persona": "dev", "language": "auto", "explain_terms": False, "configured": False, "source": "default", "updated_at_utc": None, "profile_path": str(g_path)}
     for src_name, path in (("global", g_path), *( (("repo", Path(state_dir) / "owner_profile.json"),) if state_dir is not None else () )):
         if (doc := _safe_read_dict(path)) is not None and _apply_profile_doc(profile, doc):
             profile.update({"configured": True, "source": src_name, "profile_path": str(path)})
@@ -92,7 +93,7 @@ def save_owner_profile(persona: str, language: str = "auto", explain_terms: Opti
         target = Path(state_dir) / "owner_profile.json"
     else:
         target = global_profile_path(home=home)
-    doc = {"schema_version": "2.3", "persona": p_val, "language": l_val, "explain_terms": bool((p_val != "dev") if explain_terms is None else explain_terms), "updated_at_utc": utc_now_iso()}
+    doc = {"schema_version": "2.4", "persona": p_val, "language": l_val, "explain_terms": bool((p_val != "dev") if explain_terms is None else explain_terms), "updated_at_utc": utc_now_iso()}
     with state_lock(target.parent, "owner_profile"):
         atomic_write_json(target, doc, secret_policy="reject")
     return target, doc
@@ -107,7 +108,7 @@ def _resolve_language(lang: str, *, _plist_path: Optional[Path] = None) -> str:
                 return "vi"
             if head not in _POSIX_GENERIC_LOCALES:
                 return "en"
-    pp = _plist_path if _plist_path is not None else (Path.home() / "Library" / "Preferences" / ".GlobalPreferences.plist")
+    pp = _plist_path if _plist_path is not None else (safe_home_dir() / "Library" / "Preferences" / ".GlobalPreferences.plist")
     if sys.platform != "darwin" or not pp.is_file() or pp.is_symlink():
         return "en"
     try:
@@ -174,7 +175,7 @@ def _collect_doc_links(repo: Path, policy: Dict[str, Any], app: Optional[Dict[st
     docs_dir, arch_real = repo / "docs", os.path.realpath(str(repo / docs_cfg["archive_dir"]))
     if docs_dir.is_dir():
         for pat in ("*.md", "*/*.md"):
-            cands.extend(fp for fp in sorted(docs_dir.glob(pat)) if not os.path.realpath(str(fp)).startswith(arch_real + os.sep))
+            cands.extend(fp for fp in sorted(docs_dir.glob(pat)) if not is_path_within_case_aware(fp, Path(arch_real)))
     seen, links = set(), []
     for cand in cands:
         if cand.is_file() and not cand.is_symlink() and str(real := Path(os.path.realpath(str(cand)))) not in seen:
@@ -281,7 +282,7 @@ def build_status_report(repo: Path, policy: Dict[str, Any], state_dir: Path, *, 
     breakers, app_d = _collect_breakers(sd_p), (app if isinstance(app, dict) else {})
     spec_app = {"status": str(app_d.get("status") or "not_started"), "stage_id": app_d.get("stage_id"), "approved_files_count": len(app_d.get("spec_files_sha256") or {}), "pending_files_count": len(app_d.get("pending_spec_files") or []), "has_visual_acc": bool(app_d.get("has_visual_acc", False)), "visual_acc_ids": list(app_d.get("visual_acc_ids") or [])}
     return {
-        "schema_version": "2.3", "repo": str(repo_p), "repo_name": repo_p.name, "state_dir": str(sd_p),
+        "schema_version": "2.4", "repo": str(repo_p), "repo_name": repo_p.name, "state_dir": str(sd_p),
         "autonomy_mode": str((policy.get("autonomy") or {}).get("mode") or "A2").strip().upper(),
         "tier": tier or "M", "completed": completed, "debug_active": debug_active,
         "profile": profile, "effective_language": eff_lang, "stages": stages,

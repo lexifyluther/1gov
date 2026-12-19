@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import re
+import stat
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -14,12 +17,54 @@ from onegov.targets import (
     PROTECTED_FILES, PROTECTED_PREFIXES, is_protected_governance_ancestor, is_protected_governance_rel,
 )
 
+_FILE_DIGEST = getattr(hashlib, "file_digest", None)
 _MANAGED_CLI_EXCLUDES = ALL_SCOPED_CLI_EXCLUDES | ALL_LEGACY_CLI_EXCLUDES
 _SAFE_EXCLUDE_LINES = _MANAGED_CLI_EXCLUDES | frozenset({".DS_Store", "Thumbs.db", ".idea/", ".vscode/", "*.swp", "*.swo", "*~"})
 _UNEXPECTED_HOOK_CODES: Dict[str, str] = {
     "pre-commit.user-backup": "UNEXPECTED_PRE_COMMIT_BACKUP_INJECTED",
     "pre-push.user-backup": "UNEXPECTED_PRE_PUSH_BACKUP_INJECTED",
 }
+_SIMPLE_SECT_RE = re.compile(r"\A\[([A-Za-z0-9-]+)(?:\s+\"([A-Za-z0-9._/-]+)\")?\]\Z")
+_SIMPLE_KV_RE = re.compile(r"\A([A-Za-z][A-Za-z0-9-]*)\s*=\s*([^\";#\\]*)\Z")
+
+
+def _try_parse_clean_git_config(cfg_path: Path) -> Optional[List[Tuple[str, str]]]:
+    if cfg_path.is_symlink() or not cfg_path.is_file():
+        return None
+    try:
+        raw = cfg_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if "include" in raw.lower():
+        return None
+    sect, out = "", []
+    for ln in raw.splitlines():
+        s = ln.strip()
+        if not s or s[0] in ("#", ";"):
+            continue
+        if sm := _SIMPLE_SECT_RE.match(s):
+            sect = f"{sm.group(1).lower()}.{sm.group(2)}" if sm.group(2) else sm.group(1).lower()
+            continue
+        km = _SIMPLE_KV_RE.match(s)
+        if not sect or km is None:
+            return None
+        out.append((f"{sect}.{km.group(1).lower()}", km.group(2).strip()))
+    return out
+
+
+def _verified_file_sha256(path: Optional[Path], *, allow_symlink: bool = False) -> Optional[str]:
+    if path is None:
+        return None
+    try:
+        st = os.stat(path) if allow_symlink else os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        if _FILE_DIGEST is not None:
+            with path.open("rb") as fh:
+                return _FILE_DIGEST(fh, "sha256").hexdigest()
+        return file_sha256(path)
+    except OSError:
+        return None
 
 
 def _exclude_overlaps_protected(pattern: str) -> bool:
@@ -58,7 +103,7 @@ def _verify_git_hooks(doc: Dict[str, Any], main_root: Path, common_git: Optional
         violations.append(f"{code}: unexpected git hook '{name}' injected after bind (LAW-13.1)")
     for name, sha in exp_hooks.items():
         hp = cur_hooks.get(name)
-        if hp is None or hp.is_symlink() or not hp.is_file() or file_sha256(hp) != sha:
+        if not isinstance(sha, str) or not sha or _verified_file_sha256(hp) != sha:
             violations.append(f"RUNTIME_INTEGRITY_TAMPER_DETECTED: git hook tampered/missing '{name}' (LAW-13.1)")
 
 
@@ -67,8 +112,10 @@ def _verify_tier_a(doc: Dict[str, Any], main_root: Path, common_git: Optional[Pa
         p = Path(p_str)
         if not isinstance(meta, dict):
             violations.append(f"RUNTIME_INTEGRITY_TAMPER_DETECTED: malformed Tier A record '{p_str}' (LAW-13.1)")
-        elif (not meta.get("allow_symlink") and p.is_symlink()) or not p.is_file() or file_sha256(p) != meta.get("sha256"):
-            violations.append(f"RUNTIME_INTEGRITY_TAMPER_DETECTED: Tier A file tampered/missing '{p_str}' (LAW-13.1)")
+        else:
+            exp_sha = meta.get("sha256")
+            if not isinstance(exp_sha, str) or not exp_sha or _verified_file_sha256(p, allow_symlink=bool(meta.get("allow_symlink"))) != exp_sha:
+                violations.append(f"RUNTIME_INTEGRITY_TAMPER_DETECTED: Tier A file tampered/missing '{p_str}' (LAW-13.1)")
     for sdir_str, exp_map in (doc.get("shared_dirs") or {}).items():
         sp = Path(sdir_str)
         if sp.is_symlink() or not sp.is_dir() or not isinstance(exp_map, dict):
@@ -80,7 +127,7 @@ def _verify_tier_a(doc: Dict[str, Any], main_root: Path, common_git: Optional[Pa
             continue
         for fn, sha in exp_map.items():
             fp = cur_files[fn]
-            if fp.is_symlink() or not fp.is_file() or file_sha256(fp) != sha:
+            if not isinstance(sha, str) or not sha or _verified_file_sha256(fp) != sha:
                 violations.append(f"RUNTIME_INTEGRITY_TAMPER_DETECTED: shared file tampered '{fp}' (LAW-13.1)")
     _verify_git_hooks(doc, main_root, common_git, violations)
 
@@ -102,15 +149,38 @@ def _scan_gitattributes_file(fp: Path, label: str, violations: List[str]) -> Non
                 break
 
 
+def _find_gitattributes_on_disk(root: Path) -> List[Tuple[Path, str]]:
+    found: List[Tuple[Path, str]] = []
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for ent in entries:
+            nl = ent.name.lower()
+            if nl == ".git":
+                continue
+            p = Path(ent.path)
+            if nl == ".gitattributes":
+                try:
+                    rel = p.relative_to(root).as_posix()
+                except ValueError:
+                    rel = ent.name
+                found.append((p, rel))
+            elif ent.is_dir(follow_symlinks=False) and not getattr(os.path, "isjunction", lambda _x: False)(ent.path):
+                stack.append(p)
+    return found
+
+
 def _verify_git_attributes(roots: Sequence[Path], common_git: Path, violations: List[str]) -> None:
     _scan_gitattributes_file(common_git / "info" / "attributes", ".git/info/attributes", violations)
     seen: Set[str] = set()
     for root in dict.fromkeys(roots):
-        ls = run_git(root, ["ls-files", "--cached", "--others", "-z", "--", ":(icase).gitattributes", ":(icase)**/.gitattributes"])
-        if ls.returncode != 0:
-            continue
-        for rel in (ls.stdout or "").split("\x00"):
-            if rel and (key := os.path.normpath(str(fp := root / rel))) not in seen:
+        for fp, rel in _find_gitattributes_on_disk(root):
+            if (key := os.path.normpath(str(fp))) not in seen:
                 seen.add(key)
                 _scan_gitattributes_file(fp, rel, violations)
 
@@ -123,19 +193,24 @@ def _verify_git_tier_b(doc: Dict[str, Any], main_root: Path, repo_real: Path, co
     if (common_git / "info").is_symlink() or (common_git / "info" / "exclude").is_symlink():
         violations.append("GIT_EXCLUDE_HIDING_FILES_TAMPER: .git/info/exclude cannot be a symlink (LAW-13.1)")
     is_global, allowed_hp = (doc.get("scope") == "global"), doc.get("allowed_hooks_path")
-    cfg_calls: List[Tuple[str, List[str]]] = [("local", ["config", "--file", str(common_git / "config"), "--no-includes", "--list", "--null"])]
+    cfg_targets: List[Tuple[str, Path]] = [("local", common_git / "config")]
     wt_cfgs = [common_git / "config.worktree"] + (sorted((common_git / "worktrees").glob("*/config.worktree")) if (common_git / "worktrees").is_dir() else [])
-    cfg_calls.extend((str(cw), ["config", "--file", str(cw), "--no-includes", "--list", "--null"]) for cw in wt_cfgs if cw.is_file())
-    for label, gargs in cfg_calls:
-        proc = run_git(main_root, gargs)
-        if proc.returncode != 0:
-            violations.append(f"GIT_CONFIG_DANGEROUS_KEY_TAMPER: failed reading git config ({label}) (LAW-13.1)")
-            continue
-        for item in (proc.stdout or "").split("\x00"):
-            if item:
-                k_name, _, k_val = item.partition("\n")
-                if _is_dangerous_git_key(k_name, k_val, main_root=main_root, allowed_hp=allowed_hp, is_global=is_global):
-                    violations.append(f"GIT_CONFIG_DANGEROUS_KEY_TAMPER: dangerous git config key '{k_name}' in {label} (LAW-13.1)")
+    for cw in wt_cfgs:
+        if cw.is_symlink():
+            violations.append(f"GIT_CONFIG_DANGEROUS_KEY_TAMPER: '{cw}' cannot be a symlink (LAW-13.1)")
+        elif cw.is_file():
+            cfg_targets.append((str(cw), cw))
+    for label, cfg_p in cfg_targets:
+        kvs = _try_parse_clean_git_config(cfg_p)
+        if kvs is None:
+            proc = run_git(main_root, ["config", "--file", str(cfg_p), "--no-includes", "--list", "--null"])
+            if proc.returncode != 0:
+                violations.append(f"GIT_CONFIG_DANGEROUS_KEY_TAMPER: failed reading git config ({label}) (LAW-13.1)")
+                continue
+            kvs = [(k, v) for item in (proc.stdout or "").split("\x00") if item for k, _, v in (item.partition("\n"),)]
+        for k_name, k_val in kvs:
+            if _is_dangerous_git_key(k_name, k_val, main_root=main_root, allowed_hp=allowed_hp, is_global=is_global):
+                violations.append(f"GIT_CONFIG_DANGEROUS_KEY_TAMPER: dangerous git config key '{k_name}' in {label} (LAW-13.1)")
     _, eff_hp, _ = resolve_git_hooks_dir(main_root)
     if eff_hp and not _is_safe_repo_hooks_path(eff_hp, main_root, allowed_hp, is_global):
         violations.append(f"GIT_CONFIG_DANGEROUS_KEY_TAMPER: dangerous effective git config key 'core.hooksPath' ('{eff_hp}') (LAW-13.1)")

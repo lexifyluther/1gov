@@ -9,10 +9,10 @@ from onegov.router_receipts import verify_backing_receipt
 from onegov.state import state_lock
 from onegov.yamlish import load_yaml_file
 
-_DEFAULT_PASS_OUTCOMES = frozenset({"pass", "approved", "approved_with_residual_waiver", "done", "ok"})
+_DEFAULT_PASS_OUTCOMES = frozenset({"pass", "approved", "approved_with_residual_waiver", "done", "ok", "overturned_temporary"})
 _DEFAULT_FAIL_OUTCOMES = frozenset({
     "fail", "failed", "error", "blocked", "rejected", "rejected_technical", "escaped_defects",
-    "paused_checkpoint", "blocked_inbox", "quarantined_fraud", "confirmed_fraud", "appealed", "overturned_temporary",
+    "paused_checkpoint", "blocked_inbox", "quarantined_fraud", "confirmed_fraud", "appealed",
 })
 _REVIEW_ESCALATION_OUTCOMES = frozenset({"ask_owner", "route_to_inbox", "pause_checkpoint"})
 
@@ -246,7 +246,7 @@ def route_workflow_outcome(
         eff_tid = req_tid or (str(prev_l.get("active_task_id") or "").strip() or None if same_wf else None)
         eff_sid = req_sid or (str(prev_l.get("active_stage_id") or "").strip() or None if same_wf else None)
         record = {
-            "schema_version": "2.3", "workflow_id": check["workflow_id"],
+            "schema_version": "2.4", "workflow_id": check["workflow_id"],
             "previous_step_id": check["step_id"], "outcome": check["outcome"],
             "next_target": check["next_target"], "target_kind": check["target_kind"],
             "routing_source": check["routing_source"], "transition_kind": check["transition_kind"],

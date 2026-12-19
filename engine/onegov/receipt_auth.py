@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import hashlib
 import hmac
@@ -10,12 +11,9 @@ import secrets
 import subprocess
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
-try:
-    import fcntl as _fcntl
-except ImportError:  # pragma: no cover
-    _fcntl = None  # type: ignore[assignment]
+from onegov.platform_compat import binary_open_flags, devnull_path, lock_file_exclusive, unlock_file
 
 HMAC_KEY_FILENAME = ".hmac_key"
 SEAL_SIGNING_KEY_ENV = "ONEGOV_SEAL_SIGNING_KEY"
@@ -30,9 +28,10 @@ _GIT_DANGEROUS_ENV_KEYS: Tuple[str, ...] = (
     "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
     "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND",
 )
+_DEVNULL = devnull_path()
 _GIT_SAFE_CONFIG_FLAGS: Tuple[str, ...] = (
     "--no-pager", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "core.pager=cat",
-    "-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null", "-c", "core.attributesFile=/dev/null",
+    "-c", f"core.hooksPath={_DEVNULL}", "-c", f"core.excludesFile={_DEVNULL}", "-c", f"core.attributesFile={_DEVNULL}",
     "-c", "protocol.ext.allow=never", "-c", "color.ui=false", "-c", "color.diff=false", "-c", "color.status=false",
     "-c", "diff.relative=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
     "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/",
@@ -55,15 +54,12 @@ def _key_lock(state_dir: Path) -> Iterator[None]:
     with _KEY_LOCK_GUARD:
         tlock = _KEY_LOCKS.setdefault(os.path.realpath(str(lp)), threading.RLock())
     with tlock:
-        fd = os.open(str(lp), os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(str(lp), os.O_CREAT | os.O_RDWR | binary_open_flags(), 0o600)
         try:
-            if _fcntl is not None:
-                _fcntl.flock(fd, _fcntl.LOCK_EX)
+            lock_file_exclusive(fd)
             yield
         finally:
-            if _fcntl is not None:
-                with contextlib.suppress(OSError):
-                    _fcntl.flock(fd, _fcntl.LOCK_UN)
+            unlock_file(fd)
             os.close(fd)
 
 def _env_override_key() -> Optional[bytes]:
@@ -99,7 +95,7 @@ def ensure_hmac_key(state_dir: Path) -> bytes:
         key_hex = secrets.token_hex(32)
         payload = (key_hex + "\n").encode("ascii")
         try:
-            fd = os.open(str(kp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = os.open(str(kp), os.O_CREAT | os.O_EXCL | os.O_WRONLY | binary_open_flags(), 0o600)
         except FileExistsError:
             if kp.is_symlink():
                 raise ValueError(f"HMAC_KEY_SYMLINK_FORBIDDEN: '{kp}' cannot be a symlink")
@@ -169,13 +165,16 @@ def verify_capsule_hmac(cap: Dict[str, Any], state_dir: Path) -> Tuple[bool, Opt
 
 def _run_git_raw(repo: Path, args: Sequence[str], *, text: bool = True, timeout: int = 30) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k not in _GIT_DANGEROUS_ENV_KEYS and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
-    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"})
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
     eff_args = [args[0], "--no-ext-diff", "--no-textconv", *args[1:]] if (args and args[0] in ("diff", "show", "log")) else list(args)
-    return subprocess.run(
-        ["git", "-C", str(repo), *_GIT_SAFE_CONFIG_FLAGS, *eff_args],
-        capture_output=True, encoding="utf-8" if text else None, errors="replace" if text else None,
-        timeout=timeout, check=False, env=env,
-    )
+    cmd_argv = ["git", "-C", str(repo), *_GIT_SAFE_CONFIG_FLAGS, *eff_args]
+    try:
+        return subprocess.run(
+            cmd_argv, capture_output=True, encoding="utf-8" if text else None,
+            errors="replace" if text else None, timeout=timeout, check=False, env=env,
+        )
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(cmd_argv, 127, "" if text else b"", "git executable not found" if text else b"git executable not found")
 
 def _file_sha256(path: Path) -> str:
     h = hashlib.sha256()
@@ -185,15 +184,28 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 def compute_repo_snapshot_sha(repo: Path) -> str:
-    head = _run_git_raw(repo, ["rev-parse", "HEAD"])
+    rp = Path(repo)
+    queries: Tuple[Tuple[List[str], bool], ...] = (
+        (["rev-parse", "HEAD"], True),
+        (["status", "--porcelain"], True),
+        (["diff", "--binary"], False),
+        (["diff", "--cached", "--binary"], False),
+        (["ls-files", "--others", "--exclude-standard", "-z"], False),
+    )
+    if (rp / ".git").exists():
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(_run_git_raw, rp, q_args, text=q_txt) for q_args, q_txt in queries]
+            head, st_p, d_wt_p, d_idx_p, ut_p = [f.result() for f in futs]
+    else:
+        head, st_p, d_wt_p, d_idx_p, ut_p = [_run_git_raw(rp, q_args, text=q_txt) for q_args, q_txt in queries]
     head_s = (head.stdout or "").rstrip("\r\n") if head.returncode == 0 and (head.stdout or "").rstrip("\r\n") else "UNBORN"
-    st = _run_git_raw(repo, ["status", "--porcelain"]).stdout or ""
-    d_wt = hashlib.sha256(_run_git_raw(repo, ["diff", "--binary"], text=False).stdout or b"").hexdigest()
-    d_idx = hashlib.sha256(_run_git_raw(repo, ["diff", "--cached", "--binary"], text=False).stdout or b"").hexdigest()
-    ut_raw = _run_git_raw(repo, ["ls-files", "--others", "--exclude-standard", "-z"], text=False).stdout or b""
+    st = st_p.stdout or ""
+    d_wt = hashlib.sha256(d_wt_p.stdout or b"").hexdigest()
+    d_idx = hashlib.sha256(d_idx_p.stdout or b"").hexdigest()
+    ut_raw = ut_p.stdout or b""
     untracked: Dict[str, str] = {}
     for ent in sorted(x.decode("utf-8", errors="surrogateescape") for x in ut_raw.split(b"\x00") if x):
-        fp = Path(repo) / ent
+        fp = rp / ent
         untracked[ent] = f"link:{os.readlink(fp)}" if fp.is_symlink() else (_file_sha256(fp) if fp.is_file() else "nonfile")
     return _canonical_sha256({"head": head_s, "status": st, "diff_wt": d_wt, "diff_idx": d_idx, "untracked": untracked})
 

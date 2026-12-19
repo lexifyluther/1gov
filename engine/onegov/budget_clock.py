@@ -25,7 +25,7 @@ def load_budget_ledger(path: Path) -> Tuple[float, Dict[str, Any], Dict[str, Any
 
 
 def write_budget_ledger(path: Path, scost: float, tasks: Dict[str, Any], reservations: Dict[str, Any], now_iso: str) -> None:
-    doc = {"schema_version": "2.3", "session_cost_usd": scost, "reservations": reservations, "tasks": tasks, "updated_at_utc": now_iso}
+    doc = {"schema_version": "2.4", "session_cost_usd": scost, "reservations": reservations, "tasks": tasks, "updated_at_utc": now_iso}
     atomic_write_json(path, doc, secret_policy="redact")
 
 

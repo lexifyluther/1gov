@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import datetime as dt, hashlib
 from typing import Any, Dict, List, Optional, Tuple
+from onegov.platform_compat import formal_scratch_dir, ro_state_path
 from onegov.review_dispatch import dispatch_review_handoff
 from onegov.router import load_workflow_state, route_workflow_outcome, validate_workflow_transition
 from onegov.router_receipts import (WORKFLOW_REVIEW_SUBJECT, atomic_write_json, canonical_sha256, compute_step_freshness_floor, is_receipt_fresh, load_verified_five_whys, receipt_matches_scope, record_verified_five_whys, resolve_active_scope, sign_record, verify_backing_receipt, verify_cognitive_step_proof, verify_sealed_review_receipt)
 from onegov.verify_gates import (APPROVED_REVIEW_VERDICTS, RATCHET_ASSET_REF, check_verify_prerequisites, latest_sealed_verify_round, sign_sealed_debug_packet)
 
-_RO_STATE = "/dev/null/1gov-v3-receipt-ro-state"
+_RO_STATE = ro_state_path("1gov-v3-receipt-ro-state")
 _SHA1, _SHA2 = "1" * 40, "2" * 40
 _T_ENTER, _T_BEFORE, _T_UPD = "2026-12-11T12:00:00Z", "2026-12-11T11:59:59Z", "2026-12-11T11:30:00Z"
 _VALID_RCA: Dict[str, Any] = {
@@ -158,14 +159,14 @@ def _rb_absorb(s: Tuple[Any, ...]) -> Optional[Tuple[Any, ...]]:
 
 def _probe_verify_gates_guards() -> bool:
     tok = hashlib.sha256(f"{dt.datetime.now(dt.timezone.utc).isoformat()}-{id(object())}".encode("utf-8")).hexdigest()[:16]
-    sd, t_r1, t_r2 = f"/tmp/1gov-v3-vg-{tok}", "2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z"
+    sd, t_r1, t_r2 = formal_scratch_dir(f"1gov-v3-vg-{tok}"), "2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z"
     def _seal(rnd: int, ts: str, sha: str, verdict: str) -> None:
-        raw = {"schema_version": "2.3", "handoff_type": "verify_phase1_seal", "stage_id": "STAGE-M-1", "round": rnd, "sealed_at_utc": ts, "target_commit_sha": sha, "payload": {"verdict": verdict}}
+        raw = {"schema_version": "2.4", "handoff_type": "verify_phase1_seal", "stage_id": "STAGE-M-1", "round": rnd, "sealed_at_utc": ts, "target_commit_sha": sha, "payload": {"verdict": verdict}}
         signed = {**raw, "hmac_signed": True, "receipt_hmac": sign_record(raw, sd)}
         atomic_write_json(f"{sd}/verify/STAGE-M-1/rounds/round-{rnd:03d}/phase1-seal.json", {**signed, "seal_hash": canonical_sha256(signed)}, secret_policy="redact")
     r_none = latest_sealed_verify_round(sd, "STAGE-M-1") is None
     rc_nr, e_nr = check_verify_prerequisites(sd, "STAGE-M-1", _SHA1)
-    rev_b = {"schema_version": "2.3", "handoff_type": "review_packet", "review_subject": "code", "verdict": "approved", "head_sha": _SHA2, "task_id": "TASK-M-1", "stage_id": "STAGE-M-1"}
+    rev_b = {"schema_version": "2.4", "handoff_type": "review_packet", "review_subject": "code", "verdict": "approved", "head_sha": _SHA2, "task_id": "TASK-M-1", "stage_id": "STAGE-M-1"}
     atomic_write_json(f"{sd}/handoffs/review_packet.TASK-M-1.code.sealed.json", {**rev_b, "hmac_signed": True, "receipt_hmac": sign_record(rev_b, sd)}, secret_policy="redact")
     rc_r1, e_r1 = check_verify_prerequisites(sd, "STAGE-M-1", _SHA2)
     _seal(1, t_r1, _SHA1, "fail")

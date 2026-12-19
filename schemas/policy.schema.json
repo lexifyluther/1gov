@@ -59,6 +59,9 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 5
+        },
+        "network_isolated": {
+          "type": "boolean"
         }
       }
     },
@@ -405,6 +408,9 @@
             "MC-3"
           ],
           "default": "MC-3"
+        },
+        "offline_sandbox": {
+          "type": "boolean"
         }
       }
     },

@@ -9,6 +9,7 @@ from onegov.guard_flags import (
     _NPM_PASS_SPEC, _NPM_TEST_SPEC, _UNITTEST_MOD_RE, FlagSpec, _sp,
     validate_npm_test_args, validate_positive_flags, validate_runner_path_arg,
 )
+from onegov.platform_compat import safe_home_dir, strip_exe_suffix
 from onegov.targets import has_git_dir_part, is_glob_pattern, path_is_within
 from onegov.yamlish import load_yaml_file
 
@@ -103,12 +104,13 @@ def resolve_external_harness_dir(policy: Optional[Dict[str, Any]], repo_root: Pa
         s = str(Path(s).expanduser())
     elif s.startswith("~"):
         return None, f"INVALID_EXTERNAL_HARNESS_DIR: user tilde path forbidden: '{s}'"
-    elif s in ("$HOME", "${HOME}") or s.startswith(("$HOME/", "${HOME}/")):
-        rest = s[len("${HOME}" if s.startswith("${HOME}") else "$HOME") :]
-        if "$" in rest:
+    elif s in ("$HOME", "${HOME}", "%USERPROFILE%", "$USERPROFILE") or s.startswith(("$HOME/", "${HOME}/", "$HOME\\", "${HOME}\\", "%USERPROFILE%/", "%USERPROFILE%\\", "$USERPROFILE/", "$USERPROFILE\\")):
+        pfx = next(p for p in ("${HOME}", "$HOME", "%USERPROFILE%", "$USERPROFILE") if s.startswith(p))
+        rest = s[len(pfx) :]
+        if "$" in rest or "%" in rest:
             return None, f"INVALID_EXTERNAL_HARNESS_DIR: unexpected env var in '{s}'"
-        s = (os.environ.get("HOME", "").strip() + rest) if os.environ.get("HOME", "").strip() else s
-    elif "$" in s:
+        s = str(safe_home_dir()) + rest
+    elif "$" in s or "%" in s:
         return None, f"INVALID_EXTERNAL_HARNESS_DIR: unexpected env var in '{s}'"
     cand = Path(s)
     if not cand.is_absolute() or ".." in cand.parts:
@@ -118,7 +120,7 @@ def resolve_external_harness_dir(policy: Optional[Dict[str, Any]], repo_root: Pa
     if not cand.exists() or not cand.is_dir():
         return None, f"INVALID_EXTERNAL_HARNESS_DIR: existing directory required: '{s}'"
     real_p = Path(os.path.realpath(str(cand)))
-    if real_p == real_p.parent or real_p == Path(os.path.realpath(str(Path.home().expanduser()))):
+    if real_p == real_p.parent or real_p == Path(os.path.realpath(str(safe_home_dir()))):
         return None, f"INVALID_EXTERNAL_HARNESS_DIR: overly broad root forbidden: '{s}'"
     if has_git_dir_part(cand) or has_git_dir_part(real_p):
         return None, f"INVALID_EXTERNAL_HARNESS_DIR: .git path forbidden: '{s}'"
@@ -220,6 +222,7 @@ def validate_reporter_flags(exe: str, args: Sequence[str], violations: List[str]
             i += 1
 
 def check_v2_runner_safe(exe: str, toks: List[str], violations: List[str], *, repo_root: Optional[Path] = None, cur_cwds: Optional[Sequence[Path]] = None, extra_roots: Sequence[Path] = (), runner_extra_roots: Sequence[Path] = (), only_extra_roots: bool = False, allow_dev_build: bool = False) -> None:
+    exe = strip_exe_suffix(exe.lower())
     spec = V2_RUNNER_SPECS.get(exe)
     if spec is None:
         return violations.append(f"FORBIDDEN_RUNNER: '{exe}' not in positive V2 runner allowlist (LAW-03.2)")
@@ -233,9 +236,10 @@ def check_v2_runner_safe(exe: str, toks: List[str], violations: List[str], *, re
             if toks[i] not in _NPX_LEAD_FLAGS:
                 return violations.append(f"FORBIDDEN_RUNNER_FLAG: 'npx' flag '{toks[i]}' not in allowlist (LAW-03.2)")
             i += 1
-        if i >= len(toks) or (toks[i] not in NPX_ALLOWED_TEST_TOOLS and toks[i] != "playwright"):
+        nt = strip_exe_suffix(toks[i].lower()) if i < len(toks) else ""
+        if i >= len(toks) or (nt not in NPX_ALLOWED_TEST_TOOLS and nt != "playwright"):
             return violations.append(f"FORBIDDEN_RUNNER_SUBCMD: 'npx {toks[i] if i < len(toks) else ''}' not in allowlist (LAW-03.2)")
-        return check_v2_runner_safe(toks[i], [toks[i], *toks[i + 1 :]], violations, **kw)
+        return check_v2_runner_safe(nt, [nt, *toks[i + 1 :]], violations, **kw)
     if exe == "cargo":
         return _check_cargo_test(toks, violations, allow_dev_build=allow_dev_build)
     if exe == "node" and "--test" not in toks[1 : next((k for k in range(1, len(toks)) if not toks[k].startswith("-")), len(toks))]:
@@ -257,6 +261,7 @@ def check_v2_runner_safe(exe: str, toks: List[str], violations: List[str], *, re
     _check_v2_positionals(exe, spec, pos, violations, allow_dev_build=allow_dev_build, **kw)
 
 def is_v2_test_invocation(exe: str, args: List[str]) -> bool:
+    exe = strip_exe_suffix(exe.lower())
     if exe not in V2_RUNNER_SPECS or "--version" in args:
         return False
     r_viols: List[str] = []

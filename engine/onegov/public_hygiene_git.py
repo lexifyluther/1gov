@@ -78,6 +78,9 @@ def _git_z_list(repo_root: Path, args: Sequence[str], label: str) -> Tuple[List[
         return [], f"{label} failed: {(proc.stderr or '').strip() or proc.returncode}"
     return [p for p in (proc.stdout or "").split("\x00") if p], None
 
+def _not_specify(rel: str) -> bool:
+    return bool(rel) and rel != ".specify" and not rel.startswith(".specify/")
+
 def collect_target_files(
     repo_root: Path, *, base_ref: Optional[str], staged: bool, release_check: bool,
 ) -> Tuple[List[str], str, Optional[str]]:
@@ -86,10 +89,10 @@ def collect_target_files(
         if err:
             return [], "tracked_tree", err
         u_list, err = _git_z_list(repo_root, ["ls-files", "--others", "--exclude-standard", "-z"], "git ls-files --others")
-        return ([], "tracked_tree", err) if err else (sorted({norm_rel(p) for p in (*t_list, *u_list) if norm_rel(p)}), "tracked_tree", None)
+        return ([], "tracked_tree", err) if err else (sorted({r for p in (*t_list, *u_list) if _not_specify(r := norm_rel(p))}), "tracked_tree", None)
     if staged:
         s_list, err = _git_z_list(repo_root, ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRTUXB"], "git diff --cached")
-        return ([], "staged", err) if err else (sorted({norm_rel(p) for p in s_list if norm_rel(p)}), "staged", None)
+        return ([], "staged", err) if err else (sorted({r for p in s_list if _not_specify(r := norm_rel(p))}), "staged", None)
     eff_base = base_ref if (base_ref and base_ref not in ("--cached", "STAGED")) else "HEAD"
     if str(eff_base).startswith("-"):
         return [], "working_tree", f"unsafe base_ref: {eff_base!r}"
@@ -102,7 +105,7 @@ def collect_target_files(
     u_list, err = _git_z_list(repo_root, ["ls-files", "--others", "--exclude-standard", "-z"], "git ls-files --others")
     if err:
         return [], "working_tree", err
-    return sorted({norm_rel(p) for p in (*rels, *u_list) if norm_rel(p)}), "working_tree", None
+    return sorted({r for p in (*rels, *u_list) if _not_specify(r := norm_rel(p))}), "working_tree", None
 
 def read_target_bytes(repo_root: Path, rel: str, *, staged: bool) -> Tuple[Optional[bytes], Optional[str]]:
     if staged:
@@ -233,17 +236,21 @@ def scan_commit_diff_and_binaries(
     if dp.returncode != 0:
         add_vio_fn(violations, seen, "PUBLIC_HYGIENE_GIT_SCOPE_ERROR", "git_history", rev_range, (dp.stderr or "").strip() or f"git log -p exited {dp.returncode}", _SCOPE_HINT)
         return
-    cur_sha, cur_file, extra_bin = "", "", []
+    cur_sha, cur_file, in_hdr, extra_bin = "", "", False, []
     for line in (dp.stdout or "").splitlines():
         if len(violations) >= _MAX_VIOLATIONS:
             break
         if line.startswith(_COMMIT_HDR_PREFIX):
-            cur_sha, cur_file = line[len(_COMMIT_HDR_PREFIX) :].split("\x00", 1)[0].strip(), ""
-        elif line.startswith("+++ b/"):
-            cur_file = norm_rel(line[6:].strip())
-        elif line.startswith("+++ /dev/null"):
-            cur_file = ""
-        elif line.startswith("+") and not line.startswith("+++ "):
+            cur_sha, cur_file, in_hdr = line[len(_COMMIT_HDR_PREFIX) :].split("\x00", 1)[0].strip(), "", False
+        elif line.startswith("diff --git "):
+            cur_file, in_hdr = "", True
+        elif in_hdr and line.startswith("+++ b/"):
+            cur_file, in_hdr = norm_rel(line[6:].strip()), False
+        elif in_hdr and line.startswith("+++ /dev/null"):
+            cur_file, in_hdr = "", False
+        elif line.startswith("@@ "):
+            in_hdr = False
+        elif not in_hdr and line.startswith("+"):
             added = line[1:]
             if "\x00" in added and cur_sha and cur_file:
                 extra_bin.append((cur_sha, cur_file))

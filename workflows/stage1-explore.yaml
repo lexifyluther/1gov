@@ -1,4 +1,4 @@
-schema_version: "2.3"
+schema_version: "2.4"
 workflow_id: "stage1/explore"
 stage: "stage1_sdd"
 title: "Trinh sát Bản đồ Mã nguồn Sống & Thử nghiệm Giải mù (Spike)"

@@ -45,7 +45,7 @@ steps:
     kind: "deterministic"
     title: "Kiểm tra cấu hình chính sách, đồng bộ V0, trần đóng gói & tài nguyên rảnh"
     layer5_command: "1gov preflight --stage discover"
-    gates: ["guard-hardware-headroom", "v0-sync-governance", "v0-runtime-binding-caps"]
+    gates: ["guard-hardware-headroom", "v0-sync-governance", "v0-runtime-binding-caps", "v1-external-state-isolation"]
     on_fail: "pause_checkpoint"
 
   - step_id: "shape_intent_and_roadmap"

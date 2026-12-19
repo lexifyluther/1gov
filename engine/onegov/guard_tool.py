@@ -18,6 +18,7 @@ from onegov.guard_tool_policy import (
 )
 from onegov.integrity import verify_runtime_integrity
 from onegov.interactive_guard import check_interactive_git_bypass, check_interactive_owner
+from onegov.platform_compat import safe_home_dir, strip_exe_suffix
 from onegov.roles_data import RoleCapability, is_verifier_pre_seal_active
 from onegov.roles_lease import resolve_active_spike_workdirs
 from onegov.roles_session import CORE_ROLE_IDS, FORBIDDEN_SUBAGENT_ROLES, SessionKind, detect_native_cli, normalize_role_id
@@ -32,7 +33,8 @@ _PATCH_KEYS = frozenset({"patch", "diff", "input", "patchtext", "patch_text", "u
 _CMD_KEYS = frozenset({"command", "cmd", "commandline", "command_line", "script", "shell_command"})
 _CWD_KEYS = frozenset({"cwd", "workdir", "working_dir", "working_directory", "workingdir", "work_dir"})
 _PROSE_SKIP_TOOLS = COORD_TOOLS_LOWER | DELEGATE_TOOLS_LOWER
-_SHELL_WRITE_RE = re.compile(r"(?:(?<![0-9&])>{1,2}\s*(?!/dev/null\b)(?!&)|\b(?:touch|mkdir|rm|mv|cp|tee|patch|chmod|install|dd)\b|\bsed\s+-[^\s]*i|\bgit\s+(?:add|commit|apply|checkout|switch|reset|merge|rebase|cherry-pick)\b)")
+_SHELL_WRITE_RE = re.compile(r"(?:(?<![0-9&])>{1,2}\s*(?!/dev/null\b)(?!&)|\b(?:touch|mkdir|rm|mv|cp|tee|patch|chmod|chown|install|dd|truncate|unlink|rmdir|ln)\b|\bsed\s+-[^\s]*i|\bgit\s+(?:add|commit|apply|checkout|switch|reset|merge|rebase|cherry-pick|restore|rm|mv|revert|clean|am|stash\s+(?:pop|apply|drop|clear))\b|\b(?:ruff\s+(?:check\b[^\n;|&]*--fix|format\b)|prettier\b[^\n;|&]*(?:--write|\s-w\b)|eslint\b[^\n;|&]*--fix|biome\b[^\n;|&]*(?:--write|--apply))\b)")
+_SCRIPT_WRITE_EXES, _PY_WRITE_RE = frozenset({"node", "perl", "ruby", "php"}), re.compile(r"\Apython\d*(?:\.\d+)*\Z")
 _SAFE_CONV_ID_RE, _SENDER_RE, _TRANSCRIPT_TAIL_BYTES, _AG_TP_NAMES = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}\Z"), re.compile(r"\bsender=([A-Za-z0-9][A-Za-z0-9._:@-]{0,127})\b"), 524288, ("transcript.jsonl", "transcript_full.jsonl")
 def _norm_key(k: Any) -> str:
     return _CAMEL_RE.sub("_", str(k)).replace("-", "_").lower()
@@ -93,7 +95,7 @@ def _resolve_ag_child_tp(ev: Dict[str, Any], cid: str) -> Optional[Path]:
         return None
     cands = ([Path(raw_tp)] if raw_tp else []) + ([Path(raw_art) / ".system_generated" / "logs" / fn for fn in _AG_TP_NAMES] if raw_art else [])
     if detect_native_cli() == "antigravity":
-        cands.extend(Path.home() / ".gemini" / "antigravity" / "brain" / cid / ".system_generated" / "logs" / fn for fn in _AG_TP_NAMES)
+        cands.extend(safe_home_dir() / ".gemini" / "antigravity" / "brain" / cid / ".system_generated" / "logs" / fn for fn in _AG_TP_NAMES)
     for tp in cands:
         if len(tp.parts) < 5 or tp.name not in _AG_TP_NAMES or tp.parents[0].name != "logs" or tp.parents[1].name != ".system_generated" or tp.parents[2].name != cid:
             continue
@@ -307,11 +309,19 @@ def _is_write_tool_call(tlow: str, is_shell: bool, is_mcp: bool, explicit_file: 
 def _is_shell_write_cmd(cmd: str) -> bool:
     viols: List[str] = []
     segs = lex_and_split_segments(cmd, ro_mode=False, violations=viols)
-    if viols:
+    if viols or any(bool(s.redirs) for s in segs):
         return True
-    if len(segs) == 1 and not segs[0].redirs and segs[0].words and ((h := segs[0].words[0].text.replace("\\", "/")) == "1gov" or h.endswith("/bin/1gov")):
+    if len(segs) == 1 and segs[0].words and (h := strip_exe_suffix(segs[0].words[0].text.replace("\\", "/").lower())) and (h == "1gov" or h.endswith("/bin/1gov")):
         return False
-    return any(bool(s.redirs) for s in segs) or bool(_SHELL_WRITE_RE.search(cmd))
+    if _SHELL_WRITE_RE.search(cmd):
+        return True
+    for toks in ([w.text for w in s.words if w.raw_assign_key is None] for s in segs):
+        if toks and (exe := strip_exe_suffix(Path(toks[0]).name.lower())) and (rest := toks[1:]):
+            if _PY_WRITE_RE.match(exe) and rest[0] not in ("--version", "-V") and not any(rest[i] == "-m" and i + 1 < len(rest) and rest[i + 1].lower() in ("onegov.cli", "json.tool", "unittest", "pytest") for i in range(len(rest))):
+                return True
+            if exe in _SCRIPT_WRITE_EXES and rest[0] not in ("--version", "-v", "-V", "--test"):
+                return True
+    return False
 def _record_tool_attestation(repo: Path, state_dir: Path, role_res: Dict[str, Any], env_meta: Dict[str, Any], out: Dict[str, Any], tool_name: str, tlow: str, is_shell: bool, is_mcp: bool, explicit_file: bool, file_paths: Sequence[Tuple[str, bool]], cmds: Sequence[str]) -> Optional[str]:
     pol_p = repo / ".1gov" / "policy.yaml"
     host_cli, conv_id = detect_native_cli(), str(role_res.get("conv_id") or env_meta.get("conv_id") or resolve_runtime_session_id() or "").strip()

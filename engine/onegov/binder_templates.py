@@ -64,7 +64,7 @@ if ! _has_1gov_policy; then
 fi
 ZERO_40="0000000000000000000000000000000000000000"
 ZERO_64="0000000000000000000000000000000000000000000000000000000000000000"
-STDIN_BUF="$(mktemp "${{TMPDIR:-/tmp}}/1gov-pre-push.XXXXXX")"
+STDIN_BUF="$(mktemp "${{TMPDIR:-${{TEMP:-/tmp}}}}/1gov-pre-push.XXXXXX")"
 trap 'rm -f "$STDIN_BUF"' EXIT HUP INT TERM
 cat > "$STDIN_BUF"
 _is_zero() {{ [ "$1" = "$ZERO_40" ] || [ "$1" = "$ZERO_64" ]; }}
@@ -116,7 +116,7 @@ def render_git_hook_wrapper(hook_name: str, marker: str, version: str, script_q:
         return (
             f"#!/bin/sh\n{marker} (v{version})\nset -eu\n"
             'HOOK_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\n'
-            'STDIN_BUF="$(mktemp "${TMPDIR:-/tmp}/1gov-pre-push.XXXXXX")"\n'
+            'STDIN_BUF="$(mktemp "${TMPDIR:-${TEMP:-/tmp}}/1gov-pre-push.XXXXXX")"\n'
             "trap 'rm -f \"$STDIN_BUF\"' EXIT HUP INT TERM\n"
             f'cat > "$STDIN_BUF"\nONEGOV_SKIP_BACKUP_CHAIN=1 {script_q} "$@" < "$STDIN_BUF"\n'
             'if [ -x "$HOOK_DIR/pre-push.user-backup" ]; then\n  "$HOOK_DIR/pre-push.user-backup" "$@" < "$STDIN_BUF"\nfi\n'

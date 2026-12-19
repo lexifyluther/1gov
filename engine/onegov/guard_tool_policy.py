@@ -11,6 +11,7 @@ from onegov.guard_lex import ParsedSegment, _SAFE_INLINE_ENV_VARS, lex_and_split
 from onegov.guard_role import _validate_extra_cwd, check_write_target_path
 from onegov.guard_shell_tools import extract_python_json_tool_args
 from onegov.integrity_rules import check_interactive_redline_cmd
+from onegov.platform_compat import strip_exe_suffix
 from onegov.roles_data import NARRATIVE_KEYWORDS, RoleCapability, is_authentic_1gov_invocation
 from onegov.roles_lease import bind_session_role, is_pure_1gov_help_or_version, record_pending_delegation, resolve_active_spike_workdirs, resolve_session_role_lease
 from onegov.roles_project import is_project_slot_trusted
@@ -125,7 +126,8 @@ def _abs_path_in_roots(dec: str, root_pairs: Sequence[Tuple[Path, Path]]) -> boo
         parts = [p for p in dec.replace("\\", "/").split("/") if p and p != "."]
         if ".." in parts:
             return False
-        check_s = "/" + "/".join(parts[: next((i for i, p in enumerate(parts) if is_glob_pattern(p)), len(parts))])
+        pref = "/".join(parts[: next((i for i, p in enumerate(parts) if is_glob_pattern(p)), len(parts))])
+        check_s = (pref + "/" if (len(pref) == 2 and pref[1] == ":") else pref) if re.match(r"\A[A-Za-z]:(?:$|/)", pref) else ("/" + pref)
     lp, pp = Path(os.path.normpath(check_s)), Path(os.path.realpath(check_s))
     return any(path_is_within(pp, rr, strict_allow=True)[0] for _, rr in root_pairs) and any(path_is_within(lp, rr, strict_allow=True, follow_symlinks=False)[0] or path_is_within(lp, rw, strict_allow=True, follow_symlinks=False)[0] for rw, rr in root_pairs)
 def _val_repo_or_extra_abs(raw_p: str, repo_real: Path, extra_roots: Sequence[Path]) -> Optional[Path]:
@@ -162,7 +164,7 @@ def _is_1gov_args_anchored(gargs: Sequence[str], repo_real: Path) -> bool:
             i += 1
     return saw_repo
 def _is_git_c_anchored(toks: Sequence[str], repo_real: Path, extra_roots: Sequence[Path]) -> bool:
-    if not toks or Path(toks[0]).name.lower() != "git":
+    if not toks or strip_exe_suffix(Path(toks[0]).name.lower()) != "git":
         return False
     saw_c, i, n = False, 1, len(toks)
     while i < n and toks[i].startswith("-"):
@@ -183,7 +185,7 @@ def _cd_seg_target(seg: ParsedSegment) -> Optional[str]:
     i += 1 if (i < len(toks) and toks[i] == "--") else 0
     return toks[i] if (len(toks) - i == 1 and toks[i] and toks[i] != "-") else None
 def _is_safe_piped_filter(toks: Sequence[str], rpairs: Sequence[Tuple[Path, Path]]) -> bool:
-    exe = Path(toks[0]).name.lower() if toks else ""
+    exe = strip_exe_suffix(Path(toks[0]).name.lower()) if toks else ""
     if _PY_EXE_RE.match(exe):
         m_i = next((k for k in range(1, len(toks)) if toks[k].startswith("-") and not toks[k].startswith("--") and "m" in toks[k][1:]), len(toks))
         jpos = None if "-" in toks[1:m_i] else extract_python_json_tool_args(toks)
@@ -326,12 +328,17 @@ def _has_blind_mcp_contamination(raw_roots: Sequence[Any], file_paths: Sequence[
     hit = lambda s: any(mk in (sl := s.lower()) for mk in _BLIND_MCP_MARKERS) or bool(_BLIND_LOG_RE.search(sl))
     _walk = lambda obj, d=0: True if d > 6 else (hit(obj) if isinstance(obj, str) else (any(_walk(v, d + 1) for v in obj.values()) if isinstance(obj, dict) else (isinstance(obj, list) and any(_walk(x, d + 1) for x in obj))))
     return any(hit(fp) for fp, _ in file_paths) or any(_walk(r) for r in raw_roots)
-def _eval_explicit_slot(slot_path: Path, is_mcp: bool, tool_name: str, tlow: str, eff_role: str, cap: RoleCapability, repo: Path, state_dir: Path, policy: Dict[str, Any], pre_seal: bool, file_paths: Sequence[Tuple[str, bool]], cmds: Sequence[str], task_scope: List[str], task_forbidden: Sequence[str], ev_cwds: Sequence[Optional[Path]], spike_work_dirs: Sequence[Path], top_level: bool) -> Optional[Tuple[int, Dict[str, Any]]]:
+def _eval_explicit_slot(slot_path: Path, is_mcp: bool, tool_name: str, tlow: str, eff_role: str, cap: RoleCapability, repo: Path, state_dir: Path, policy: Dict[str, Any], pre_seal: bool, raw_roots: Sequence[Any], file_paths: Sequence[Tuple[str, bool]], cmds: Sequence[str], task_scope: List[str], task_forbidden: Sequence[str], ev_cwds: Sequence[Optional[Path]], spike_work_dirs: Sequence[Path], top_level: bool) -> Optional[Tuple[int, Dict[str, Any]]]:
     extra, slots_root = ({"mode": "native_cli_top_level_agent"} if top_level else {}), (repo / ".1gov" / "slots")
     fail = lambda msg: (1, {"command": "guard-tool", "passed": False, "role": eff_role, **extra, "error": msg})
+    if slot_path.is_symlink() or not slot_path.is_file():
+        return fail(f"INVALID_SLOT_DESCRIPTOR: slot '{slot_path}' missing or symlink")
     if (path_is_within(slot_path, slots_root)[0] or path_is_within(slot_path, slots_root, follow_symlinks=False)[0]) and not (tr := is_project_slot_trusted(repo, state_dir, slot_path))[0]:
         return fail(f"TOP_LEVEL_UNKNOWN_TOOL_BLOCKED: untrusted MCP slot '{tool_name}'" if top_level else (tr[1] or "UNTRUSTED_PROJECT_SLOT"))
-    slot = json.loads(slot_path.read_text(encoding="utf-8")) if slot_path.suffix.lower() == ".json" else load_yaml_file(slot_path)
+    try:
+        slot = json.loads(slot_path.read_text(encoding="utf-8")) if slot_path.suffix.lower() == ".json" else load_yaml_file(slot_path)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return fail(f"INVALID_SLOT_DESCRIPTOR: unreadable slot '{slot_path.name}' ({exc})")
     sid, inv_t = (str(slot.get("slot_id") or "").strip().lower() if isinstance(slot, dict) else ""), (str((slot.get("invocation") or {}).get("target") or "").strip().lower() if isinstance(slot, dict) else "")
     if is_mcp and (not isinstance(slot, dict) or (sid != tlow and inv_t != tlow)):
         return fail(f"TOP_LEVEL_UNKNOWN_TOOL_BLOCKED: mismatched MCP tool '{tool_name}'" if top_level else f"MCP_SLOT_IDENTITY_MISMATCH: slot does not match '{tool_name}'")
@@ -344,6 +351,8 @@ def _eval_explicit_slot(slot_path: Path, is_mcp: bool, tool_name: str, tlow: str
         return fail(f"TOP_LEVEL_UNKNOWN_TOOL_BLOCKED: MCP slot '{tool_name}' denied by policy") if top_level else (1, {"command": "guard-tool", "passed": False, "validation_errors": errs, "permission": perm})
     repo_real, state_real = Path(os.path.realpath(str(repo))), Path(os.path.realpath(str(state_dir)))
     if slot_cls == "read_only":
+        if blind and _has_blind_mcp_contamination(raw_roots, file_paths):
+            return fail(f"FORBIDDEN_BLIND_MCP_CONTAMINATION: blind role '{eff_role}' blocked from contaminated MCP arguments on '{tool_name}' (LAW-14.1/14.2)")
         return next((fail(rerr) for bcwd in (ev_cwds or [repo_real]) for fp, f_uri in file_paths if (rerr := check_read_target_policy(fp, bcwd or repo_real, repo_real, state_real, cap, policy, pre_seal, force_uri=f_uri))), None)
     if (slot_cls == "workspace_write" and not file_paths and not cmds) or (slot_cls != "workspace_write" and cap.read_only and (file_paths or cmds)):
         return fail(f"MISSING_WRITE_TARGET_FAIL_CLOSED: mutating MCP tool '{tool_name}' requires validated path or command" if slot_cls == "workspace_write" else f"READ_ONLY_ROLE_FORBIDDEN: read-only role '{eff_role}' cannot mutate repo files via external slot '{tool_name}'")
@@ -354,9 +363,9 @@ def resolve_mcp_tool_policy(*, repo: Path, state_dir: Path, policy: Dict[str, An
     if is_mcp and any(c in tool_name for c in ("/", "\\", "..")):
         return fail(f"TOP_LEVEL_UNKNOWN_TOOL_BLOCKED: invalid MCP tool '{tool_name}' (INVALID_MCP_TOOL_NAME)" if top_level else f"INVALID_MCP_TOOL_NAME: {tool_name}")
     sdir = (repo / ".1gov" / "slots").resolve()
-    slot_path = next((c.resolve() for nm in (tool_name, tlow) for ext in (".yaml", ".yml", ".json") if sdir.is_dir() and (c := sdir / f"{nm}{ext}").is_file() and sdir in c.resolve().parents), None) if is_mcp else (Path(slot_ref).resolve() if slot_ref else None)
+    slot_path = next((c for nm in (tool_name, tlow) for ext in (".yaml", ".yml", ".json") if sdir.is_dir() and not sdir.is_symlink() and ((c := sdir / f"{nm}{ext}").is_symlink() or (c.is_file() and sdir in c.resolve().parents))), None) if is_mcp else (Path(slot_ref) if slot_ref else None)
     if slot_path is not None:
-        return _eval_explicit_slot(slot_path, is_mcp, tool_name, tlow, eff_role, cap, repo, state_dir, policy, pre_seal, file_paths, cmds, task_scope, task_forbidden, ev_cwds, spike_work_dirs, top_level)
+        return _eval_explicit_slot(slot_path, is_mcp, tool_name, tlow, eff_role, cap, repo, state_dir, policy, pre_seal, raw_roots, file_paths, cmds, task_scope, task_forbidden, ev_cwds, spike_work_dirs, top_level)
     if not is_mcp:
         return None
     blind = (not top_level) and (cap.base_role_id in ("reviewer", "arbitrator") or (cap.base_role_id == "verifier" and pre_seal))

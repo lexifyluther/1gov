@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from onegov.common import norm_rel
+from onegov.platform_compat import is_path_within_case_aware
 
 _SEMVER_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
 _ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
@@ -19,7 +20,8 @@ _PASS_ID_RE = re.compile(r"\A[ABCDEF]\d+\Z")
 _US_HEAD_RE = re.compile(r"(?m)^#{1,6}\s+(?:User Story\s+\d+|US-[A-Za-z0-9._-]+)\b.*?(?:Priority:\s*(P[123])|\((P[123])\b)", re.I)
 _INDEP_TEST_RE = re.compile(r"\*\*Independent Test\*\*\s*:", re.I)
 _SC_KIND_RE = re.compile(r"\b(buildable|post_launch)\b", re.I)
-_LIT_BOUND_RE = re.compile(r"\b(?:max_len|maxlength|max|min|limit)\s*[:=]\s*(\d+)\b", re.I)
+_MAX_BOUND_RE = re.compile(r"\b(?:max_len|maxlength|max|limit)\s*[:=]\s*(\d+)\b", re.I)
+_MIN_BOUND_RE = re.compile(r"\b(?:min_len|minlength|min)\s*[:=]\s*(\d+)\b", re.I)
 _NULLABLE_RE = re.compile(r"\bnullable\s*[:=]\s*(true|false)\b", re.I)
 _REQ_IMPL_LEAK_RE = re.compile(
     r"(?:^|[\s`(\"])(?:engine|src|lib|app|pkg|internal|cmd)/[A-Za-z0-9_./-]+\.(?:py|ts|tsx|js|jsx|go|rs|java|rb)\b"
@@ -40,38 +42,21 @@ def _is_v24(val: Any) -> bool:
         return parts >= (2, 4)
     except ValueError:
         return False
-
-
 def _field_val(body: str, keys: Sequence[str]) -> str:
     pat = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:" + "|".join(re.escape(k) for k in keys) + r")(?:\*\*)?\s*:\s*(.+)$", re.I)
     for ln in body.splitlines():
         if m := pat.match(ln):
             return m.group(1).strip().strip("`")
     return ""
-
-
-def resolve_constitution(repo_root: Path, *, explicit: Optional[str] = None, overview_rel: str = "docs/PROJECT-OVERVIEW.md") -> Dict[str, Any]:
-    cands: List[Tuple[str, Path]] = []
-    if explicit and explicit.strip():
-        ep = Path(explicit.strip())
-        cands.append(("explicit", ep if ep.is_absolute() else (repo_root / ep)))
-    cands.extend([
-        ("specify", repo_root / ".specify" / "memory" / "constitution.md"),
-        ("docs_constitution", repo_root / "docs" / "CONSTITUTION.md"),
-        ("project_overview", repo_root / overview_rel),
-    ])
-    chosen_src, chosen_path = next(((lbl, p) for lbl, p in cands if p.is_file() and not p.is_symlink()), ("none", None))
-    if chosen_path is None:
-        return {"found": False, "source_kind": "none", "path": "", "unfilled_placeholders": [], "principles": [], "errors": [], "warnings": []}
+def _parse_constitution_doc(chosen_src: str, chosen_path: Path, repo_root: Path) -> Dict[str, Any]:
     raw = chosen_path.read_text(encoding="utf-8", errors="replace")
     unfilled = sorted(set(_UNFILLED_RE.findall(raw)) - {"ALL_CAPS", "NEEDS_CLARIFICATION"})
     ver_m = re.search(r"(?i)\*\*Version\*\*\s*:\s*(\d+\.\d+\.\d+)", raw) or _SEMVER_RE.search("\n".join(raw.splitlines()[:25]))
     rat_m = re.search(r"(?i)\*\*Ratified\*\*\s*:\s*(\d{4}-\d{2}-\d{2})", raw)
     amd_m = re.search(r"(?i)\*\*Last Amended\*\*\s*:\s*(\d{4}-\d{2}-\d{2})", raw)
-    version = ver_m.group(1) if ver_m else ""
-    ratified, amended = (rat_m.group(1) if rat_m else ""), (amd_m.group(1) if amd_m else "")
+    version, ratified, amended = (ver_m.group(1) if ver_m else ""), (rat_m.group(1) if rat_m else ""), (amd_m.group(1) if amd_m else "")
     principles: List[Dict[str, str]] = []
-    for m in re.finditer(r"(?m)^#{2,4}\s+((?:Principle\s+[IVX0-9]+|INV-[A-Za-z0-9._-]+|\d+\.)[^\n]*)$", raw):
+    for m in re.finditer(r"(?m)^#{2,4}\s+((?:Principle\s+[IVX0-9]+|Article\s+[IVX0-9]+|INV-[A-Za-z0-9._-]+|\d+\.)[^\n]*)$", raw):
         hdr = m.group(1).strip()
         tail = raw[m.end() : m.end() + 400]
         level = "MUST" if re.search(r"\b(?:MUST|NON-NEGOTIABLE|FORBIDDEN|NEVER)\b", hdr + " " + tail) else "SHOULD"
@@ -86,13 +71,36 @@ def resolve_constitution(repo_root: Path, *, explicit: Optional[str] = None, ove
             errs.append(f"CONSTITUTION_NO_PRINCIPLES: '{chosen_path.name}' declares 0 principles")
     if unfilled:
         warns.append(f"CONSTITUTION_UNFILLED_TEMPLATE: deferred due to placeholders {', '.join(unfilled[:5])}")
+    rel_s = norm_rel(str(chosen_path.resolve().relative_to(repo_root.resolve()))) if is_path_within_case_aware(chosen_path, repo_root) else str(chosen_path)
     return {
-        "found": True, "source_kind": chosen_src, "path": norm_rel(str(chosen_path.relative_to(repo_root))) if str(chosen_path).startswith(str(repo_root)) else str(chosen_path),
+        "found": True, "source_kind": chosen_src, "path": rel_s,
         "version": version, "ratified_date": ratified, "last_amended_date": amended, "principles": principles,
         "unfilled_placeholders": unfilled, "exception_route": "owner_external_ledger", "errors": errs, "warnings": warns,
     }
 
 
+def resolve_constitution(repo_root: Path, *, explicit: Optional[str] = None, overview_rel: str = "docs/PROJECT-OVERVIEW.md") -> Dict[str, Any]:
+    cands: List[Tuple[str, Path]] = []
+    if explicit and explicit.strip():
+        ep = Path(explicit.strip())
+        cands.append(("explicit", ep if ep.is_absolute() else (repo_root / ep)))
+    cands.extend([
+        ("specify", repo_root / ".specify" / "memory" / "constitution.md"),
+        ("docs_constitution", repo_root / "docs" / "01-CONSTITUTION.md"),
+        ("docs_constitution", repo_root / "docs" / "CONSTITUTION.md"),
+        ("project_overview", repo_root / overview_rel),
+    ])
+    fallback: Optional[Dict[str, Any]] = None
+    for lbl, p in cands:
+        if not p.is_file() or p.is_symlink():
+            continue
+        parsed = _parse_constitution_doc(lbl, p, repo_root)
+        if lbl == "specify" and (parsed["unfilled_placeholders"] or not parsed["principles"]):
+            if fallback is None:
+                fallback = parsed
+            continue
+        return parsed
+    return fallback if fallback is not None else {"found": False, "source_kind": "none", "path": "", "unfilled_placeholders": [], "principles": [], "errors": [], "warnings": []}
 def extract_canonical_data_fields(text: str) -> List[Dict[str, Any]]:
     fields: List[Dict[str, Any]] = []
     seen = set()
@@ -114,8 +122,6 @@ def extract_canonical_data_fields(text: str) -> List[Dict[str, Any]]:
         if c_list or re.search(r"\(\d+\)|enum|required|unique|nullable", ftype, re.I):
             fields.append({"key": key, "entity_name": ent, "field_name": fld, "field_type": ftype, "constraints": c_list or [ftype]})
     return fields
-
-
 def check_entity_field_coverage(fields: Sequence[Dict[str, Any]], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     uncited, contradictions, cited_map = [], [], {}
     impl_tasks = {}
@@ -130,26 +136,31 @@ def check_entity_field_coverage(fields: Sequence[Dict[str, Any]], tasks: Dict[st
         key = fld["key"]
         pat = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])")
         c_text = " ".join(fld.get("constraints") or [])
-        dm_lims = {int(x) for x in _LIT_BOUND_RE.findall(c_text)}
+        dm_max, dm_min = {int(x) for x in _MAX_BOUND_RE.findall(c_text)}, {int(x) for x in _MIN_BOUND_RE.findall(c_text)}
         dm_null = _NULLABLE_RE.search(c_text)
-        matched = []
+        matched: List[str] = []
+        seen_c: set[Tuple[str, str]] = set()
+        def _add_c(tid_k: str, msg: str) -> None:
+            if (tid_k, msg) not in seen_c:
+                seen_c.add((tid_k, msg))
+                contradictions.append({"pass_id": f"F{len(contradictions) + 1}", "audit_layer": "layer_a_deterministic", "severity": "HIGH", "locations": [tid_k, key], "summary": msg})
         for tid, body in impl_tasks.items():
             for m in pat.finditer(body):
-                matched.append(tid)
+                if tid not in matched:
+                    matched.append(tid)
                 win = body[max(0, m.start() - 60) : min(len(body), m.end() + 80)]
-                t_lims = {int(x) for x in _LIT_BOUND_RE.findall(win)}
-                if dm_lims and t_lims and not (t_lims & dm_lims) and max(t_lims) > max(dm_lims):
-                    contradictions.append({"pass_id": f"F{len(contradictions) + 1}", "audit_layer": "layer_a_deterministic", "severity": "HIGH", "locations": [tid, key], "summary": f"Task {tid} literal bound {sorted(t_lims)} exceeds data model {key} {sorted(dm_lims)}"})
+                t_max, t_min = {int(x) for x in _MAX_BOUND_RE.findall(win)}, {int(x) for x in _MIN_BOUND_RE.findall(win)}
+                if dm_max and t_max and not (t_max & dm_max) and max(t_max) > max(dm_max):
+                    _add_c(tid, f"Task {tid} max bound {sorted(t_max)} exceeds data model {key} {sorted(dm_max)}")
+                if dm_min and t_min and not (t_min & dm_min) and min(t_min) < min(dm_min):
+                    _add_c(tid, f"Task {tid} min bound {sorted(t_min)} undercuts data model {key} {sorted(dm_min)}")
                 if dm_null and (tn := _NULLABLE_RE.search(win)) and tn.group(1).lower() != dm_null.group(1).lower():
-                    contradictions.append({"pass_id": f"F{len(contradictions) + 1}", "audit_layer": "layer_a_deterministic", "severity": "HIGH", "locations": [tid, key], "summary": f"Task {tid} nullable={tn.group(1)} contradicts data model {key} nullable={dm_null.group(1)}"})
-                break
+                    _add_c(tid, f"Task {tid} nullable={tn.group(1)} contradicts data model {key} nullable={dm_null.group(1)}")
         cited_map[key] = matched
         if not matched:
             uncited.append(key)
     return {"total": len(fields), "cited": len(fields) - len(uncited), "uncited": uncited, "cited_by_impl_tasks": cited_map, "contradictions": contradictions}
-
-
-def validate_domain_quality_checks(checks: Any, *, required: bool = False) -> Dict[str, Any]:
+def validate_domain_quality_checks(checks: Any, *, required: bool = False, require_all_pass: bool = True) -> Dict[str, Any]:
     errs: List[str] = []
     if not isinstance(checks, list):
         return {"passed": not required, "errors": ["MISSING_DOMAIN_QUALITY_CHECKS: domain_quality_checks[] required"] if required else [], "count": 0}
@@ -190,11 +201,9 @@ def validate_domain_quality_checks(checks: Any, *, required: bool = False) -> Di
     ratio = traced / len(checks) if checks else 1.0
     if ratio < 0.80:
         errs.append(f"LOW_CHK_TRACEABILITY: {ratio:.0%} traced (< 80% required)")
-    if failed_ids:
+    if require_all_pass and failed_ids:
         errs.append(f"FAILED_DOMAIN_QUALITY_CHECKS: {', '.join(failed_ids[:8])} failed requirement quality review")
     return {"passed": not errs, "errors": errs, "count": len(checks), "trace_ratio": round(ratio, 3), "failed_ids": failed_ids}
-
-
 def check_speckit_checklists_readonly(feature_dir: Path, attested_checks: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     cdir = Path(feature_dir) / "checklists"
     if not cdir.is_dir() or cdir.is_symlink():
@@ -212,8 +221,6 @@ def check_speckit_checklists_readonly(feature_dir: Path, attested_checks: Sequen
     if unchecked:
         errs.append(f"UNCHECKED_SPECKIT_CHECKLIST_ITEMS: {', '.join(unchecked[:8])} lack [x] or signed reviewer pass")
     return {"found": True, "passed": not errs, "errors": errs, "unchecked": unchecked}
-
-
 def parse_acceptance_contract(acc_id: str, body: str) -> Dict[str, Any]:
     ev_kind = (_field_val(body, ("evidence kind", "evidence_kind")) or "").split()[0].lower() if _field_val(body, ("evidence kind", "evidence_kind")) else ""
     sclass = _field_val(body, ("scenario class", "scenario_class")).lower() or "happy_path"
@@ -274,7 +281,7 @@ def validate_stage1_cognitive_audits(handoff: Dict[str, Any], policy: Optional[D
     errs: List[str] = []
     htype = str(handoff.get("handoff_type") or "").strip()
     payload = handoff.get("payload") if isinstance(handoff.get("payload"), dict) else {}
-    v24 = _is_v24(handoff.get("schema_version")) or isinstance(payload.get("spec_analysis"), dict) or (payload.get("domain_quality_checks") is not None)
+    v24 = True
     if htype in ("discover_packet", "plan_packet") and isinstance(ca := payload.get("clarification_audit"), dict):
         q = ca.get("questions_asked")
         if not isinstance(q, int) or isinstance(q, bool) or not (0 <= q <= 5):
@@ -285,7 +292,7 @@ def validate_stage1_cognitive_audits(handoff: Dict[str, Any], policy: Optional[D
     if htype == "plan_packet":
         if isinstance(sq := payload.get("spec_quality_audit"), dict):
             it = sq.get("iterations_used")
-            if not isinstance(it, int) or not (1 <= it <= 3) or sq.get("all_mandatory_passed") is not True or int(sq.get("unresolved_clarifications") or 0) > 0 or int(sq.get("impl_leaks") or 0) > 0:
+            if not isinstance(it, int) or isinstance(it, bool) or not (1 <= it <= 3) or sq.get("all_mandatory_passed") is not True or int(sq.get("unresolved_clarifications") or 0) > 0 or int(sq.get("impl_leaks") or 0) > 0:
                 errs.append("SPEC_QUALITY_AUDIT_FAILED: iterations_used must be 1..3 with all_mandatory_passed=true and 0 leaks/clarifications")
         if isinstance(con := payload.get("constitution_audit"), dict):
             if con.get("pre_design_passed") is not True or con.get("post_design_passed") is not True:
@@ -293,6 +300,7 @@ def validate_stage1_cognitive_audits(handoff: Dict[str, Any], policy: Optional[D
                     errs.append("CONSTITUTION_AUDIT_FAILED: failed constitution check requires LAW-05 owner_exception_ids")
     if htype == "review_packet" and payload.get("review_subject") == "sdd_spec":
         verdict = str(payload.get("verdict") or "").strip()
+        is_app = verdict in ("approved", "approved_with_residual_waiver")
         sa = payload.get("spec_analysis")
         if isinstance(sa, dict):
             fnds = sa.get("findings") if isinstance(sa.get("findings"), list) else []
@@ -301,11 +309,11 @@ def validate_stage1_cognitive_audits(handoff: Dict[str, Any], policy: Optional[D
                 errs.append("INVALID_SPEC_ANALYSIS_PAYLOAD: read_only must be true and findings <= 50")
             if any(not isinstance(f, dict) or not _PASS_ID_RE.match(str(f.get("pass_id") or "")) for f in fnds):
                 errs.append("INVALID_SPEC_ANALYSIS_PASS_ID: findings must use stable A1..F# IDs")
-            if verdict in ("approved", "approved_with_residual_waiver") and (crits or int(sa.get("critical_count") or 0) > 0):
+            if is_app and (crits or int(sa.get("critical_count") or 0) > 0):
                 errs.append("CRITICAL_SPEC_ANALYSIS_BLOCKS_APPROVAL: CRITICAL findings prohibit Stage 1 approval")
-        dq_req = bool(require_domain_checks and v24 and verdict in ("approved", "approved_with_residual_waiver"))
-        dq = validate_domain_quality_checks(payload.get("domain_quality_checks"), required=dq_req)
-        if not dq["passed"] and (verdict in ("approved", "approved_with_residual_waiver") or payload.get("domain_quality_checks") is not None):
+        dq_req = bool(require_domain_checks and v24 and is_app)
+        dq = validate_domain_quality_checks(payload.get("domain_quality_checks"), required=dq_req, require_all_pass=is_app)
+        if not dq["passed"] and (is_app or payload.get("domain_quality_checks") is not None):
             errs.extend(dq["errors"])
     return {"passed": not errs, "errors": errs, **({"error": errs[0]} if errs else {})}
 
@@ -343,7 +351,8 @@ def run_layer_a_spec_audit(repo_root: Path, docs: Sequence[Tuple[str, str]], ent
         warnings.append("MISSING_US_INDEPENDENT_TEST: user stories should declare Independent Test criteria")
     acc_contracts, acc_errs = validate_acceptance_contracts_v24(ents.get("ACC") or {}, strict_v24=strict_v24)
     errors.extend(acc_errs)
-    ck_res = check_speckit_checklists_readonly(Path(feature_dir)) if feature_dir else {"found": False, "passed": True, "errors": [], "unchecked": []}
+    fdir_p = (Path(feature_dir) if Path(feature_dir).is_absolute() else (repo_root / feature_dir)) if feature_dir else None
+    ck_res = check_speckit_checklists_readonly(fdir_p) if fdir_p is not None else {"found": False, "passed": True, "errors": [], "unchecked": []}
     if not ck_res["passed"] and strict_v24:
         errors.extend(ck_res["errors"])
     overflow = max(0, len(findings) - 50)

@@ -1,26 +1,16 @@
 from __future__ import annotations
 
-from onegov.binder_templates import (
-    ANTIGRAVITY_HOOK_KEY, PRE_COMMIT_HOOK_TEMPLATE, PRE_PUSH_HOOK_TEMPLATE, _HOOK_NEEDLE,
-    render_antigravity_plugin_files, render_git_hook_wrapper, render_inline_git_hook, resolve_stable_python, strip_hook_entries, upsert_hook,
-)
+from onegov.binder_templates import ANTIGRAVITY_HOOK_KEY, PRE_COMMIT_HOOK_TEMPLATE, PRE_PUSH_HOOK_TEMPLATE, _HOOK_NEEDLE, render_antigravity_plugin_files, render_git_hook_wrapper, render_inline_git_hook, resolve_stable_python, strip_hook_entries, upsert_hook
 from onegov.roles_render import SUPPORTED_CLIS
-from onegov.shared_consts import (
-    ALL_LEGACY_CLI_EXCLUDES, ALL_SCOPED_CLI_EXCLUDES, BUILTIN_DIFF_DRIVERS, CLI_ADAPTERS, SAFE_HUSKY_HOOKS_PATHS, SAFE_LOCKFILE_NAMES,
-    _MANAGED_PRE_COMMIT_MARKER, _MANAGED_PRE_PUSH_MARKER, global_cli_adapters, legacy_exclude_entries, resolve_git_hooks_dir, scoped_exclude_entries,
-)
-
+from onegov.shared_consts import ALL_LEGACY_CLI_EXCLUDES, ALL_SCOPED_CLI_EXCLUDES, BUILTIN_DIFF_DRIVERS, CLI_ADAPTERS, SAFE_HUSKY_HOOKS_PATHS, SAFE_LOCKFILE_NAMES, _MANAGED_PRE_COMMIT_MARKER, _MANAGED_PRE_PUSH_MARKER, global_cli_adapters, legacy_exclude_entries, resolve_git_hooks_dir, scoped_exclude_entries
 _EXCLUDE_MARKER = "# 1GOV-MANAGED-EXCLUDES"
-
 PRE_TOOL_GUARD_TEMPLATE = '''#!/usr/bin/env python3
 """1GOV Fail-Closed Pre-Tool Guard Shim (v{version}) — delegates to `1gov guard-tool`."""
 from __future__ import annotations
-
-import hashlib, json, os, re, shlex, subprocess, sys
+import contextlib, hashlib, io, json, os, re, shlex, subprocess, sys
 from pathlib import Path
-
 PINNED_PYTHON, PLUGIN_BIN = {py_repr}, {pbin_repr}
-TRUSTED_PYTHONS = (PINNED_PYTHON, "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3")
+TRUSTED_PYTHONS = (PINNED_PYTHON, sys.executable, "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3")
 _EXPLICIT_FLAGS = ("--role", "--cmd", "--file", "--tool", "--slot", "--interactive-owner")
 _ROLE_KEYS = ("onegov_role", "onegovRole", "agent_name", "agentName", "subagent_type", "subagentType", "agent_type", "agentType", "agent", "role")
 _NATIVE_CLI_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_TRAJECTORY_ID", "ANTIGRAVITY_SOURCE_METADATA", "GEMINI_CLI", "CURSOR_AGENT", "CURSOR_TRACE_ID", "CODEX_CI", "CODEX_SANDBOX", "CODEX_THREAD_ID", "OPENCODE", "OPENCODE_SESSION_ID", "ONEGOV_CLI_AGENT")
@@ -32,7 +22,7 @@ _ROOT_KEYS = ("rootConversationId", "root_conversation_id", "parentConversationI
 _CWD_KEYS = ("cwd", "Cwd", "workdir", "working_dir", "workingDirectory", "working_directory", "workingDir", "work_dir", "project_dir", "projectDir")
 _CWD_KEYS_NORM = frozenset(("cwd", "workdir", "working_dir", "working_directory", "workingdir", "work_dir", "project_dir"))
 _PATH_SFX = ("path", "paths", "file", "files", "dir", "dirs", "directory", "directories", "folder", "folders", "uri", "uris", "filename", "filenames", "filepath", "filepaths", "worktree", "dest", "destination")
-_FAST_ALLOW_UI_TOOLS = frozenset(("update_focus", "update_steps", "ask_question", "send_message", "list_resources"))
+_FAST_ALLOW_UI_TOOLS = frozenset(("update_focus", "update_steps", "ask_question"))
 _FAST_CONTAINERS = frozenset(("tool_input", "arguments", "args", "input", "parameters", "params"))
 _PATCH_KEYS = frozenset(("patch", "diff", "unified_diff", "patch_text", "patchtext", "content", "contents", "new_string", "old_string", "new_str", "old_str", "new_text", "old_text", "replacement", "target", "targets", "edits", "code"))
 _FAST_ENV_KEYS = frozenset(("tool_name", "tool", "name", "session_id", "conversation_id", "root_conversation_id", "parent_conversation_id", "root_session_id", "parent_session_id", "transcript_path", "artifact_directory_path", "workspace_paths", "workspace_roots", "cwd", "project_dir", "hook_event_name", "permission_mode", "tool_use_id", "call_id", "invocation_id", "agent_name", "agent_type", "subagent_type", "onegov_role", "role", "is_subagent", "task_id", "stage_id", "timestamp"))
@@ -44,12 +34,20 @@ def _nk(k) -> str:
 def _pick_python() -> str:
     return next((str(p) for cand in TRUSTED_PYTHONS if (p := Path(cand)).is_file() and os.access(str(p), os.X_OK)), "")
 def _expand_vars(text: str) -> str:
-    s = re.sub(r"\\$\\{{HOME\\}}|\\$HOME(?![A-Za-z0-9_])", lambda _: str(Path.home()), text)
-    return re.sub(r"\\$\\{{ONEGOV_STATE_DIR\\}}|\\$ONEGOV_STATE_DIR(?![A-Za-z0-9_])", lambda _: sd, s) if (sd := (os.environ.get("ONEGOV_STATE_DIR") or "").strip()) else s
+    h = str(Path.home())
+    s = re.sub(r"\\$\\{{HOME\\}}|\\$HOME(?![A-Za-z0-9_])|%USERPROFILE%|\\$env:USERPROFILE(?![A-Za-z0-9_])", lambda _: h, text, flags=re.IGNORECASE)
+    return re.sub(r"\\$\\{{ONEGOV_STATE_DIR\\}}|\\$ONEGOV_STATE_DIR(?![A-Za-z0-9_])|%ONEGOV_STATE_DIR%", lambda _: sd, s, flags=re.IGNORECASE) if (sd := (os.environ.get("ONEGOV_STATE_DIR") or "").strip()) else s
+def _is_abs_cand(sv: str) -> bool:
+    return sv.startswith(("/", "~/")) or bool(re.match(r"^[A-Za-z]:[/\\\\]", sv))
 def _clean_path_cand(raw: str) -> str:
     sv = raw.strip().rstrip("\\r\\n").strip("`")
-    sv = sv[7:].removeprefix("localhost") if sv.lower().startswith("file://") else (sv[2:] if sv.startswith(("-C/", "-C~/")) else sv)
-    if not sv.startswith(("/", "~/")) or sv in ("/", "~", "/dev") or sv.startswith("/dev/"):
+    if sv.lower().startswith("file://"):
+        sv = sv[7:].removeprefix("localhost")
+        if re.match(r"^/[A-Za-z]:/", sv):
+            sv = sv[1:]
+    elif sv.startswith(("-C/", "-C~/")):
+        sv = sv[2:]
+    if not _is_abs_cand(sv) or sv in ("/", "~", "/dev") or sv.startswith("/dev/"):
         return ""
     sv = sv.rstrip(".,;:!?)") if (sv[-1] in ".,;:!?)" and not Path(sv).expanduser().exists()) else sv
     return "" if not sv or sv in ("/", "~", "/dev") or sv.startswith("/dev/") else sv
@@ -57,8 +55,8 @@ def _extract_cmd_abs_paths(cmd_str: str) -> list:
     if not cmd_str or not cmd_str.strip():
         return []
     s = _expand_vars(cmd_str)
-    q_re = r"[\\x27\\x22]((?:file://(?:localhost)?)?(?:/|~/)(?:[^\\x27\\x22`;&|\\r\\n]+?))(?=[\\x27\\x22]|\\s*(?:&&|\\|\\||[;&|\\r\\n]|$))"
-    u_re = r"(?:^|[\\s=\\x27\\x22`<>(\\[])((?:file://(?:localhost)?)?(?:/|~/)[A-Za-z0-9_.@+:,~/%-]+)"
+    q_re = r"[\\x27\\x22]((?:file://(?:localhost)?)?(?:/|~/|[A-Za-z]:[/\\\\])(?:[^\\x27\\x22`;&|\\r\\n]+?))(?=[\\x27\\x22]|\\s*(?:&&|\\|\\||[;&|\\r\\n]|$))"
+    u_re = r"(?:^|[\\s=\\x27\\x22`<>(\\[])((?:file://(?:localhost)?)?(?:/|~/|[A-Za-z]:[/\\\\])[A-Za-z0-9_.@+:,~/%\\\\-]+)"
     rx = lambda txt: [c for pat in (q_re, u_re) for m in re.finditer(pat, txt) if (c := _clean_path_cand(m.group(1)))]
     try:
         lx = shlex.shlex(s, posix=True, punctuation_chars=";&|<>()")
@@ -69,7 +67,7 @@ def _extract_cmd_abs_paths(cmd_str: str) -> list:
     out = []
     for tok in toks:
         hits = [c for p in ([tok, tok.split("=", 1)[1]] if "=" in tok else [tok]) if (c := _clean_path_cand(p))]
-        out.extend(hits if hits else (rx(tok) if ("/" in tok or "~/" in tok) else []))
+        out.extend(hits if hits else (rx(tok) if ("/" in tok or "~/" in tok or "\\\\" in tok) else []))
     return list(dict.fromkeys(out))
 def _parse_json_dict(raw):
     if isinstance(raw, dict):
@@ -98,7 +96,7 @@ def _fast_tool_ok(obj: dict, is_sub: bool = False) -> bool:
     if any(v is not None and not isinstance(v, str) for v in raws):
         return False
     tnames = [v.strip() for v in raws if isinstance(v, str) and v.strip()]
-    return bool(tnames) and len(set(tnames)) == 1 and tnames[0].lower() in _FAST_ALLOW_UI_TOOLS and not (is_sub and tnames[0].lower() == "send_message")
+    return bool(tnames) and len(set(tnames)) == 1 and tnames[0].lower() in _FAST_ALLOW_UI_TOOLS and not is_sub
 def _fast_tree_clean(node, depth: int = 0, in_tc: bool = False) -> bool:
     if depth > 6:
         return False
@@ -156,8 +154,11 @@ def _parse_stdin_meta(raw: str):
             elif bk in _CWD_KEYS or bkl.endswith(_PATH_SFX):
                 for s in (bv if isinstance(bv, list) else [bv]):
                     if isinstance(s, str) and s.strip() and (sv := _expand_vars(s.rstrip("\\r\\n"))):
-                        sv = sv[7:].removeprefix("localhost") if sv.lower().startswith("file://") else sv
-                        if sv.startswith(("/", "~")):
+                        if sv.lower().startswith("file://"):
+                            sv = sv[7:].removeprefix("localhost")
+                            if re.match(r"^/[A-Za-z]:/", sv):
+                                sv = sv[1:]
+                        if _is_abs_cand(sv) or sv.startswith("~"):
                             roots.append(sv)
             elif is_del:
                 roots.extend(p for s in (bv if isinstance(bv, list) else [bv]) if isinstance(s, str) and s.strip() for p in _extract_cmd_abs_paths(s))
@@ -240,14 +241,55 @@ def _find_governed_root(candidates):
         if unres or rev:
             return rev, unres
     return "", False
-def _emit(fmt: str, allow: bool, reason: str = "") -> int:
-    msg = (reason or "[1gov-pre-tool-guard] blocked by 1GOV policy").strip()
+def _emit(fmt: str, allow: bool, reason: str = "", out=None) -> int:
+    viols = out.get("violations") if (not allow and not reason and isinstance(out, dict) and isinstance(out.get("violations"), list)) else []
+    fb = str(out.get("error") or ("; ".join(str(v) for v in viols[:3]) if viols else out.get("summary") or "")) if (not allow and not reason and isinstance(out, dict)) else ""
+    msg = (reason or fb or "[1gov-pre-tool-guard] blocked by 1GOV policy").strip()
     if fmt == "antigravity":
         sys.stdout.write(json.dumps({{"decision": "allow"}} if allow else {{"decision": "deny", "reason": msg}}) + "\\n")
         return 0
     if not allow:
         sys.stderr.write(msg + "\\n")
     return 0 if allow else 2
+def _try_inproc_guard(fmt: str, is_global: bool, extra: list, argv: list, stdin_data):
+    pbin = Path(PLUGIN_BIN)
+    if getattr(sys.flags, "isolated", 0) != 1 or any(a in ("-h", "--help", "--version") for a in (*extra, *argv)) or pbin.is_symlink() or not pbin.is_file() or len((pres := pbin.resolve()).parents) < 2:
+        return None
+    eng_dir, og_dir = pres.parents[1] / "engine", pres.parents[1] / "engine" / "onegov"
+    if eng_dir.is_symlink() or not eng_dir.is_dir() or og_dir.is_symlink() or not og_dir.is_dir() or (og_dir / "guard_tool.py").is_symlink() or not (og_dir / "guard_tool.py").is_file():
+        return None
+    if str(eng_dir) not in sys.path:
+        sys.path.insert(0, str(eng_dir))
+    try:
+        from onegov.common import redact_obj
+        from onegov.guard_tool import guard_tool_invocation
+        if not argv and all(x in ("--interactive-owner", "--repo", "--role") or (k > 0 and extra[k - 1] in ("--repo", "--role")) for k, x in enumerate(extra)):
+            rp = next((extra[k + 1] for k, x in enumerate(extra[:-1]) if x == "--repo"), ".")
+            rl = next((extra[k + 1] for k, x in enumerate(extra[:-1]) if x == "--role"), "")
+            ns = type("_N", (), {{"cmd_text": "", "slot": "", "file": "", "tool": "", "role": rl, "task_scope": "", "task_id": "", "stage_id": "", "repo": rp, "state_dir": None, "interactive_owner": ("--interactive-owner" in extra), "as_json": False}})()
+        else:
+            from onegov.cli_parser import build_parser
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                ns = build_parser(only_cmd="guard-tool").parse_args(["guard-tool", *extra, *argv])
+    except (ImportError, SystemExit):
+        return None
+    raw_in = None if (ns.cmd_text or ns.slot or ns.file) else (stdin_data if stdin_data is not None else (sys.stdin.read() if not sys.stdin.isatty() else None))
+    prev_gh, had_u8 = os.environ.get("ONEGOV_GLOBAL_HOOK"), ("PYTHONUTF8" in os.environ)
+    os.environ.setdefault("PYTHONUTF8", "1")
+    if is_global:
+        os.environ["ONEGOV_GLOBAL_HOOK"] = "1"
+    try:
+        rc, out = guard_tool_invocation(cmd_text=ns.cmd_text, slot_ref=ns.slot, file_path=ns.file, tool_name=ns.tool, role=ns.role, task_scope_csv=ns.task_scope, task_id=ns.task_id, stage_id=ns.stage_id, repo_arg=ns.repo, state_dir_override=ns.state_dir, stdin_raw=raw_in, interactive_owner=bool(getattr(ns, "interactive_owner", False)))
+    except Exception as exc:
+        rc, out = 1, {{"command": "guard-tool", "passed": False, "error": f"{{type(exc).__name__}}: {{exc}}"}}
+    finally:
+        os.environ.pop("ONEGOV_GLOBAL_HOOK", None) if prev_gh is None else os.environ.update({{"ONEGOV_GLOBAL_HOOK": prev_gh}})
+        os.environ.pop("PYTHONUTF8", None) if not had_u8 else None
+    safe_out = redact_obj(out)
+    viols = safe_out.get("violations") if isinstance(safe_out.get("violations"), list) else []
+    detail = safe_out.get("error") or ("; ".join(str(v) for v in viols[:3]) if viols else safe_out.get("summary") or safe_out.get("command") or "done")
+    reason = "" if rc == 0 else (json.dumps(safe_out, indent=2, ensure_ascii=False) if getattr(ns, "as_json", False) else f"[1gov:{{'QUARANTINE' if rc == 2 else 'FAIL'}}] {{detail}}")
+    return _emit(fmt, rc == 0, reason, safe_out)
 def _env_is_subagent() -> bool:
     cid, rid, sub_f = (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip(), (os.environ.get("ANTIGRAVITY_ROOT_CONVERSATION_ID") or "").strip(), False
     if sm := _parse_json_dict(os.environ.get("ANTIGRAVITY_SOURCE_METADATA")):
@@ -315,23 +357,21 @@ def main() -> int:
     py_bin = _pick_python()
     if not py_bin or not Path(PLUGIN_BIN).is_file():
         return _emit(fmt, False, "[1gov-pre-tool-guard] FAIL-CLOSED: 1gov runtime missing; remove 1gov hook from IDE settings to detach.")
-    if fast_ui_ok and not has_explicit and not strict_hook:
+    if fast_ui_ok and not has_explicit and not strict_hook and not is_subagent and not explicit_ag and not (os.environ.get("ONEGOV_STATE_DIR") or "").strip():
         return _emit(fmt, True)
     if not has_explicit and not env_role and not is_agent_env:
         if prole:
             extra.extend(["--role", prole])
         elif not is_native_cli and not is_subagent and not strict_hook:
             extra.append("--interactive-owner")
-    env = {{**os.environ, **({{"ONEGOV_GLOBAL_HOOK": "1"}} if is_global else {{}})}}
-    proc = subprocess.run([py_bin, "-I", PLUGIN_BIN, "guard-tool", *extra, *argv], input=stdin_data, text=True, capture_output=True, check=False, env=env)
+    if (inproc_rc := _try_inproc_guard(fmt, is_global, extra, argv, stdin_data)) is not None:
+        return inproc_rc
+    env = {{**os.environ, "PYTHONUTF8": "1", **({{"ONEGOV_GLOBAL_HOOK": "1"}} if is_global else {{}})}}
+    proc = subprocess.run([py_bin, "-I", PLUGIN_BIN, "guard-tool", *extra, *argv], input=stdin_data, encoding="utf-8", errors="replace", capture_output=True, check=False, env=env)
     return _emit(fmt, True) if proc.returncode == 0 else _emit(fmt, False, proc.stderr or proc.stdout)
 
 if __name__ == "__main__":
     raise SystemExit(main())
 '''
 
-__all__ = [
-    "ALL_LEGACY_CLI_EXCLUDES", "ALL_SCOPED_CLI_EXCLUDES", "ANTIGRAVITY_HOOK_KEY", "BUILTIN_DIFF_DRIVERS", "CLI_ADAPTERS", "PRE_COMMIT_HOOK_TEMPLATE", "PRE_PUSH_HOOK_TEMPLATE", "PRE_TOOL_GUARD_TEMPLATE",
-    "SAFE_HUSKY_HOOKS_PATHS", "SAFE_LOCKFILE_NAMES", "SUPPORTED_CLIS", "_EXCLUDE_MARKER", "_HOOK_NEEDLE", "_MANAGED_PRE_COMMIT_MARKER", "_MANAGED_PRE_PUSH_MARKER", "global_cli_adapters",
-    "legacy_exclude_entries", "render_antigravity_plugin_files", "render_git_hook_wrapper", "render_inline_git_hook", "resolve_git_hooks_dir", "resolve_stable_python", "scoped_exclude_entries", "strip_hook_entries", "upsert_hook",
-]
+__all__ = ["ALL_LEGACY_CLI_EXCLUDES", "ALL_SCOPED_CLI_EXCLUDES", "ANTIGRAVITY_HOOK_KEY", "BUILTIN_DIFF_DRIVERS", "CLI_ADAPTERS", "PRE_COMMIT_HOOK_TEMPLATE", "PRE_PUSH_HOOK_TEMPLATE", "PRE_TOOL_GUARD_TEMPLATE", "SAFE_HUSKY_HOOKS_PATHS", "SAFE_LOCKFILE_NAMES", "SUPPORTED_CLIS", "_EXCLUDE_MARKER", "_HOOK_NEEDLE", "_MANAGED_PRE_COMMIT_MARKER", "_MANAGED_PRE_PUSH_MARKER", "global_cli_adapters", "legacy_exclude_entries", "render_antigravity_plugin_files", "render_git_hook_wrapper", "render_inline_git_hook", "resolve_git_hooks_dir", "resolve_stable_python", "scoped_exclude_entries", "strip_hook_entries", "upsert_hook"]

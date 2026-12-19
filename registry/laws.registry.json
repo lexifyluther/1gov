@@ -40,7 +40,8 @@
           ],
           "policy_keys": [
             "security.spdx_license_check",
-            "autonomy.auto_restore_tag_on_boundary"
+            "autonomy.auto_restore_tag_on_boundary",
+            "autonomy.network_isolated"
           ],
           "execution_topologies": [
             "interactive_ide",
@@ -650,7 +651,9 @@
             "layer5_deterministic",
             "agent_prompt_core"
           ],
-          "policy_keys": [],
+          "policy_keys": [
+            "security.offline_sandbox"
+          ],
           "execution_topologies": [
             "interactive_ide",
             "headless_ci"

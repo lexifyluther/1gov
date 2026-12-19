@@ -8,6 +8,7 @@ from onegov.common import glob_escape, glob_is_subset, glob_match, paths_overlap
 from onegov.guard_flags import _GIT_WRITE_SPECS, _WRITE_VERB_SPECS, check_write_verb_flags, validate_positive_flags
 from onegov.guard_lex import ParsedSegment, extract_python_1gov_args
 from onegov.guard_shell_tools import _NPX_SPECS, _RUFF_CHECK_DEV
+from onegov.platform_compat import strip_exe_suffix
 from onegov.roles_data import RoleCapability, check_1gov_out_target, load_effective_capability
 from onegov.targets import expand_and_check_glob_target, has_git_dir_part, is_glob_pattern, is_protected_governance_ancestor, is_protected_governance_rel, is_verified_linked_worktree, path_is_within, resolve_canonical_target, validate_repo_cwd
 
@@ -22,7 +23,9 @@ _EXACT_SCRIPT_FLAGS = frozenset(_SENSITIVE_SCRIPT_FLAGS) | frozenset({"--worktre
 def load_cap_safe(role: str, *, repo_root: Optional[Path] = None, state_dir: Optional[Path] = None, policy: Optional[Dict[str, Any]] = None) -> Tuple[Optional[RoleCapability], Optional[str]]:
     try:
         return load_effective_capability(role, repo_root=repo_root, state_dir=state_dir, policy=policy), None
-    except (ValueError, FileNotFoundError) as exc:
+    except FileNotFoundError as exc:
+        return None, f"MISSING_ROLES_SOURCE: {exc}"
+    except ValueError as exc:
         return None, f"UNKNOWN_ROLE_FORBIDDEN: {exc}"
 
 def _normalize_spike_dirs(spike_work_dir: Optional[Path] = None, spike_work_dirs: Sequence[Path] = ()) -> Tuple[Path, ...]:
@@ -192,7 +195,7 @@ def _flag_vals(pre: Sequence[str], long_fls: FrozenSet[str], short_fls: str = ""
     return [v for v in out if v]
 
 def _unwrap_dev_mut_tool(toks: Sequence[str]) -> Tuple[str, List[str]]:
-    exe = Path(toks[0]).name.lower()
+    exe = strip_exe_suffix(Path(toks[0]).name.lower())
     if exe == "npx":
         i = next((k for k in range(1, len(toks)) if not toks[k].startswith("-")), len(toks))
         return (toks[i].lower(), list(toks[i + 1 :])) if i < len(toks) else ("", [])
@@ -236,7 +239,7 @@ def extract_dev_tool_mutation_targets(toks: Sequence[str], cur_cwd: Path) -> Lis
 def cmd_mutation_targets(toks: List[str], cur_cwd: Path, repo_real: Path, violations: List[str], *, state_real: Optional[Path] = None, policy: Optional[Dict[str, Any]] = None, onegov_sub: Sequence[str] = ()) -> List[Tuple[str, Path, bool]]:
     if not toks:
         return []
-    exe = Path(toks[0]).name.lower()
+    exe = strip_exe_suffix(Path(toks[0]).name.lower())
     if exe in SHELL_WRITE_VERBS:
         pos, pre_dd = check_write_verb_flags(exe, toks, violations), (toks[1 : toks.index("--", 1)] if "--" in toks[1:] else toks[1:])
         is_rec_cp = exe == "cp" and any(a in ("--recursive", "--archive") or (a.startswith("-") and not a.startswith("--") and any(c in a[1:] for c in "rRa")) for a in pre_dd)
@@ -286,10 +289,10 @@ def _check_resolved_rel(rel: str, phys: Path, eff_role: str, role_ws: Sequence[s
 def check_segment_write_targets(seg: ParsedSegment, toks: List[str], cur: Set[Path], repo_real: Path, state_real: Optional[Path], eff_role: str, role_ws: Sequence[str], task_ws: Sequence[str], task_forb: Sequence[str], violations: List[str], *, cap: Optional[RoleCapability] = None, spike_work_dir: Optional[Path] = None, spike_work_dirs: Sequence[Path] = (), policy: Optional[Dict[str, Any]] = None, onegov_sub: Sequence[str] = ()) -> None:
     r_tgts = [rw.text for rw in seg.redirs if not (rw.has_exp or rw.has_brace or rw.has_glob)]
     violations.extend((f"FORBIDDEN_DYNAMIC_WRITE_TARGET: '{rw.text}' contains shell expansion/brace (LAW-13.1)" if (rw.has_exp or rw.has_brace) else f"FORBIDDEN_GLOB_IN_TARGET: globbed redirection target '{rw.text}' blocked") for rw in seg.redirs if rw.has_exp or rw.has_brace or rw.has_glob)
-    is_rec_rm = bool(toks) and Path(toks[0]).name.lower() == "rm" and any("r" in f.lower() or f == "--recursive" for f in toks[1:] if f.startswith("-") and f != "--")
+    is_rec_rm = bool(toks) and strip_exe_suffix(Path(toks[0]).name.lower()) == "rm" and any("r" in f.lower() or f == "--recursive" for f in toks[1:] if f.startswith("-") and f != "--")
     eff_forb = list(dict.fromkeys([*task_forb, *(cap.extra_forbidden if cap is not None else ())]))
     eff_spikes = _normalize_spike_dirs(spike_work_dir, spike_work_dirs) if (cap is not None and cap.base_role_id in ("architect", "orchestrator")) else ()
-    allow_staging = cap is not None and cap.base_role_id in _STAGING_HANDOFF_ROLES and (not toks or (Path(toks[0]).name.lower() not in ("mkdir", "rmdir", "chmod", "chown", "ln") and not is_rec_rm))
+    allow_staging = cap is not None and cap.base_role_id in _STAGING_HANDOFF_ROLES and (not toks or (strip_exe_suffix(Path(toks[0]).name.lower()) not in ("mkdir", "rmdir", "chmod", "chown", "ln") and not is_rec_rm))
     pairs: List[Tuple[str, Path, bool]] = [(t, cwd, False) for cwd in cur for t in r_tgts] + ([p for cwd in cur for p in cmd_mutation_targets(toks, cwd, repo_real, violations, state_real=state_real, policy=policy, onegov_sub=onegov_sub)] if toks else [])
     for tgt_raw, base_cwd, dir_mut in pairs:
         if not tgt_raw or tgt_raw == "/dev/null":

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Tuple
 
+from onegov.platform_compat import ro_state_path
 from onegov.spec_audit import parse_acceptance_contract
 from onegov.verify_dossier import validate_per_acc_evidence_coverage, verify_acceptance_dossier
+from onegov.verify_evidence import resolve_provenance
 
-_RO_EV = "/dev/null/1gov-v4-per-acc-ro"
+_RO_EV = ro_state_path("1gov-v4-per-acc-ro")
+_RO_SHOT = ro_state_path("1gov-v4-per-acc-ro-shot.png")
 _SHA_A, _SHA_B = "a" * 64, "b" * 64
 
 
@@ -45,16 +48,27 @@ def _no_round_robin_leak(covered_mask: int, exit_code: int, verdict: str, omitte
     return res["passed"] is False and len(res["by_acc"]["ACC-002"]) == 0 and len(res["by_acc"]["ACC-003"]) == 0
 
 
-def _prov_eval(tier: str, claimed_hf: bool) -> Tuple[str, bool]:
-    eff_hf = bool(claimed_hf and tier == "EP-1")
-    return tier, eff_hf
+_PROV_CHANNELS = ("core_headless", "shell_capture", "cli_native_browser", "cli_native_proxy")
+_PROV_CLIS = ("antigravity", "claude-code", "codex", "opencode")
 
 
-def _prov_honesty(tier: str, claimed_hf: bool) -> bool:
-    if tier not in ("EP-1", "EP-2", "EP-3") or not isinstance(claimed_hf, bool):
+def _prov_eval(channel: str, host_cli: str) -> Tuple[str, bool, bool]:
+    tier, hf_ver, err = resolve_provenance(
+        _RO_EV, _RO_EV, _RO_SHOT, channel=channel, prepared_ns=10_000_000_000,
+        source_mtime_ns=12_000_000_000, policy={}, caller_conv_id="", brain_dir=_RO_EV, host_cli=host_cli,
+    )
+    return tier, hf_ver, bool(err)
+
+
+def _prov_honesty(channel: str, host_cli: str) -> bool:
+    if channel not in _PROV_CHANNELS or host_cli not in _PROV_CLIS:
         return False
-    t, hf = _prov_eval(tier, claimed_hf)
-    return (not hf) if t in ("EP-2", "EP-3") else (hf is claimed_hf)
+    tier, hf_ver, has_err = _prov_eval(channel, host_cli)
+    if channel in ("core_headless", "shell_capture"):
+        return tier == "EP-1" and hf_ver is True and has_err is False
+    if host_cli in ("antigravity", "claude-code"):
+        return tier == "EP-3" and hf_ver is False and has_err is True
+    return tier == "EP-3" and hf_ver is False and has_err is False
 
 
 def _contract_eval(kind: str, expected_exit: int) -> Tuple[str, int]:
@@ -81,10 +95,10 @@ V4_PROOFS: List[Dict[str, Any]] = [
     },
     {
         "name": "provenance_tier_honesty_ep1_ep2_ep3", "kind": "exhaustive",
-        "domain": {"tier": ("EP-1", "EP-2", "EP-3"), "claimed_hf": (False, True)},
+        "domain": {"channel": _PROV_CHANNELS, "host_cli": _PROV_CLIS},
         "fn": _prov_eval,
-        "axioms": {"only_ep1_sets_host_facts_verified": _prov_honesty},
-        "falsifying_inputs": [{"tier": "EP-9", "claimed_hf": True}],
+        "axioms": {"live_resolve_provenance_fail_closed_and_ep1_only_hf": _prov_honesty},
+        "falsifying_inputs": [{"channel": "bogus_channel", "host_cli": "antigravity"}],
     },
     {
         "name": "acceptance_contract_and_dossier_fail_closed", "kind": "exhaustive",

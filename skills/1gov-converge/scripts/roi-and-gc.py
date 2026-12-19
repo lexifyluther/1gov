@@ -12,8 +12,8 @@ for _p in ((*([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared
         break
 
 from onegov.common import (
-    atomic_write_text, check_agent_out_path, collect_state_holds, is_inside_any_git_repo, redact_obj,
-    redact_secrets, resolve_repo_root, utc_now_iso, worktree_is_held,
+    atomic_write_text, check_agent_out_path, collect_state_holds, is_inside_any_git_repo, parse_utc, read_json,
+    redact_obj, redact_secrets, resolve_repo_root, utc_now, utc_now_iso, worktree_is_held,
 )
 
 PROGRESS_START, PROGRESS_END = "<!-- 1GOV:PROGRESS:START -->", "<!-- 1GOV:PROGRESS:END -->"
@@ -166,13 +166,53 @@ def _protected_reason(entry: Path, sd: Path, active_ids: Set[str], holds: Dict[s
     return ""
 
 
+def _discover_active_ids(sd: Path) -> Set[str]:
+    out: Set[str] = set()
+    mc_p = sd / "telemetry" / "merge_clearances.json"
+    mc = read_json(mc_p, default=None) if (mc_p.is_file() and not mc_p.is_symlink()) else None
+    cleared = {str(c.get("task_id") or "").strip() for c in (mc.get("clearances") or ()) if isinstance(c, dict) and str(c.get("task_id") or "").strip()} if isinstance(mc, dict) else set()
+    tdir = sd / "tasks"
+    if tdir.is_dir() and not tdir.is_symlink():
+        for fp in sorted(tdir.glob("*.json")):
+            if fp.is_symlink():
+                continue
+            doc = read_json(fp, default=None)
+            if not isinstance(doc, dict):
+                out.add(fp.stem)
+                continue
+            tid = str(doc.get("task_id") or fp.stem).strip()
+            if str(doc.get("status") or "").strip().lower() != "archived" and tid not in cleared:
+                out.update(x for x in (tid, fp.stem) if x)
+    sdir, now = sd / "scratch", utc_now()
+    if sdir.is_dir() and not sdir.is_symlink():
+        for sub in sorted(sdir.iterdir()):
+            if not sub.is_dir() or sub.is_symlink():
+                continue
+            mp = sub / "spike-meta.json"
+            if not mp.exists() or mp.is_symlink():
+                continue
+            doc = read_json(mp, default=None)
+            if not isinstance(doc, dict):
+                out.add(sub.name)
+                continue
+            try:
+                exp = parse_utc(doc.get("expires_at_utc"))
+            except ValueError:
+                out.add(sub.name)
+                continue
+            if exp > now:
+                out.update(x for x in (sub.name, str(doc.get("task_id") or "").strip()) if x)
+    return out
+
+
 def cmd_safe_gc(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     sd = Path(args.state_dir).resolve()
     if not sd.is_dir() or args.max_mb < 0:
         return 1, {"error": f"INVALID_GC_INPUT: state_dir={sd} max_mb={args.max_mb}"}
     if is_inside_any_git_repo(sd):
         return 1, {"error": f"STATE_DIR_INSIDE_REPO_FORBIDDEN: refusing safe-gc inside git repository {sd} (LAW-13.2)"}
-    active_ids, max_b, tot_before = {s.strip() for s in (args.active_ids or "").split(",") if s.strip()}, int(args.max_mb * 1024 * 1024), _dir_size(sd)
+    active_ids = {s.strip() for s in (args.active_ids or "").split(",") if s.strip()} | _discover_active_ids(sd)
+    max_b, tot_before = int(args.max_mb * 1024 * 1024), _dir_size(sd)
     holds, cands, skipped = collect_state_holds(sd), [], []
     for ch in sorted(sd.iterdir()):
         rel = ch.relative_to(sd).as_posix()

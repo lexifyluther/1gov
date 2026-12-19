@@ -1,13 +1,14 @@
 """Shared stdlib discovery, .gitignore, BOM/binary reading & cache for 1gov-explore (adapted from repomix & graphify, MIT — see THIRD_PARTY_NOTICES.md)."""
 from __future__ import annotations
 
-import contextlib, fnmatch, json, os, posixpath, re, shlex, unicodedata
+import contextlib, fnmatch, json, os, posixpath, re, shlex, time, unicodedata
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from onegov.common import atomic_write_json, atomic_write_text, decode_bytes_with_bom, glob_match, utc_now_iso
+from onegov.glob_algebra import glob_match
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
+RACY_WINDOW_NS = 2_000_000_000
 DEFAULT_IGNORE_DIRS: Set[str] = {
     ".git", ".hg", ".svn", "node_modules", "bower_components", "jspm_packages", "vendor",
     ".bundle", ".gradle", "target", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit",
@@ -17,20 +18,21 @@ DEFAULT_IGNORE_DIRS: Set[str] = {
     ".sass-cache", ".cache", ".npm", ".yarn", ".idea", ".vscode", "coverage", "lib-cov",
     ".nyc_output", "lcov-report", "__snapshots__", "storybook-static", ".worktrees",
     "tmp", "temp", "logs", "pids", "graphify-out", ".graphify", ".obsidian",
-    ".1gov", ".1gov-runtime", ".claude", ".cursor", ".codex", ".gemini", ".agents", ".opencode",
+    ".1gov", ".1gov-runtime", ".specify", ".claude", ".cursor", ".codex", ".gemini", ".agents", ".opencode",
 }
 DEFAULT_IGNORE_FILES: Set[str] = {
     ".DS_Store", "Thumbs.db", ".hgignore", ".eslintcache", ".lock-wscript", ".node_repl_history",
     ".yarn-integrity", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock",
     "Pipfile.lock", "poetry.lock", "uv.lock", "Cargo.lock", "Cargo.toml.orig", "composer.lock",
     "Gemfile.lock", "go.sum", "go.work.sum", "mix.lock", "stack.yaml.lock", "cabal.project.freeze",
-    "codemap.json", "codemap.md", "codemap.cache.json", "baseline.json",
+    "codemap.json", "codemap.md", "codemap.cache.json", "codemap.bodies.json", "baseline.json",
     "dep-graph.json", "dep-graph.md", "dep-graph.cache.json",
 }
 DEFAULT_IGNORE_GLOBS = ("*.log", "npm-debug.log*", "yarn-debug.log*", "yarn-error.log*", "*.pid", "*.seed", "*.pid.lock", "*.cache", "*.tgz", "*.swp", "*.swo", "*.swn", "*.bak", "*.pyc", "*.pyo", "*.pyd", "*.rs.bk", "*.egg-info", "*.min.js", "*.min.css", "*.map", "repomix-output.*", "repopack-output.*")
+_IGNORE_GLOB_RE = re.compile("|".join(fnmatch.translate(g) for g in DEFAULT_IGNORE_GLOBS))
 BINARY_EXTS: Set[str] = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff", ".tif", ".psd", ".heic", ".heif", ".avif", ".icns", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".wmv", ".flv", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".wma", ".opus", ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar", ".zst", ".lz4", ".jar", ".war", ".ear", ".whl", ".egg", ".deb", ".rpm", ".dmg", ".iso", ".exe", ".dll", ".so", ".dylib", ".a", ".o", ".obj", ".lib", ".class", ".wasm", ".bin", ".elf", ".pyc", ".pyo", ".pyd", ".beam", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".sqlite", ".sqlite3", ".db", ".mdb", ".parquet", ".avro", ".feather", ".pb", ".onnx", ".pt", ".pth", ".ckpt", ".safetensors", ".gguf"}
 CREDENTIAL_DIRS: Set[str] = {".ssh", ".gnupg", ".aws", ".gcloud"}
-SENSITIVE_RES = (re.compile(r"^\.(env|envrc)(\.|$)", re.I), re.compile(r"\.(pem|key|p12|pfx|p8|jks|keystore)$", re.I), re.compile(r"(^|[^A-Za-z0-9])(id_rsa|id_dsa|id_ecdsa|id_ed25519)(\.pub)?$", re.I), re.compile(r"^secring(\.(gpg|pgp))?$", re.I), re.compile(r"^(\.netrc|\.pgpass|\.htpasswd|\.npmrc|\.pypirc|\.git-credentials|\.boto)$", re.I))
+_SENSITIVE_RE = re.compile(r"(?:^\.(?:env|envrc)(?:\.|$)|\.(?:pem|key|p12|pfx|p8|jks|keystore)$|(?:^|[^A-Za-z0-9])(?:id_rsa|id_dsa|id_ecdsa|id_ed25519)(?:\.pub)?$|^secring(?:\.(?:gpg|pgp))?$|^(\.netrc|\.pgpass|\.htpasswd|\.npmrc|\.pypirc|\.git-credentials|\.boto)$)", re.I)
 EXT_TO_LANG: Dict[str, str] = {".py": "python", ".pyw": "python", ".pyi": "python", ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript", ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "typescript", ".go": "go", ".rs": "rust", ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala", ".cs": "csharp", ".swift": "swift", ".php": "php", ".rb": "ruby", ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hxx": "cpp", ".sh": "bash", ".bash": "bash", ".zsh": "zsh", ".yaml": "yaml", ".yml": "yaml", ".json": "json", ".jsonc": "json", ".toml": "toml", ".ini": "ini", ".cfg": "ini", ".md": "markdown", ".mdx": "markdown", ".sql": "sql", ".graphql": "graphql", ".gql": "graphql", ".proto": "protobuf", ".html": "html", ".htm": "html", ".css": "css", ".scss": "scss", ".tf": "hcl", ".hcl": "hcl", ".dockerfile": "dockerfile", ".mk": "makefile"}
 CODE_EXT_TO_LANG: Dict[str, str] = {".py": "python", ".pyw": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript", ".cts": "typescript", ".go": "go", ".rs": "rust", ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hxx": "cpp", ".sh": "shell", ".bash": "shell", ".zsh": "shell"}
 SHEBANG_MAP = {"python": "python", "python3": "python", "python2": "python", "node": "javascript", "nodejs": "javascript", "ts-node": "typescript", "bash": "shell", "sh": "shell", "zsh": "shell", "dash": "shell"}
@@ -38,6 +40,17 @@ DOC_EXTENSIONS: Set[str] = {".md", ".mdx", ".rst", ".txt"}
 TEST_DIRS: Set[str] = {"test", "tests", "__tests__", "__test__", "spec", "specs", "e2e"}
 _DATA_URI_B64_RE = re.compile(r"data:([a-zA-Z0-9/\-+]+)((?:;[a-zA-Z0-9\-=]+)*);base64,([A-Za-z0-9+/=]{40,})")
 _STANDALONE_B64_RE = re.compile(r"([A-Za-z0-9+/]{256,}={0,2})")
+
+
+_PATH_SEC_HINTS = ("-----begin ", "a3t", "akia", "asia", "agpa", "aida", "aroa", "aipa", "anpa", "anva", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk_", "pk_", "rk_", "sk-", "xox", "aiza", "npm_", "pypi-", "eyj", "://", "bearer", "key", "secret", "token", "password", "passwd")
+
+
+def redact_path_fast(raw: str) -> str:
+    low = raw.lower()
+    if not raw.isascii() or any(h in low for h in _PATH_SEC_HINTS):
+        from onegov.common import redact_secrets
+        return redact_secrets(raw)[0]
+    return raw
 
 
 def portable_root_label(root: Path) -> str:
@@ -60,7 +73,7 @@ def is_sensitive_path(rel_parts: Tuple[str, ...]) -> bool:
     name = rel_parts[-1]
     if name.lower().endswith((".example", ".sample", ".template", ".dist")) and re.match(r"^\.(env|envrc)\.", name.lower()):
         return False
-    return any(p.search(name) for p in SENSITIVE_RES)
+    return bool(_SENSITIVE_RE.search(name))
 
 
 def truncate_base64(text: str) -> str:
@@ -76,9 +89,10 @@ def truncate_base64(text: str) -> str:
 
 
 class GitIgnoreMatcher:
-    def __init__(self, root: Path) -> None:
-        self.root, self.rules, self._loaded = root.resolve(), [], set()
-        self.load_dir(self.root, "")
+    def __init__(self, root: Path, *, preload: bool = True) -> None:
+        self.root, self.rules, self._loaded = Path(os.path.realpath(str(root))), [], set()
+        if preload:
+            self.load_dir(self.root, "")
 
     def load_dir(self, dir_path: Path, rel_dir: str) -> None:
         if rel_dir in self._loaded or not (dir_path / ".gitignore").is_file():
@@ -99,7 +113,7 @@ class GitIgnoreMatcher:
     def is_ignored(self, rel_posix: str, is_dir: bool) -> bool:
         if not self.rules:
             return False
-        rel_nfc = unicodedata.normalize("NFC", rel_posix)
+        rel_nfc = rel_posix if rel_posix.isascii() else unicodedata.normalize("NFC", rel_posix)
         base, ignored = rel_nfc.rsplit("/", 1)[-1], False
         for anchor, neg, dir_only, path_rel, pat in self.rules:
             sub = rel_nfc[len(anchor) + 1 :] if (anchor and rel_nfc.startswith(anchor + "/")) else ("" if anchor else rel_nfc)
@@ -110,46 +124,81 @@ class GitIgnoreMatcher:
         return ignored
 
 
-def read_text_file(path: Path, max_bytes: int = MAX_FILE_BYTES) -> Tuple[Optional[str], Optional[bytes], Optional[str]]:
+def read_text_file(path: Path, max_bytes: int = MAX_FILE_BYTES, st: Optional[os.stat_result] = None) -> Tuple[Optional[str], Optional[bytes], Optional[str]]:
     if path.suffix.lower() in BINARY_EXTS:
         return None, None, "binary_extension"
     try:
-        if path.stat().st_size > max_bytes:
+        sz = st.st_size if st is not None else path.stat().st_size
+        if sz > max_bytes:
             return None, None, "size_limit"
         raw = path.read_bytes()
     except OSError:
         return None, None, "read_error"
+    from onegov.common import decode_bytes_with_bom
     text = decode_bytes_with_bom(raw)
     if text is None:
         return None, None, "binary_content"
     return text, raw, None
 
 
-def _walk_repo(repo: Path, out_dir: Path) -> List[Tuple[str, Path]]:
-    root, out_res, matcher, items = repo.resolve(), out_dir.resolve(), GitIgnoreMatcher(repo.resolve()), []
-    for cur_dir, dirnames, filenames in os.walk(str(root), topdown=True, followlinks=False):
-        cp = Path(cur_dir)
-        rdir = "" if cp == root else cp.relative_to(root).as_posix()
-        matcher.load_dir(cp, rdir)
-        dirnames[:] = [d for d in sorted(dirnames) if (cp / d).resolve() != out_res and d not in DEFAULT_IGNORE_DIRS and not d.endswith(".egg-info") and d.lower() not in CREDENTIAL_DIRS and not matcher.is_ignored(f"{rdir}/{d}" if rdir else d, True)]
-        for fn in sorted(filenames):
-            fp = cp / fn
-            rel = f"{rdir}/{fn}" if rdir else fn
-            if not fp.is_symlink() and not matcher.is_ignored(rel, False):
-                items.append((rel, fp))
+def _scandir_repo(repo: Path, out_dir: Path) -> List[Tuple[str, os.DirEntry]]:
+    repo_real = os.path.realpath(str(repo))
+    out_real = os.path.normcase(os.path.realpath(str(out_dir)))
+    is_junc = getattr(os.path, "isjunction", lambda _: False)
+    matcher = GitIgnoreMatcher(Path(repo_real), preload=False)
+    items: List[Tuple[str, os.DirEntry]] = []
+    stack: List[Tuple[str, str]] = [(repo_real, "")]
+    while stack:
+        cur_dir, rdir = stack.pop()
+        try:
+            with os.scandir(cur_dir) as it:
+                raw_entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        if any(e.name == ".gitignore" and not e.is_symlink() and not is_junc(e.path) and e.is_file(follow_symlinks=False) for e in raw_entries):
+            matcher.load_dir(Path(cur_dir), rdir)
+        subdirs: List[Tuple[str, str]] = []
+        for entry in raw_entries:
+            nm = entry.name
+            if entry.is_symlink() or is_junc(entry.path):
+                continue
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if nm in DEFAULT_IGNORE_DIRS or nm.endswith(".egg-info") or nm.lower() in CREDENTIAL_DIRS or os.path.normcase(entry.path) == out_real:
+                    continue
+                rel_d = f"{rdir}/{nm}" if rdir else nm
+                if not matcher.is_ignored(rel_d, True):
+                    subdirs.append((entry.path, rel_d))
+            else:
+                rel_f = f"{rdir}/{nm}" if rdir else nm
+                if not matcher.is_ignored(rel_f, False):
+                    items.append((rel_f, entry))
+        for sub in reversed(subdirs):
+            stack.append(sub)
     return items
 
 
-def discover_files(repo: Path, out_dir: Path) -> Tuple[List[Path], List[str]]:
-    files, sens = [], []
-    for rel, fp in _walk_repo(repo, out_dir):
-        if fp.name in DEFAULT_IGNORE_FILES or any(fnmatch.fnmatchcase(fp.name, g) for g in DEFAULT_IGNORE_GLOBS):
+def discover_files_with_stat(repo: Path, out_dir: Path) -> Tuple[List[Tuple[str, Path, os.stat_result]], List[str]]:
+    files: List[Tuple[str, Path, os.stat_result]] = []
+    sens: List[str] = []
+    for rel, entry in _scandir_repo(repo, out_dir):
+        nm = entry.name
+        if nm in DEFAULT_IGNORE_FILES or _IGNORE_GLOB_RE.match(nm):
             continue
         if is_sensitive_path(tuple(rel.split("/"))):
             sens.append(rel)
             continue
-        files.append(fp)
+        with contextlib.suppress(OSError):
+            files.append((rel, Path(entry.path), entry.stat(follow_symlinks=False)))
     return files, sens
+
+
+def discover_files(repo: Path, out_dir: Path) -> Tuple[List[Path], List[str]]:
+    items, sens = discover_files_with_stat(repo, out_dir)
+    return [fp for _, fp, _ in items], sens
 
 
 def _shebang_lang(path: Path) -> Optional[str]:
@@ -174,16 +223,33 @@ def _shebang_lang(path: Path) -> Optional[str]:
     return next((SHEBANG_MAP[c] for c in ((m.group(1) + m.group(2), m.group(1)) if m else (interp,)) if c in SHEBANG_MAP), None)
 
 
-def discover_code_files(repo: Path, out_dir: Path) -> Dict[str, Tuple[Path, str]]:
-    res: Dict[str, Tuple[Path, str]] = {}
-    for rel, fp in _walk_repo(repo, out_dir):
-        ext = fp.suffix.lower()
-        lang = CODE_EXT_TO_LANG.get(ext) or (_shebang_lang(fp) if not ext else None)
+def discover_code_files_with_stat(repo: Path, out_dir: Path) -> Dict[str, Tuple[Path, str, os.stat_result]]:
+    res: Dict[str, Tuple[Path, str, os.stat_result]] = {}
+    for rel, entry in _scandir_repo(repo, out_dir):
+        if is_sensitive_path(tuple(rel.split("/"))):
+            continue
+        nm = entry.name
+        dot = nm.rfind(".")
+        ext = nm[dot:].lower() if dot > 0 else ""
+        lang = CODE_EXT_TO_LANG.get(ext)
+        if not lang and ext:
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if st.st_size > MAX_FILE_BYTES:
+            continue
+        fp = Path(entry.path)
+        if not lang and st.st_size >= 4:
+            lang = _shebang_lang(fp)
         if lang:
-            with contextlib.suppress(OSError):
-                if fp.stat().st_size <= MAX_FILE_BYTES:
-                    res[rel] = (fp, lang)
+            res[rel] = (fp, lang, st)
     return res
+
+
+def discover_code_files(repo: Path, out_dir: Path) -> Dict[str, Tuple[Path, str]]:
+    return {rel: (fp, lang) for rel, (fp, lang, _) in discover_code_files_with_stat(repo, out_dir).items()}
 
 
 def _load_jsonc(path: Path) -> Optional[Dict[str, Any]]:
@@ -253,23 +319,78 @@ def load_manifest_entrypoints(repo: Path, known: Set[str], resolve_js: Callable[
     return found
 
 
-def load_json_cache(path: Path, ver: int) -> Dict[str, Dict[str, Any]]:
-    if not path.is_file():
-        return {}
+def is_stat_cache_hit(cached: Optional[Dict[str, Any]], st: os.stat_result, saved_at_ns: int) -> bool:
+    if not cached or saved_at_ns <= 0:
+        return False
+    cutoff = saved_at_ns - RACY_WINDOW_NS
+    return (
+        cached.get("mtime_ns") == st.st_mtime_ns
+        and cached.get("ctime_ns") == st.st_ctime_ns
+        and cached.get("size_bytes") == st.st_size
+        and st.st_mtime_ns < cutoff
+        and st.st_ctime_ns < cutoff
+    )
+
+
+def load_json_cache_envelope(path: Path, ver: int) -> Tuple[Dict[str, Dict[str, Any]], int, Dict[str, Any]]:
+    if not path.is_file() or path.is_symlink():
+        return {}, 0, {}
     try:
         d = json.loads(path.read_text(encoding="utf-8"))
-        return d["entries"] if isinstance(d, dict) and d.get("cache_schema_version") == ver and isinstance(d.get("entries"), dict) else {}
+        if isinstance(d, dict) and d.get("cache_schema_version") == ver and isinstance(d.get("entries"), dict):
+            raw_ts = d.get("saved_at_ns", 0)
+            saved_ns = int(raw_ts) if isinstance(raw_ts, int) and not isinstance(raw_ts, bool) and raw_ts > 0 else 0
+            meta = d["meta"] if isinstance(d.get("meta"), dict) else {}
+            return d["entries"], saved_ns, meta
+        return {}, 0, {}
     except (OSError, ValueError):
-        return {}
+        return {}, 0, {}
 
 
-def save_json_cache(path: Path, entries: Dict[str, Dict[str, Any]], ver: int) -> None:
-    atomic_write_json(path, {"cache_schema_version": ver, "updated_at_utc": utc_now_iso(), "entries": entries})
+def load_json_cache_v2(path: Path, ver: int) -> Tuple[Dict[str, Dict[str, Any]], int]:
+    entries, saved_ns, _ = load_json_cache_envelope(path, ver)
+    return entries, saved_ns
+
+
+def load_json_cache(path: Path, ver: int) -> Dict[str, Dict[str, Any]]:
+    return load_json_cache_v2(path, ver)[0]
+
+
+def atomic_write_json(path: Path, data: Any, *, secret_policy: str = "reject") -> None:
+    from onegov.common import atomic_write_json as _awj
+    _awj(path, data, secret_policy=secret_policy)
+
+
+def atomic_write_text(path: Path, text: str, mode: Optional[int] = None, *, secret_policy: str = "reject") -> None:
+    from onegov.common import atomic_write_text as _awt
+    _awt(path, text, mode=mode, secret_policy=secret_policy)
+
+
+def write_pre_redacted_json(path: Path, payload: Dict[str, Any]) -> None:
+    try:
+        atomic_write_text(path, json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n", secret_policy="reject")
+    except ValueError:
+        atomic_write_json(path, payload, secret_policy="redact")
+
+
+def save_json_cache(
+    path: Path, entries: Dict[str, Dict[str, Any]], ver: int,
+    *, saved_at_ns: Optional[int] = None, meta: Optional[Dict[str, Any]] = None,
+) -> int:
+    from onegov.common import utc_now_iso
+    ts_ns = time.time_ns() if saved_at_ns is None else int(saved_at_ns)
+    env: Dict[str, Any] = {"cache_schema_version": ver, "saved_at_ns": ts_ns, "updated_at_utc": utc_now_iso(), "entries": entries}
+    if meta is not None:
+        env["meta"] = meta
+    write_pre_redacted_json(path, env)
+    return ts_ns
 
 
 __all__ = [
-    "MAX_FILE_BYTES", "DOC_EXTENSIONS", "portable_root_label", "language_from_path", "is_test_path",
-    "truncate_base64", "read_text_file", "discover_files", "discover_code_files",
+    "BINARY_EXTS", "DOC_EXTENSIONS", "MAX_FILE_BYTES", "RACY_WINDOW_NS", "portable_root_label", "redact_path_fast",
+    "language_from_path", "is_sensitive_path", "is_stat_cache_hit", "is_test_path", "truncate_base64",
+    "read_text_file", "discover_files", "discover_files_with_stat", "discover_code_files", "discover_code_files_with_stat",
     "load_tsconfig_context", "load_go_module_path", "load_manifest_entrypoints",
-    "load_json_cache", "save_json_cache", "atomic_write_json", "atomic_write_text",
+    "load_json_cache", "load_json_cache_v2", "load_json_cache_envelope", "save_json_cache",
+    "write_pre_redacted_json", "atomic_write_json", "atomic_write_text",
 ]

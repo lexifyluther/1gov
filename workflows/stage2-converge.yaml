@@ -65,6 +65,7 @@ steps:
       - "v1-secret-and-spdx-scan"
       - "v1-public-hygiene"
       - "v1-arch-and-comment-lint"
+      - "v1-external-state-isolation"
     on_fail: "block_step"
 
   - step_id: "handle_scope_appeal_a4"
@@ -81,6 +82,10 @@ steps:
       - "prompts/on-error/scope-appeal.md"
     handoff_type: "appeal_packet"
     gates: ["guard-lifecycle-breaker", "guard-red-line-and-tag", "v0-handoff-schema-guard"]
+    on_outcome:
+      overturned_temporary: "continue"
+      upheld: "route_to_debug"
+      needs_owner: "route_to_inbox"
     on_fail: "route_to_inbox"
 
   - step_id: "macro_convergence_check"

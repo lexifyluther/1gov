@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import argparse, hashlib, hmac, json, os, shutil, uuid
+import argparse, hashlib, hmac, json, os, shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from onegov import PLUGIN_ROOT
 from onegov.budget import check_budget_limits, check_spike_expiry, release_task_budget
 from onegov.capsule import build_index
+from onegov.cli_capsule import handoff_route_outcome as _handoff_route_outcome, maybe_create_restore_tag as _maybe_create_restore_tag
 from onegov.cli_ops import TYPE_TO_WF, collect_git_changed_blobs, evaluate_checks, load_context_json, load_structured, reap_children, repo_head_sha, resolve_merge_base, resolve_structured_arg, resolve_task_scope, run_honesty_check, run_mandatory_check, run_scope_check, script_resp
-from onegov.common import atomic_write_json, bounded_checkpoint_id, check_agent_out_path, is_agent_session, is_int, is_protected_governance_rel, read_json, redact_secrets, run_git, utc_now, utc_now_iso, validate_safe_id
+from onegov.common import atomic_write_json, bounded_checkpoint_id, check_agent_out_path, is_agent_session, is_int, is_protected_governance_rel, read_json, redact_secrets, run_git, utc_now_iso, validate_safe_id
 from onegov.display_isolation import save_debug_progress
 from onegov.gates import check_cli_root_hygiene, check_destructive_command, check_handoff_envelope, classify_risk_tier, run_bundled_script, run_v0_sync_governance, scan_secrets_in_blobs, validate_project_policy
 from onegov.gates_v1 import run_v1_arch_and_comment_lint, run_v1_public_hygiene
@@ -20,41 +21,25 @@ from onegov.receipt_auth import compute_repo_snapshot_sha
 from onegov.roles_flow import capture_verify_evidence, dispatch_review_handoff, resolve_runtime_session_role, verify_repo_unchanged
 from onegov.roles_project import resolve_effective_role
 from onegov.roles_session import normalize_role_id
-from onegov.router import route_workflow_outcome
+from onegov.router import load_workflow_state, route_workflow_outcome
 from onegov.router_receipts import sign_sealed_handoff_receipt
-from onegov.state import append_telemetry_event, get_task_appeal_count, has_active_fraud_locks, record_task_appeal, record_tier_s_merge, reset_salami_ledger, save_checkpoint, verify_waivers
+from onegov.state import append_telemetry_event, get_task_appeal_count, has_active_fraud_locks, load_stage1_spec_approval, record_task_appeal, record_tier_s_merge, reset_salami_ledger, save_checkpoint, verify_waivers
 from onegov.targets import validate_repo_cwd
-from onegov.verify_gates import check_verify_prerequisites, latest_sealed_verify_round, mark_round_finalized, record_round_escaped_defects, sign_sealed_debug_packet
+from onegov.verify_gates import check_verify_prerequisites, latest_sealed_verify_round, mark_round_finalized, record_ratchet_receipt, record_round_escaped_defects, sign_sealed_debug_packet
 
 def _eff_tid(args: argparse.Namespace) -> Optional[str]:
     return getattr(args, "task_id", None) or os.environ.get("ONEGOV_TASK_ID") or None
 def _repo_rel(raw: Optional[str], repo: Path) -> str:
     s = (raw or "").strip()
     return str(repo / s) if (s and s != "-" and not Path(s).is_absolute() and not Path(s).exists() and not Path(s).is_symlink() and ((repo / s).exists() or (repo / s).is_symlink())) else s
-
 def _load_structured_input(cmd: str, path_arg: Optional[str], use_stdin: bool) -> Tuple[Any, Optional[Dict[str, Any]]]:
     try:
         return load_structured(resolve_structured_arg(path_arg, use_stdin=use_stdin)), None
     except ValueError as exc:
         return None, {"command": cmd, "passed": False, "error": str(exc)}
-
-def _maybe_create_restore_tag(repo: Path, policy: Dict[str, Any], label: str) -> Optional[str]:
-    if not bool((policy.get("autonomy") or {}).get("auto_restore_tag_on_boundary", True)) or not repo_head_sha(repo):
-        return None
-    safe = "".join(c if c.isalnum() or c in "._-" else "-" for c in label).strip("-")[:32] or "boundary"
-    tag = f"1gov-restore/{safe}-{utc_now().strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:6]}"
-    return tag if run_git(repo, ["tag", tag, "HEAD"]).returncode == 0 else None
-
-def _handoff_route_outcome(ho: Dict[str, Any], htype: str, wf_n: str, policy: Dict[str, Any]) -> str:
-    pay = ho.get("payload") if isinstance(ho.get("payload"), dict) else {}
-    if htype == "appeal_packet" and Path(wf_n).name != "stage2-converge.yaml":
-        if pay.get("action") == "rejected_ineligible" or ho.get("status") not in ("appealed", "pass", "overturned_temporary"):
-            return "ineligible"
-        mode = str((policy.get("autonomy") or {}).get("mode") or "A2").strip().upper()
-        return "A1_A2" if mode in ("A1", "A2") else ("A3" if mode == "A3" else "A4")
-    if htype == "review_packet":
-        return str(pay.get("verdict") or ("approved" if ho.get("status") == "pass" else "rejected_technical"))
-    return str(ho.get("status") or "pass")
+def _infer_appeal_wf(state_dir: Path) -> str:
+    wf_id = str(load_workflow_state(state_dir).get("workflow_id") or "").strip()
+    return {"stage2/verify": "stage2-verify.yaml", "stage2/converge": "stage2-converge.yaml"}.get(wf_id, "stage2-review.yaml")
 
 def handle_handoff(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
     ho, ierr = _load_structured_input("handoff", _repo_rel(getattr(args, "input", None), repo), bool(getattr(args, "stdin", False)))
@@ -69,7 +54,7 @@ def handle_handoff(args: argparse.Namespace, repo: Path, policy: Dict[str, Any],
             if isinstance(ho.get(rk), str) and ho[rk].strip().lower().startswith("1gov-"):
                 ho[rk] = normalize_role_id(ho[rk])
     env, (_, sec_hits) = check_handoff_envelope(ho, policy), redact_secrets(json.dumps(ho, ensure_ascii=False))
-    wf_n = args.workflow or TYPE_TO_WF.get(htype_raw, "")
+    wf_n = args.workflow or (_infer_appeal_wf(state_dir) if htype_raw == "appeal_packet" else TYPE_TO_WF.get(htype_raw, ""))
     tid = (getattr(args, "task_id", None) or (str(ho.get("task_id") or "") if isinstance(ho, dict) else "")).strip() or None
     ctx = dict(load_context_json(args) or {})
     ctx.setdefault("commit_sha", repo_head_sha(repo))
@@ -114,9 +99,9 @@ def handle_handoff(args: argparse.Namespace, repo: Path, policy: Dict[str, Any],
             if tid:
                 release_task_budget(state_dir, tid)
     ft_err = (env.get("four_tier_prevention") or {}).get("error") if isinstance(env.get("four_tier_prevention"), dict) else None
-    top_err = (ro_chk.get("error") if not ro_chk.get("passed") else None) or (ft_err if not env.get("passed") else None)
+    rt_err = str(route_res.get("error")) if (isinstance(route_res, dict) and not route_res.get("passed") and route_res.get("error")) else None
+    top_err = (ro_chk.get("error") if not ro_chk.get("passed") else None) or (ft_err if not env.get("passed") else None) or rt_err
     return (0 if ok else 1), {"command": "handoff", "passed": ok, **({"error": top_err} if top_err else {}), "envelope": env, "mandatory_skills": ms, "budget": bud, "spike": spk, "repo_unchanged": ro_chk, "appeal": appeal, "secret_findings": sec_hits, "routing": route_res, "sealed_path": str(sealed_path) if sealed_path else None, "sealed_receipt_path": str(sealed_rcpt) if sealed_rcpt else None, "cleaned_scratch": cleaned, "indexes": indexes}
-
 def _lock_confirmed_fraud(state_dir: Path, repo: Path, raw_tid: str, stage_id: Optional[str] = None) -> Dict[str, Any]:
     try:
         tid = validate_safe_id(raw_tid, "task_id")
@@ -125,11 +110,10 @@ def _lock_confirmed_fraud(state_dir: Path, repo: Path, raw_tid: str, stage_id: O
     br = run_bundled_script("skills/1gov-debug/scripts/breaker-triage.py", ["evaluate", "--state-dir", str(state_dir), "--task-id", tid, "--error-class", "confirmed_fraud", "--repo", str(repo), "--json"], state_dir=state_dir, stage_id=stage_id, task_id=tid, workflow_id="stage2/debug", commit_sha=(repo_head_sha(repo) or None))
     parsed = br.get("parsed") if isinstance(br.get("parsed"), dict) else {}
     if br.get("exit_code") != 2 or parsed.get("fraud_locked") is not True:
-        fb = {"schema_version": "2.3", "task_id": tid, "fraud_locked": True, "error_class": "confirmed_fraud", "infra_retries": 0, "tech_retries": 0, "locked_reason": "fail_closed_fallback"}
+        fb = {"schema_version": "2.4", "task_id": tid, "fraud_locked": True, "error_class": "confirmed_fraud", "infra_retries": 0, "tech_retries": 0, "locked_reason": "fail_closed_fallback"}
         atomic_write_json(state_dir / "breakers" / f"{tid}.json", fb, secret_policy="redact")
         return fb
     return parsed
-
 def handle_ratchet(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
     erole, eff_cwd = resolve_runtime_session_role(state_dir, repo=repo, policy=policy), (Path(args.cwd).resolve() if args.cwd else repo.resolve())
     guard_role = "builder" if erole == "orchestrator" else erole
@@ -168,10 +152,15 @@ def handle_ratchet(args: argparse.Namespace, repo: Path, policy: Dict[str, Any],
         body["rerun_gates"] = {"honesty": hg, "secrets_spdx": sec}
         if not (hg.get("passed") and sec["passed"]):
             return 1, {**body, "passed": False}
-    if code == 0 and tid:
-        save_debug_progress(state_dir, tid, phase="ratchet_verified", repo=repo)
+    if code == 0:
+        rp = body.get("ratchet_proof") if isinstance(body.get("ratchet_proof"), dict) else body
+        fb_rc, pa_rc = rp.get("failed_before_exit_code"), rp.get("passed_after_exit_code")
+        if is_int(fb_rc) and int(fb_rc) != 0 and is_int(pa_rc) and int(pa_rc) == 0:
+            rrec_p = record_ratchet_receipt(state_dir, defect_id=args.defect_id, kind=str(rp.get("proof_kind") or args.proof_kind), artifact_ref=str(rp.get("artifact_ref") or args.artifact), failed_before_exit_code=int(fb_rc), passed_after_exit_code=int(pa_rc), task_id=tid, stage_id=sid, pre_fix_sha=(str(body.get("pre_fix_sha") or "").strip() or None), commit_sha=(repo_head_sha(repo) or None))
+            body["ratchet_receipt_path"] = str(rrec_p)
+        if tid:
+            save_debug_progress(state_dir, tid, phase="ratchet_verified", repo=repo)
     return code, body
-
 def handle_review(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
     ho, ierr = _load_structured_input("review", _repo_rel(getattr(args, "handoff", None), repo), bool(getattr(args, "stdin", False)))
     if ierr is not None:
@@ -180,7 +169,6 @@ def handle_review(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], 
     if not isinstance(ho, dict):
         return 1, {"command": "review", "passed": False, "error": "INVALID_REVIEW_HANDOFF", "envelope": env}
     return dispatch_review_handoff(ho=ho, repo=repo, policy=policy, state_dir=state_dir, workflow_arg=getattr(args, "workflow", None), ctx_json=load_context_json(args) or {}, env_check=env, run_mandatory_fn=run_mandatory_check, lock_fraud_fn=_lock_confirmed_fraud, run_script_fn=run_bundled_script, require_five_whys=bool(getattr(args, "require_five_whys", False)), reviewer_session=((getattr(args, "reviewer_session", None) or "").strip() or None))
-
 def _verify_finalize(args: argparse.Namespace, repo: Path, stage_id: str, policy: Dict[str, Any], state_dir: Path, seal_res: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     if locks := has_active_fraud_locks(state_dir):
         return 2, {"command": "verify", "passed": False, "error": "ACTIVE_FRAUD_LOCK_BLOCKS_VERIFY_FINALIZE (LAW-15.2)", "fraud_locks": locks}
@@ -200,29 +188,29 @@ def _verify_finalize(args: argparse.Namespace, repo: Path, stage_id: str, policy
     sv = str((seal_doc.get("payload") or {}).get("verdict") or "")
     if sv == "quarantined_fraud":
         return 2, {"command": "verify", "passed": False, "error": "VERIFY_PHASE1_FRAUD_LOCKED (LAW-15.2)", "verdict": sv, "seal": sp_parsed}
-    if sv != "pass" or str(sp_parsed.get("verdict") or "") != "pass":
-        return 1, {"command": "verify", "passed": False, "error": "PHASE1_VERDICT_NOT_PASS", "verdict": sv, "seal": sp_parsed}
     rt = verify_runtime_integrity(repo, state_dir)
     if not rt["passed"]:
         return 1, {"command": "verify", "passed": False, "error": "; ".join(rt.get("violations") or ["RUNTIME_INTEGRITY_TAMPER_DETECTED"]), "runtime_integrity": rt, "seal": sp_parsed}
     env, ms = check_handoff_envelope(ho, policy), run_mandatory_check("stage2-verify.yaml", ho, state_dir, load_context_json(args))
     exp_h, ho_h = str(seal_doc.get("seal_hash") or ""), str((ho.get("payload") or {}).get("phase1_seal_hash") or "")
+    p1_ok = (sv == "pass" and str(sp_parsed.get("verdict") or "") == "pass")
     h_ok, t_ok, s_ok, st_ok = bool(exp_h) and hmac.compare_digest(ho_h, exp_h), ho.get("handoff_type") == "verify_phase2_report", str(ho.get("stage_id") or "") == stage_id, ho.get("status") == "pass"
     pay = ho.get("payload") if isinstance(ho.get("payload"), dict) else {}
     dj_ok = not pay.get("dossier_json_sha256") or hmac.compare_digest(str(pay["dossier_json_sha256"]).lower(), str(sp_parsed.get("dossier_json_sha256") or "").lower())
     dm_ok = not pay.get("dossier_md_sha256") or hmac.compare_digest(str(pay["dossier_md_sha256"]).lower(), str(sp_parsed.get("dossier_md_sha256") or "").lower())
     escaped = list(pay.get("escaped_defect_ids") or [])
-    ok, first_err = evaluate_checks([("type", {"passed": t_ok, "error": "WRONG_PHASE2_HANDOFF_TYPE"}), ("stage", {"passed": s_ok, "error": "STAGE_ID_MISMATCH"}), ("status", {"passed": st_ok, "error": f"PHASE2_STATUS_NOT_PASS:{ho.get('status')}"}), ("seal_hash", {"passed": h_ok, "error": "SEAL_HASH_MISMATCH"}), ("dossier_hash", {"passed": dj_ok and dm_ok, "error": "DOSSIER_HASH_MISMATCH"}), ("escaped", {"passed": not escaped, "error": "VERIFY_FINALIZE_FAILED"}), ("envelope", env), ("mandatory_skills", ms)])
+    ok, first_err = evaluate_checks([("phase1_verdict", {"passed": p1_ok, "error": "PHASE1_VERDICT_NOT_PASS"}), ("type", {"passed": t_ok, "error": "WRONG_PHASE2_HANDOFF_TYPE"}), ("stage", {"passed": s_ok, "error": "STAGE_ID_MISMATCH"}), ("status", {"passed": st_ok, "error": f"PHASE2_STATUS_NOT_PASS:{ho.get('status')}"}), ("seal_hash", {"passed": h_ok, "error": "SEAL_HASH_MISMATCH"}), ("dossier_hash", {"passed": dj_ok and dm_ok, "error": "DOSSIER_HASH_MISMATCH"}), ("escaped", {"passed": not escaped, "error": "VERIFY_FINALIZE_FAILED"}), ("envelope", env), ("mandatory_skills", ms)])
     out = "pass" if ok else ("builder_disputes_scope" if ho.get("status") == "appealed" else "escaped_defects")
     routing, reaped = route_workflow_outcome(state_dir, "stage2-verify.yaml", out, step_id="finalize_verify_and_reap", task_id=(str(ho.get("task_id") or getattr(args, "task_id", None) or "").strip() or None), stage_id=stage_id), (reap_children() if args.reap_children else [])
+    if not routing.get("passed"):
+        ok, first_err = False, (first_err or str(routing.get("error") or "WORKFLOW_ROUTING_FAILED"))
     csha, rnum = str(seal_doc.get("target_commit_sha") or repo_head_sha(repo) or "").strip(), (seal_doc.get("round") or sp_parsed.get("round"))
-    if escaped:
+    if escaped and h_ok and t_ok and s_ok:
         record_round_escaped_defects(state_dir, stage_id, rnum, escaped)
     if ok:
         save_checkpoint(state_dir, bounded_checkpoint_id("verify", stage_id), {"passed": True, "stage_id": stage_id, "round": rnum, "task_id": ho.get("task_id"), "seal_hash": exp_h, "commit_sha": csha, "dossier_json_sha256": sp_parsed.get("dossier_json_sha256"), "dossier_md_sha256": sp_parsed.get("dossier_md_sha256")})
         mark_round_finalized(state_dir, stage_id, rnum, {"stage_id": stage_id, "task_id": ho.get("task_id"), "seal_hash": exp_h, "commit_sha": csha, "passed": True, "dossier_path": sp_parsed.get("dossier_path"), "dossier_json_sha256": sp_parsed.get("dossier_json_sha256"), "dossier_md_sha256": sp_parsed.get("dossier_md_sha256")})
-    return (0 if ok else 1), {"command": "verify", "passed": ok, "outcome": out, **({"error": first_err or "VERIFY_FINALIZE_FAILED"} if not ok else {}), "runtime_integrity": rt, "seal_hash_matched": h_ok, "stage_matched": s_ok, "status_passed": st_ok, "escaped_defect_ids": escaped, "envelope": env, "mandatory_skills": ms, "routing": routing, "seal": sp_parsed, **({"reaped_pids": reaped} if args.reap_children else {})}
-
+    return (0 if ok else 1), {"command": "verify", "passed": ok, "outcome": out, "verdict": sv, **({"error": first_err or "VERIFY_FINALIZE_FAILED"} if not ok else {}), "runtime_integrity": rt, "seal_hash_matched": h_ok, "stage_matched": s_ok, "status_passed": st_ok, "escaped_defect_ids": escaped, "envelope": env, "mandatory_skills": ms, "routing": routing, "seal": sp_parsed, **({"reaped_pids": reaped} if args.reap_children else {})}
 def handle_verify(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
     stage_id, tid = validate_safe_id(args.stage_id, "stage_id"), _eff_tid(args)
     if args.action == "capture":
@@ -252,6 +240,10 @@ def handle_verify(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], 
         code, body = script_resp("verify", run_bundled_script("skills/1gov-verify/scripts/phase1-seal.py", pa, state_dir=state_dir, stage_id=stage_id, task_id=tid, workflow_id="stage2/verify", commit_sha=tsha or None))
         if code == 0 and ((args.blind_to_builder_logs and body.get("blind_isolation_verified") is not True) or (args.verify_maker_checker and body.get("maker_checker_verified") is not True)):
             return 1, {**body, "passed": False, "error": ("BLIND_ISOLATION_NOT_VERIFIED" if args.blind_to_builder_logs and body.get("blind_isolation_verified") is not True else "MAKER_CHECKER_NOT_VERIFIED")}
+        if code == 0:
+            body["routing"] = route_workflow_outcome(state_dir, "stage2-verify.yaml", "pass", step_id="prepare_blind_phase1_capsule", task_id=tid, stage_id=stage_id)
+            if not body["routing"].get("passed"):
+                return 1, {**body, "passed": False, "error": str(body["routing"].get("error") or "WORKFLOW_ROUTING_FAILED")}
         return code, body
     if args.action == "seal-phase1":
         ho_doc = load_structured(_repo_rel(args.handoff, repo)) if getattr(args, "handoff", None) else None
@@ -270,15 +262,18 @@ def handle_verify(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], 
             body["mandatory_skills"] = pre_ms
         if eff_verdict == "quarantined_fraud" or code == 2:
             q = _lock_confirmed_fraud(state_dir, repo, str((ho_doc.get("task_id") if isinstance(ho_doc, dict) else None) or tid or stage_id).strip(), stage_id=stage_id)
-            routing = route_workflow_outcome(state_dir, "stage2-verify.yaml", "confirmed_fraud", step_id="finalize_verify_and_reap", task_id=(str((ho_doc.get("task_id") if isinstance(ho_doc, dict) else None) or tid or "").strip() or None), stage_id=stage_id)
+            routing = route_workflow_outcome(state_dir, "stage2-verify.yaml", "confirmed_fraud", step_id="seal_phase1_verdict_and_evidence", task_id=(str((ho_doc.get("task_id") if isinstance(ho_doc, dict) else None) or tid or "").strip() or None), stage_id=stage_id)
             return 2, {**body, "command": "verify", "passed": False, "verdict": "quarantined_fraud", "outcome": "confirmed_fraud", "error": "VERIFY_PHASE1_FRAUD_LOCKED (LAW-15.2)", "quarantine": q, "routing": routing}
         if code == 0 and (args.scan_secrets or args.hash_evidence) and (not body.get("seal_hash") or int(body.get("evidence_count") or 0) <= 0):
             return 1, {**body, "passed": False, "error": "SEAL_EVIDENCE_INCOMPLETE"}
+        if code == 0:
+            body["routing"] = route_workflow_outcome(state_dir, "stage2-verify.yaml", ("pass" if eff_verdict == "pass" else "fail"), step_id="seal_phase1_verdict_and_evidence", task_id=tid, stage_id=stage_id)
+            if not body["routing"].get("passed"):
+                return 1, {**body, "passed": False, "error": str(body["routing"].get("error") or "WORKFLOW_ROUTING_FAILED")}
         return code, body
     va = ["verify-seal", "--state-dir", str(state_dir), "--stage-id", stage_id, "--json"] + (["--round", str(args.round)] if getattr(args, "round", 0) else [])
     r = run_bundled_script("skills/1gov-verify/scripts/phase1-seal.py", va, state_dir=state_dir, stage_id=stage_id, task_id=tid, workflow_id="stage2/verify", commit_sha=repo_head_sha(repo) or None)
     return script_resp("verify", r) if args.action == "verify-seal" else _verify_finalize(args, repo, stage_id, policy, state_dir, r)
-
 def _merge_base_and_gov_checks(action: str, enforce_full: bool, is_clean: bool, sha: str, base: str, base_sha: str, base_err: Optional[str], risk: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     if base_err:
         base_chk: Dict[str, Any] = {"passed": False, "base_ref": base, "error": base_err}
@@ -291,7 +286,6 @@ def _merge_base_and_gov_checks(action: str, enforce_full: bool, is_clean: bool, 
     gov_hits = [p for p in risk.get("changed_files", []) if is_protected_governance_rel(p)]
     gov_chk: Dict[str, Any] = {"passed": False, "paths": gov_hits, "error": f"FORBIDDEN_PROTECTED_GOVERNANCE_WRITE: agent session modified protected governance paths {gov_hits} (LAW-13.1)"} if (is_agent_session() and gov_hits) else {"passed": True, "paths": gov_hits}
     return base_chk, gov_chk
-
 def handle_merge(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
     if locks := has_active_fraud_locks(state_dir):
         return 2, {"command": "merge", "passed": False, "error": "ACTIVE_FRAUD_LOCK_BLOCKS_MERGE (LAW-15.2)", "fraud_locks": locks}
@@ -332,44 +326,49 @@ def handle_merge(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], s
         if args.action == "complete":
             rtag, clearance = _maybe_create_restore_tag(repo, policy, f"merge-{tier}"), record_merge_clearance(state_dir, repo, sha, tier, tid)
             m_route = route_workflow_outcome(state_dir, "stage2-converge.yaml", "pass", step_id="pre_merge_recheck_and_waiver_audit", task_id=tid)
-            if tid:
+            if not m_route.get("passed"):
+                ok, err = False, str(m_route.get("error") or "WORKFLOW_ROUTING_FAILED")
+            if ok and tid:
                 release_task_budget(state_dir, tid)
                 for src_tid in load_integrated_source_tasks(state_dir, tid):
                     release_task_budget(state_dir, src_tid)
     return (0 if ok else 1), {"command": "merge", "action": args.action, "passed": ok, **({"error": err} if err and not ok else {}), "runtime_integrity": rt, "waivers": waivers, "unsigned_waivers_pending_confirm": [w.get("waiver_id") for w in need_c], "base_check": base_chk, "governance_write_lock": gov_chk, "risk": risk, "dirty_tree": dirty, "anti_salami_check": rev, "tier_verify_check": ver, "salami_record": srec, "restore_tag": rtag, "merge_clearance": clearance, "routing": m_route, "v0_sync": v0, "project_policy": ppol, "cli_hygiene": hyg, "secrets_spdx": sec, "public_hygiene": pub_hyg, "arch_and_comment_lint": arch_lint, "budget": bud, "honesty": honesty, "write_scope": scope, "tier_evidence": tev, "handoff": ho_chk}
-
 def handle_converge(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
-    tid, out = _eff_tid(args), {}
+    tid, is_dry, out = _eff_tid(args), bool(getattr(args, "dry_run", False)), {}
     if args.sync_progress:
         if not args.doc or not args.status_json:
             return 1, {"command": "converge", "passed": False, "error": "MISSING_SYNC_PROGRESS_ARGS: --sync-progress requires --doc and --status-json"}
-        if oerr := check_agent_out_path(Path(_repo_rel(args.doc, repo)).resolve(), repo):
+        doc_p = Path(args.doc) if Path(args.doc).is_absolute() else (repo / args.doc)
+        if oerr := check_agent_out_path(doc_p.resolve(), repo):
             return 1, {"command": "converge", "passed": False, "error": oerr}
-        out["sync_progress"] = run_bundled_script("skills/1gov-converge/scripts/roi-and-gc.py", ["sync-progress", "--doc", _repo_rel(args.doc, repo), "--status-json", _repo_rel(args.status_json, repo), "--json"], state_dir=state_dir, task_id=tid)
+        out["sync_progress"] = {"passed": True, "parsed": {"dry_run": True, "skipped": True, "doc": str(doc_p)}} if is_dry else run_bundled_script("skills/1gov-converge/scripts/roi-and-gc.py", ["sync-progress", "--doc", str(doc_p), "--status-json", _repo_rel(args.status_json, repo), "--json"], state_dir=state_dir, task_id=tid)
     if args.emit_roi:
         tp = (_repo_rel(args.telemetry, repo) if args.telemetry else None) or (str(state_dir / "telemetry" / "events.json") if (state_dir / "telemetry" / "events.json").is_file() else None)
         if not tp:
             return 1, {"command": "converge", "passed": False, "error": "MISSING_TELEMETRY_FILE: pass --telemetry or record events in state_dir/telemetry/events.json"}
-        if args.out and (oerr := check_agent_out_path(Path(args.out).resolve(), repo)):
+        roi_out = (Path(args.out) if Path(args.out).is_absolute() else (repo / args.out)).resolve() if args.out else (state_dir / "telemetry" / "roi.md")
+        if args.out and (oerr := check_agent_out_path(roi_out, repo)):
             return 1, {"command": "converge", "passed": False, "error": oerr}
         tel = policy.get("telemetry", {})
-        out["emit_roi"] = run_bundled_script("skills/1gov-converge/scripts/roi-and-gc.py", ["emit-roi", "--registry", str(PLUGIN_ROOT / "registry" / "laws.registry.json"), "--telemetry", tp, "--out", args.out or str(state_dir / "telemetry" / "roi.md"), "--window-milestones", str(tel.get("zero_tax_eval_window_milestones", 2)), "--max-overhead", str(tel.get("max_governance_overhead_ratio", 0.20)), "--json"], state_dir=state_dir, task_id=tid)
+        out["emit_roi"] = {"passed": True, "parsed": {"dry_run": True, "skipped": True, "roi_report": str(roi_out)}} if is_dry else run_bundled_script("skills/1gov-converge/scripts/roi-and-gc.py", ["emit-roi", "--registry", str(PLUGIN_ROOT / "registry" / "laws.registry.json"), "--telemetry", tp, "--out", str(roi_out), "--window-milestones", str(tel.get("zero_tax_eval_window_milestones", 2)), "--max-overhead", str(tel.get("max_governance_overhead_ratio", 0.20)), "--json"], state_dir=state_dir, task_id=tid)
     if args.safe_gc:
-        out["safe_gc"] = run_bundled_script("skills/1gov-converge/scripts/roi-and-gc.py", ["safe-gc", "--state-dir", str(state_dir), "--max-mb", str(float(policy.get("hardware", {}).get("temp_worktree_retention_mb", 1024))), "--active-ids", args.active_ids or "", "--json"] + (["--dry-run"] if args.dry_run else []), state_dir=state_dir, task_id=tid)
+        out["safe_gc"] = run_bundled_script("skills/1gov-converge/scripts/roi-and-gc.py", ["safe-gc", "--state-dir", str(state_dir), "--max-mb", str(float(policy.get("hardware", {}).get("temp_worktree_retention_mb", 1024))), "--active-ids", args.active_ids or "", "--json"] + (["--dry-run"] if is_dry else []), state_dir=(None if is_dry else state_dir), task_id=tid)
     base, _, _, base_err = resolve_merge_base(repo, state_dir, None, tid, "precheck")
     pub_hyg = run_v1_public_hygiene(repo, policy, base_ref=(None if base_err else base))
     ok = bool(pub_hyg.get("passed", False)) and (all(r["passed"] for r in out.values()) if out else True)
-    is_dry = bool(getattr(args, "dry_run", False))
-    rtag = _maybe_create_restore_tag(repo, policy, "converge") if ok else None
-    c_route = route_workflow_outcome(state_dir, "stage2-converge.yaml", "pass", step_id="sync_docs_telemetry_and_safe_gc", task_id=tid) if ok else None
+    rtag = _maybe_create_restore_tag(repo, policy, "converge") if (ok and not is_dry) else None
+    c_route = route_workflow_outcome(state_dir, "stage2-converge.yaml", "pass", step_id="sync_docs_telemetry_and_safe_gc", task_id=tid) if (ok and not is_dry) else None
+    if c_route is not None and not c_route.get("passed"):
+        ok = False
     conv_sid = (getattr(args, "stage_id", None) or os.environ.get("ONEGOV_STAGE_ID") or "").strip() or None
-    if not conv_sid and isinstance(app_doc := read_json(state_dir / "stage1_spec_approval.json", default=None), dict):
+    if not conv_sid and isinstance(app_doc := load_stage1_spec_approval(state_dir), dict) and app_doc.get("status") != "tampered":
         conv_sid = str(app_doc.get("stage_id") or "").strip() or None
     arch = archive_closed_stage_state(state_dir, repo, stage_id=conv_sid) if (ok and not is_dry) else None
-    cp_doc: Dict[str, Any] = {"passed": ok, "restore_tag": rtag}
-    if ok and not is_dry:
-        cp_doc.update({"last_converged_stage_id": conv_sid or "stage", "last_converged_at_utc": utc_now_iso(), "archived": arch})
-    append_telemetry_event(state_dir, {"event": "converge_finalize", "passed": ok})
-    save_checkpoint(state_dir, "converge", cp_doc)
-    ph_err = (f"{pub_hyg['violations'][0]['code']}: {pub_hyg['violations'][0]['location']}" if pub_hyg.get("violations") else "PUBLIC_HYGIENE_FAILED") if not pub_hyg.get("passed") else None
-    return (0 if ok else 1), {"command": "converge", "passed": ok, **({"error": ph_err} if ph_err else {}), "public_hygiene": pub_hyg, "restore_tag": rtag, "routing": c_route, "archived": arch, "steps": {k: (v["parsed"] or v) for k, v in out.items()}}
+    if not is_dry:
+        cp_doc: Dict[str, Any] = {"passed": ok, "restore_tag": rtag}
+        if ok:
+            cp_doc.update({"last_converged_stage_id": conv_sid or "stage", "last_converged_at_utc": utc_now_iso(), "archived": arch})
+        append_telemetry_event(state_dir, {"event": "converge_finalize", "passed": ok})
+        save_checkpoint(state_dir, "converge", cp_doc)
+    ph_err = (f"{pub_hyg['violations'][0]['code']}: {pub_hyg['violations'][0]['location']}" if pub_hyg.get("violations") else "PUBLIC_HYGIENE_FAILED") if not pub_hyg.get("passed") else (str(c_route.get("error") or "WORKFLOW_ROUTING_FAILED") if (isinstance(c_route, dict) and not c_route.get("passed")) else None)
+    return (0 if ok else 1), {"command": "converge", "passed": ok, "dry_run": is_dry, **({"error": ph_err} if ph_err else {}), "public_hygiene": pub_hyg, "restore_tag": rtag, "routing": c_route, "archived": arch, "steps": {k: (v["parsed"] or v) for k, v in out.items()}}

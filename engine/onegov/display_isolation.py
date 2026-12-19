@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from onegov.common import atomic_write_json, file_sha256, read_json, redact_obj, state_lock, utc_now_iso, validate_safe_id
+from onegov.platform_compat import is_windows, utf8_env, utf8_subprocess_kwargs
 from onegov.receipt_auth import compute_repo_snapshot_sha, sign_record, verify_record_hmac
 from onegov.targets import path_is_within
 
@@ -65,6 +66,58 @@ def build_display_isolation(
 def resolve_display_isolation(platform_name: Optional[str] = None, env: Optional[Mapping[str, str]] = None, *, which: Optional[Callable[[str], Optional[str]]] = None, allow_offscreen: bool = True, cmd: Optional[str] = None) -> Dict[str, Any]:
     return build_display_isolation(platform=platform_name, which=which, env=env, allow_offscreen=allow_offscreen, cmd=cmd)
 
+def _extract_seg_argv(seg: Any, base_env: Dict[str, str]) -> Tuple[List[str], Dict[str, str]]:
+    inline_env, idx = {}, 0
+    while idx < len(seg.words) and seg.words[idx].raw_assign_key is not None:
+        k, v = seg.words[idx].text.split("=", 1)
+        inline_env[k], idx = v, idx + 1
+    return [w.text for w in seg.words[idx:]], utf8_env({**base_env, **inline_env})
+
+
+def _resolve_seg_exe(argv0: str, path_env: Optional[str]) -> Optional[str]:
+    if Path(argv0).is_file():
+        return argv0
+    return shutil.which(argv0, path=path_env)
+
+
+def _run_windows_segments(segs: Sequence[Any], cwd: Path, base_env: Dict[str, str], timeout: int) -> subprocess.CompletedProcess:
+    cur_cwd, pipe_in, last_rc = Path(cwd), None, 0
+    out_buf: List[str] = []
+    err_buf: List[str] = []
+    prev_op = ""
+    for seg in segs:
+        if prev_op == "&&" and last_rc != 0:
+            prev_op = seg.op_after
+            continue
+        if prev_op == "||" and last_rc == 0:
+            prev_op = seg.op_after
+            continue
+        argv, merged_env = _extract_seg_argv(seg, base_env)
+        if not argv:
+            prev_op = seg.op_after
+            continue
+        if Path(argv[0]).name.lower() == "cd":
+            tgt = Path(argv[1]) if len(argv) > 1 else Path(cwd)
+            cur_cwd = tgt if tgt.is_absolute() else (cur_cwd / tgt).resolve()
+            last_rc, pipe_in, prev_op = 0, None, seg.op_after
+            continue
+        exe_p = _resolve_seg_exe(argv[0], merged_env.get("PATH"))
+        if not exe_p:
+            err_buf.append(f"executable not found: {argv[0]}\n")
+            last_rc, pipe_in, prev_op = 127, None, seg.op_after
+            continue
+        proc = subprocess.run([exe_p, *argv[1:]], cwd=str(cur_cwd), env=merged_env, input=pipe_in, shell=False, capture_output=True, timeout=timeout, check=False, **utf8_subprocess_kwargs())
+        last_rc = proc.returncode
+        err_buf.append(proc.stderr or "")
+        if seg.op_after == "|":
+            pipe_in = proc.stdout or ""
+        else:
+            pipe_in = None
+            out_buf.append(proc.stdout or "")
+        prev_op = seg.op_after
+    return subprocess.CompletedProcess([str(s.words[0].text) for s in segs if s.words], last_rc, "".join(out_buf), "".join(err_buf))
+
+
 def run_guarded_argv(
     segs: Sequence[Any], cmd: str, cwd: Path, *, timeout: int = 180,
     env: Optional[Dict[str, str]] = None, wrapper_prefix: Sequence[str] = (),
@@ -74,21 +127,19 @@ def run_guarded_argv(
     wp = tuple(str(x) for x in (wrapper_prefix or ()))
     if wp and wp not in ALLOWED_EXEC_WRAPPERS:
         raise ValueError(f"FORBIDDEN_EXEC_WRAPPER_PREFIX: {wp!r}")
-    base_env, wp_argv = dict(os.environ if env is None else env), []
+    base_env, wp_argv = utf8_env(os.environ if env is None else env), []
     if wp:
         wp_exe = shutil.which(wp[0], path=base_env.get("PATH"))
         if not wp_exe:
             raise ValueError(f"MISSING_EXEC_WRAPPER_BINARY: {wp[0]}")
         wp_argv = [wp_exe, *wp[1:], "--"]
     if len(segs) == 1 and not segs[0].redirs and not segs[0].has_in_redir and segs[0].words and all(not (w.has_exp or w.has_brace or w.has_glob or w.text.startswith("~")) for w in segs[0].words):
-        inline_env, idx = {}, 0
-        while idx < len(segs[0].words) and segs[0].words[idx].raw_assign_key is not None:
-            k, v = segs[0].words[idx].text.split("=", 1)
-            inline_env[k], idx = v, idx + 1
-        argv, merged_env = [w.text for w in segs[0].words[idx:]], {**base_env, **inline_env}
-        if argv and Path(argv[0]).name.lower() != "cd" and (exe_p := (argv[0] if Path(argv[0]).is_file() else shutil.which(argv[0], path=merged_env.get("PATH")))):
-            return subprocess.run([*wp_argv, exe_p, *argv[1:]], cwd=str(cwd), env=merged_env, shell=False, capture_output=True, text=True, timeout=timeout, check=False)
-    return subprocess.run([*wp_argv, "/bin/sh", "-c", cmd], cwd=str(cwd), env=base_env, shell=False, capture_output=True, text=True, timeout=timeout, check=False)
+        argv, merged_env = _extract_seg_argv(segs[0], base_env)
+        if argv and Path(argv[0]).name.lower() != "cd" and (exe_p := _resolve_seg_exe(argv[0], merged_env.get("PATH"))):
+            return subprocess.run([*wp_argv, exe_p, *argv[1:]], cwd=str(cwd), env=merged_env, shell=False, capture_output=True, timeout=timeout, check=False, **utf8_subprocess_kwargs())
+    if is_windows() and not wp_argv:
+        return _run_windows_segments(segs, cwd, base_env, timeout)
+    return subprocess.run([*wp_argv, "/bin/sh", "-c", cmd], cwd=str(cwd), env=base_env, shell=False, capture_output=True, timeout=timeout, check=False, **utf8_subprocess_kwargs())
 
 def _load_signed_json(
     sd: Path, path: Path, *, parents: Sequence[Path], sym_err: str, hmac_err: str,
@@ -147,7 +198,7 @@ def _write_debug_progress_locked(
     else:
         repro_sha = str(prev.get("repro_spec_sha256") or "").strip().lower() if (repro and repro == prev_repro) else ""
     doc: Dict[str, Any] = {
-        "schema_version": "2.3", "task_id": tid, "phase": str(phase or "").strip(),
+        "schema_version": "2.4", "task_id": tid, "phase": str(phase or "").strip(),
         "repo_snapshot_sha": base_sha, "repro_spec_ref": repro, "repro_spec_sha256": repro_sha,
         "active_round": max(1, int(active_round)) if active_round is not None else max(1, int(prev.get("active_round") or 1)),
         "resumed_from_handoff_id": str(resumed_from_handoff_id or "").strip() or str(prev.get("resumed_from_handoff_id") or "").strip(),
@@ -267,7 +318,7 @@ def record_verify_progress(
     sd, sid, rnum, now = Path(state_dir), validate_safe_id(stage_id.strip(), "stage_id"), max(1, int(round_num)), utc_now_iso()
     path = sd / "verify" / sid / "rounds" / f"round-{rnum:03d}" / "progress.json"
     with state_lock(sd, f"verify-prog-{sid}"):
-        prev = _load_signed_json(sd, path, parents=(path.parent,), sym_err="VERIFY_PROGRESS_SYMLINK_FORBIDDEN", hmac_err="VERIFY_PROGRESS_HMAC_INVALID", strict_hmac=False)
+        prev = _load_signed_json(sd, path, parents=(path.parent,), sym_err="VERIFY_PROGRESS_SYMLINK_FORBIDDEN", hmac_err="VERIFY_PROGRESS_HMAC_INVALID", strict_hmac=True)
         doc: Dict[str, Any] = dict(prev) if isinstance(prev, dict) else {"schema_version": "2.4", "stage_id": sid, "round": rnum, "evidence": {}, "created_at_utc": now}
         doc.update({"schema_version": "2.4", "status": str(status or "").strip(), "updated_at_utc": now, "capture_manifest_required": bool(doc.get("capture_manifest_required") or capture_manifest_required)})
         doc.update({k: str(v).strip() for k, v in (("commit_sha", commit_sha), ("acc_sha", acc_sha)) if v})
@@ -288,7 +339,7 @@ def resume_unsealed_verify_round(state_dir: Path, stage_id: str, commit_sha: str
     if not round_dirs or (sd / "evidence" / sid / "rounds" / round_dirs[-1].name / "phase1-seal.json").is_file():
         return None
     latest = round_dirs[-1]
-    prog = _load_signed_json(sd, latest / "progress.json", parents=(latest,), sym_err="VERIFY_PROGRESS_SYMLINK_FORBIDDEN", hmac_err="VERIFY_PROGRESS_HMAC_INVALID", strict_hmac=False)
+    prog = _load_signed_json(sd, latest / "progress.json", parents=(latest,), sym_err="VERIFY_PROGRESS_SYMLINK_FORBIDDEN", hmac_err="VERIFY_PROGRESS_HMAC_INVALID", strict_hmac=True)
     if not isinstance(prog, dict) or (prog.get("commit_sha") and str(prog["commit_sha"]).strip() != str(commit_sha).strip()) or (prog.get("acc_sha") and str(prog["acc_sha"]).strip() != str(acc_sha).strip()):
         return None
     valid_ev, recapture = {}, []

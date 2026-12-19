@@ -51,4 +51,4 @@ budgets:
 
 handoff_outputs: ["converge_packet"]
 allowed_native_capability_tags: ["ui.verify", "browser.native", "browser.mcp", "visual.audit", "codebase.research", "read.only", "web.lookup", "docs.search"]
-allowed_native_subagents: ["browser", "research"]
+allowed_native_subagents: ["browser", "research", "explore"]

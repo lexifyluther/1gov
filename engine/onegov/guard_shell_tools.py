@@ -280,7 +280,11 @@ def _validate_browser_target(target: str, bases: Sequence[Path], repo_root: Opti
     if low == "about:blank":
         return
     if low.startswith(("http://", "https://")):
-        return violations.append(f"FORBIDDEN_BROWSER_TARGET: non-loopback browser URL '{target}' is blocked (LAW-03.2)") if (urllib.parse.urlsplit(target).hostname or "").lower() not in _LOOPBACK_HOSTS else None
+        sp = urllib.parse.urlsplit(target)
+        host = (sp.hostname or "").lower()
+        if any(ord(c) < 32 or ord(c) > 126 for c in target) or "\\" in target or "@" in (sp.netloc or "") or sp.username is not None or host in ("0.0.0.0", "::", "") or host not in ("localhost", "127.0.0.1", "::1"):
+            return violations.append(f"FORBIDDEN_BROWSER_TARGET: non-loopback or unsafe browser URL '{target}' is blocked (LAW-03.2)")
+        return None
     is_file = low.startswith("file:")
     if ":" in target and not is_file:
         return violations.append(f"FORBIDDEN_BROWSER_TARGET: disallowed browser URI scheme '{target}' (LAW-03.2)")

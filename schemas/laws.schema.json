@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://1gov.dev/schemas/laws.schema.json",
-  "title": "1GOV Executable Law & Clause Registry Schema (v2.3)",
-  "description": "Domain-agnostic, CLI-agnostic executable clause registry schema for 1GOV v2.3. Bridges Human Laws (02-LAWS.md), Layer 3A Operational Playbooks/Workflows, Layer 3B Independent Workforce Roles/Permissions, Runtime-Bound Agent Definitions, Layer 4 Launch Skills, and Layer 5 Execution/Tooling/Deterministic-Mathematical Gates (V0-V4).",
+  "title": "1GOV Executable Law & Clause Registry Schema (v2.4)",
+  "description": "Domain-agnostic, CLI-agnostic executable clause registry schema for 1GOV v2.4. Bridges Human Laws (02-LAWS.md), Layer 3A Operational Playbooks/Workflows, Layer 3B Independent Workforce Roles/Permissions, Runtime-Bound Agent Definitions, Layer 4 Launch Skills, and Layer 5 Execution/Tooling/Deterministic-Mathematical Gates (V0-V4).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -14,7 +14,7 @@
     "version": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+(\\.\\d+)?(-[a-z0-9.]+)?$",
-      "description": "Matches 02-LAWS.md document version (e.g. '2.3' or '2.3.0')."
+      "description": "Matches 02-LAWS.md document version (e.g. '2.4' or '2.4.0')."
     },
     "constitution_version": {
       "type": "string",

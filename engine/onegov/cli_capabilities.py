@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from onegov import PLUGIN_ROOT
-from onegov.common import read_json
+from onegov.common import read_json, resolve_worktree_anchor
 from onegov.ecosystem import check_slot_permission, probe_slot_availability
+from onegov.platform_compat import safe_home_dir
 from onegov.roles_data import load_role_capability
 from onegov.roles_project import is_project_slot_trusted
 from onegov.roles_render import HOOK_FILTERED_CLIS
@@ -17,8 +19,18 @@ from onegov.yamlish import load_yaml_file
 _BROWSER_MCP_KWS = ("playwright", "browser", "puppeteer", "chrome", "devtools")
 
 
+def _is_authentic_plugin_repo(repo: Path) -> bool:
+    p_real, r_real = Path(os.path.realpath(str(PLUGIN_ROOT))), Path(os.path.realpath(str(repo)))
+    if (r_real / "config").is_symlink() or not (r_real / "engine" / "onegov" / "cli.py").is_file():
+        return False
+    if r_real == p_real:
+        return True
+    (p_anc, p_cg), (r_anc, r_cg) = resolve_worktree_anchor(p_real), resolve_worktree_anchor(r_real)
+    return bool(p_cg is not None and r_cg is not None and p_cg == r_cg and p_anc == r_anc)
+
+
 def _load_builtin_native_slots(repo: Path) -> List[Dict[str, Any]]:
-    cands = [Path(repo) / "config" / "native-slots.yaml", Path(PLUGIN_ROOT) / "config" / "native-slots.yaml"]
+    cands = [Path(repo) / "config" / "native-slots.yaml", Path(PLUGIN_ROOT) / "config" / "native-slots.yaml"] if _is_authentic_plugin_repo(repo) else [Path(PLUGIN_ROOT) / "config" / "native-slots.yaml"]
     for fp in cands:
         if fp.is_file() and not fp.is_symlink():
             doc = load_yaml_file(fp)
@@ -65,15 +77,19 @@ def load_native_slots(repo: Path, state_dir: Path, policy: Mapping[str, Any]) ->
 
 
 def _probe_mcp_browser_config(repo: Path, host_cli: str) -> Tuple[bool, str]:
+    h = safe_home_dir()
     cands: List[Path] = [Path(repo) / ".mcp.json"]
     if host_cli == "claude-code":
-        cands.append(Path.home() / ".claude.json")
+        cands.append(h / ".claude.json")
     elif host_cli == "cursor":
-        cands.extend([Path(repo) / ".cursor" / "mcp.json", Path.home() / ".cursor" / "mcp.json"])
+        cands.extend([Path(repo) / ".cursor" / "mcp.json", h / ".cursor" / "mcp.json"])
     for fp in cands:
         if not fp.is_file() or fp.is_symlink():
             continue
-        doc = read_json(fp, default=None)
+        try:
+            doc = read_json(fp, default=None)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
         if not isinstance(doc, dict):
             continue
         servers = doc.get("mcpServers") if isinstance(doc.get("mcpServers"), dict) else {}
@@ -105,20 +121,18 @@ def _compute_slot_roles(slot: Dict[str, Any], repo: Path, policy: Dict[str, Any]
     for role_id in decl:
         if role_id == "arbitrator":
             continue
-        if role_id == "orchestrator":
-            auth.append(role_id)
-            continue
         try:
             cap = load_role_capability(role_id, policy=policy, repo_root=repo)
         except (ValueError, FileNotFoundError):
             continue
-        if pkind == "cli_native_subagent" and sub_t and sub_t not in (cap.allowed_native_subagents or ()):
-            continue
-        if pkind == "cli_native_subagent" and not hook_filtered and role_id != "orchestrator":
-            continue
-        cap_tags = {t.lower() for t in (cap.allowed_native_capability_tags or ())}
-        if cap_tags and tags and not (cap_tags & tags):
-            continue
+        if role_id != "orchestrator":
+            if pkind == "cli_native_subagent" and sub_t and sub_t not in (cap.allowed_native_subagents or ()):
+                continue
+            if pkind == "cli_native_subagent" and not hook_filtered:
+                continue
+            cap_tags = {t.lower() for t in (cap.allowed_native_capability_tags or ())}
+            if tags and not (cap_tags & tags):
+                continue
         blind = role_id in ("reviewer", "verifier") and bool((nb.get("guard_constraints") or {}).get("blind_barrier", False))
         clean_slot = {k: v for k, v in slot.items() if not str(k).startswith("_")}
         perm = check_slot_permission(clean_slot, cap.side_effect_class, policy, role_id=role_id, base_role_id=cap.base_role_id, blind_active=blind)

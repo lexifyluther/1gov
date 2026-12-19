@@ -331,8 +331,8 @@ def check_four_tier_prevention(handoff: Dict[str, Any], policy: Dict[str, Any], 
                 errs.append(f"PROSE_ONLY_PREVENTION_FORBIDDEN: {htype} with v3_modules/v4_modules cannot use tier4_prose_only (LAW-09.1)")
             if payload.get("pure_doc_deliverable") is not True:
                 errs.append(f"PROSE_ONLY_PREVENTION_FORBIDDEN: {htype} tier4_prose_only requires payload.pure_doc_deliverable=true (LAW-09.1)")
-        elif htype == "build_packet" and payload.get("pure_doc_deliverable") is False:
-            errs.append("PROSE_ONLY_PREVENTION_FORBIDDEN: build_packet with pure_doc_deliverable=false cannot use tier4_prose_only (LAW-09.1)")
+        elif htype == "build_packet" and payload.get("pure_doc_deliverable") is not True:
+            errs.append("PROSE_ONLY_PREVENTION_FORBIDDEN: build_packet tier4_prose_only requires payload.pure_doc_deliverable=true (LAW-09.1)")
     for i, df in enumerate(defects):
         if df.get("prevention_tier") == PreventionTier.TIER4_PROSE_ONLY.value:
             _check_tier4_use(f"defects[{i}].prevention_tier", df.get("tier4_justification") or payload.get("tier4_justification"), list(dict.fromkeys([*base_targets, *_strip_location_paths(df.get("location"))])), errs)

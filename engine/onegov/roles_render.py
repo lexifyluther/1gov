@@ -169,20 +169,19 @@ def render_bound_agent(role_id: str, role_profile: Dict[str, Any], prompt_core_t
     desc, acct = _flat(role_profile.get("description") or f"1GOV {rid} agent"), _flat(role_profile.get("accountability") or "")
     tier, sec = str(role_profile.get("model_tier") or "standard").strip(), str(role_profile.get("max_side_effect_class") or "read_only").strip()
     sp = str(role_profile.get("shell_policy") or "none").strip()
-    rs = ", ".join(str(p) for p in (role_profile.get("read_scope") or [])) or "(none)"
-    ws = ", ".join(str(p) for p in (role_profile.get("write_scope") or [])) or "(none — read-only)"
-    skills = ", ".join(str(s) for s in (role_profile.get("allowed_skills") or []))
-    forb = ", ".join(str(a) for a in (role_profile.get("forbidden_actions") or []))
-    kpis = " | ".join(f"`{_flat(o.get('id'))}` ({_flat(o.get('goal'))})" for o in (role_profile.get("objectives") or []) if isinstance(o, dict) and o.get("id"))
+    rs = ",".join(str(p) for p in (role_profile.get("read_scope") or [])) or "none"
+    ws = ",".join(str(p) for p in (role_profile.get("write_scope") or [])) or "none"
+    skills = ",".join(str(s) for s in (role_profile.get("allowed_skills") or [])) or "none"
+    forb = ",".join(str(a) for a in (role_profile.get("forbidden_actions") or [])) or "none"
+    kpis = ",".join(_flat(o.get("id")) for o in (role_profile.get("objectives") or []) if isinstance(o, dict) and o.get("id"))
+    mandate = f"{acct} (`{kpis}`)" if (acct and kpis) else (acct or (f"`{kpis}`" if kpis else f"`{rid}` (`{sec}`)"))
     lines = [
         "---", f"name: 1gov-{rid}", f"description: {json.dumps(desc, ensure_ascii=False)}", f"tools: [{tools_s}]",
         f"model_tier: {tier}", f"max_side_effect_class: {sec}", f"target_cli: {cli_name}", "---", "",
         f"## Layer 3B Mandate Summary (`{rid}`)",
-        f"- **Accountability:** {acct}" if acct else f"- **Role:** `{rid}`",
-        f"- **KPIs:** {kpis}" if kpis else f"- **Side-Effect Cap:** `{sec}`",
-        f"- **Read Scope:** `{rs}` | **Write Scope:** `{ws}` | **Shell:** `{sp}`",
-        f"- **Core Skills:** `{skills}` (Open Ecosystem `LAW-17.2` enabled)",
-        f"- **Forbidden:** `{forb}`", "", prompt_core_text.strip(),
+        f"- **Mandate & KPIs:** {mandate}",
+        f"- **Scopes & Shell:** read=`{rs}` | write=`{ws}` | shell=`{sp}`",
+        f"- **Skills (`LAW-17.2`):** `{skills}` | **Forbidden:** `{forb}`", "", prompt_core_text.strip(),
     ]
     text = "\n".join(lines) + "\n"
     check_body = "\n".join(ln for ln in text.splitlines() if not ln.startswith("target_cli:"))
@@ -265,6 +264,9 @@ def _render_role_facts(rid: str, rp: Dict[str, Any]) -> str:
         f"- **Điều cấm cứng 0-token:** {_vi_list('forbidden_actions', rp.get('forbidden_actions') or [])}.",
         f"- **Hạn mức:** Tỷ trọng **{w_pct}%** · Cấp trước **{sr_pct}%** · Gia hạn tự chủ tối đa **{int(rb.get('max_autonomous_extensions', 0))} đợt** · Người duyệt gia hạn: {approver}.",
     ]
+    nat_subs = ", ".join(f"`{s}`" for s in (rp.get("allowed_native_subagents") or [])) or "Không mở phiên phụ bản địa"
+    nat_tags = ", ".join(f"`{t}`" for t in (rp.get("allowed_native_capability_tags") or [])) or "Không mở thẻ năng lực bản địa"
+    lines.append(f"- **Năng lực CLI bản địa:** Phiên phụ: {nat_subs} · Thẻ năng lực: {nat_tags}.")
     if po := rp.get("phase_overrides"):
         notes = []
         if "tier_s_direct" in po:

@@ -107,7 +107,7 @@ _GIT_RO_SPECS: Dict[str, FlagSpec] = {
     "check-ignore": _sp("qvnz", "", "", ("--quiet", "--verbose", "--non-matching", "--no-index")),
     "branch": _sp("arvlq", "", "", ("--all", "--remotes", "--verbose", "--list", "--quiet", "--show-current", "--merged", "--no-merged"), ("--contains", "--no-contains", "--sort", "--format")),
     "tag": _sp("lv", "n", "", ("--list", "--verify", "--merged", "--no-merged"), ("--contains", "--no-contains", "--sort", "--format", "--points-at")),
-    "config": _sp("lz", "", "", ("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "--show-origin", "--show-scope", "--null", "--name-only", "--local", "--global")),
+    "config": _sp("lz", "", "", ("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "--show-origin", "--show-scope", "--null", "--name-only", "--local")),
     "worktree": _sp("vz", "", "", ("--porcelain", "--verbose")),
     "grep": _sp("inlcwhqvEFGPzI", "", "efmABC", ("--ignore-case", "--line-number", "--files-with-matches", "--name-only", "--files-without-match", "--count", "--word-regexp", "--invert-match", "--quiet", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--null", "--cached", "--heading", "--break", "--full-name", "--show-function", "--function-context", "--only-matching", "--no-color", "--all-match", "--column"), ("--max-count", "--max-depth", "--context", "--before-context", "--after-context", "--file"), ("--color",)),
     "show-ref": _sp("qdsh", "", "", ("--head", "--heads", "--tags", "--dereference", "--verify", "--quiet", "--exists"), (), ("--hash", "--abbrev", "--exclude-existing")),
@@ -163,20 +163,26 @@ def _branch_cands(sargs: List[str], chars: str) -> List[str]:
         elif not a.startswith("--") and len(a) > 2:
             out.extend(a[k + 1 :] for k, ch in enumerate(a[1:], 1) if ch in chars and k + 1 < len(a))
     return out
-def _inspect_git_push(sargs: List[str], pos: List[str], violations: List[str]) -> None:
+def _inspect_git_push(sargs: List[str], pos: List[str], violations: List[str], *, network_isolated: bool = False) -> None:
+    if network_isolated:
+        violations.append("FORBIDDEN_NETWORK_ISOLATED_GIT: 'git push' blocked when autonomy.network_isolated is true (LAW-01.1)")
+        return
     has_f, has_d, f_all = any(a.split("=", 1)[0] in ("--force", "--force-with-lease", "--force-if-includes") or _short_has(a, "f") for a in sargs), any(a == "--delete" or _short_has(a, "d") for a in sargs), any(a in ("--all", "--tags") for a in sargs)
     refs = pos[1:] if len(pos) >= 2 else (pos if has_d else [])
     for rs in refs:
+        dst_ref = rs.split(":", 1)[1] if ":" in rs else rs.lstrip("+")
         if rs in (":", "+:"):
             violations.append(f"FORBIDDEN_FORCE_PUSH: matching/empty refspec '{rs}' is blocked (LAW-03.2)")
         elif (rs.startswith(":") and _is_protected_branch(rs[1:], treat_implicit_as_protected=True)) or (has_d and _is_protected_branch(rs, treat_implicit_as_protected=True)):
             violations.append(f"FORBIDDEN_BRANCH_DELETE: deleting protected branch '{rs}' is blocked (LAW-03.2)")
-        elif rs.startswith("+") and _is_protected_branch(rs.split(":", 1)[1] if ":" in rs else rs[1:], treat_implicit_as_protected=True):
+        elif rs.startswith("+") and _is_protected_branch(dst_ref, treat_implicit_as_protected=True):
             violations.append(f"FORBIDDEN_FORCE_PUSH: force refspec '{rs}' targets protected/HEAD branch (LAW-03.2)")
+        elif _is_protected_branch(dst_ref, treat_implicit_as_protected=False):
+            violations.append(f"FORBIDDEN_PROTECTED_BRANCH_PUSH: direct push to protected branch '{rs}' is blocked (LAW-01.1/LAW-03.2)")
     if has_f and (f_all or not refs or any(_is_protected_branch(rs.split(":", 1)[-1], treat_implicit_as_protected=True) for rs in refs)):
         violations.append("FORBIDDEN_FORCE_PUSH: force-pushing protected/HEAD/default branch is blocked (LAW-03.2)")
 
-def inspect_git_cmd(toks: List[str], violations: List[str], *, ro_only: bool = False) -> None:
+def inspect_git_cmd(toks: List[str], violations: List[str], *, ro_only: bool = False, network_isolated: bool = False) -> None:
     i, n, gflags, val_g = 1, len(toks), [], ("-C", "-c", "--git-dir", "--work-tree", "--config-env", "--exec-path", "--namespace", "--super-prefix")
     while i < n and toks[i].startswith("-"):
         t = toks[i]
@@ -221,7 +227,9 @@ def inspect_git_cmd(toks: List[str], violations: List[str], *, ro_only: bool = F
     if sub in ("rm", "mv", "restore", "checkout", "add") and any(p.startswith(":") for p in pos):
         violations.append(f"FORBIDDEN_GIT_PATHSPEC_MAGIC: pathspec magic ':...' blocked on 'git {sub}' (LAW-13.1)")
     if sub == "push":
-        _inspect_git_push(pre_fl, pos, violations)
+        _inspect_git_push(pre_fl, pos, violations, network_isolated=network_isolated)
+    elif network_isolated and sub in ("fetch", "pull"):
+        violations.append(f"FORBIDDEN_NETWORK_ISOLATED_GIT: 'git {sub}' blocked when autonomy.network_isolated is true (LAW-01.1)")
     elif sub == "branch":
         is_mv, is_rem = any(a == "--move" or _short_has(a, "mM") for a in pre_fl), any(a in ("--remotes", "--all") or _short_has(a, "ra") for a in pre_fl)
         is_mut = is_mv or any(a in ("--delete", "--copy", "--force") or _short_has(a, "dDcCf") for a in pre_fl)

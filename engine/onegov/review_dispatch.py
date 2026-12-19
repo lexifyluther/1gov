@@ -183,7 +183,7 @@ def _persist_sealed_review(state_dir: Path, repo: Path, ho: Dict[str, Any], *, t
     safe_tid, hp = validate_safe_id(tid, "task_id"), run_git(repo, ["rev-parse", "HEAD"])
     head_sha = str(cap.get("head_rev") or "").strip() or ((hp.stdout or "").rstrip("\r\n") if hp.returncode == 0 else "")
     body = {
-        "schema_version": "2.3", "task_id": safe_tid, "stage_id": sid, "workflow_id": wf_id, "review_subject": subj, "verdict": eff_verdict,
+        "schema_version": "2.4", "task_id": safe_tid, "stage_id": sid, "workflow_id": wf_id, "review_subject": subj, "verdict": eff_verdict,
         "auto_waived_from_rejected": bool(auto_waived_from_rejected), "waived_residual_defect_ids": list(waived_ids), "head_sha": head_sha,
         "capsule_sha256": str(cap.get("capsule_sha256") or "").strip(), "author_session": str(cap.get("author_session") or cap.get("builder_session") or "").strip(),
         "reviewer_session": (reviewer_session.strip() or str(cap.get("reviewer_session") or "").strip()), "handoff_sha256": canonical_sha256(ho),
@@ -194,9 +194,8 @@ def _persist_sealed_review(state_dir: Path, repo: Path, ho: Dict[str, Any], *, t
     atomic_write_json(out_p, {**body, "hmac_signed": True, "receipt_hmac": sign_record(body, state_dir)}, secret_policy="redact")
     return out_p
 
-def _dual_reset_breakers(state_dir: Path, tid: str, sid: str, run_script_fn: Callable[..., Dict[str, Any]]) -> Optional[str]:
-    reset_ids = list(dict.fromkeys(x for x in (tid, sid) if x))
-    for rid in reset_ids:
+def _check_breaker_fraud_locks(state_dir: Path, tid: str, sid: str) -> Optional[str]:
+    for rid in list(dict.fromkeys(x for x in (tid, sid) if x)):
         try:
             sf = Path(state_dir) / "breakers" / f"{validate_safe_id(rid, 'task_id')}.json"
         except ValueError:
@@ -205,8 +204,14 @@ def _dual_reset_breakers(state_dir: Path, tid: str, sid: str, run_script_fn: Cal
             bdoc = read_json(sf, default=None)
             if isinstance(bdoc, dict) and bdoc.get("fraud_locked") is True:
                 return f"FRAUD_LOCK_REQUIRES_UNLOCK_FRAUD: breaker '{rid}' is fraud_locked"
-    for rid in reset_ids:
-        res = run_script_fn("skills/1gov-debug/scripts/breaker-triage.py", ["reset-tech", "--state-dir", str(state_dir), "--task-id", rid, "--clear-infra", "--mark-resolved", "--json"], state_dir=state_dir, task_id=tid, stage_id=sid or None)
+    return None
+
+def _dual_reset_breakers(state_dir: Path, tid: str, sid: str, run_script_fn: Callable[..., Dict[str, Any]], *, approved_review_seal: Optional[Path] = None) -> Optional[str]:
+    if ferr := _check_breaker_fraud_locks(state_dir, tid, sid):
+        return ferr
+    seal_args = ["--approved-review-seal", str(approved_review_seal)] if approved_review_seal is not None else []
+    for rid in list(dict.fromkeys(x for x in (tid, sid) if x)):
+        res = run_script_fn("skills/1gov-debug/scripts/breaker-triage.py", ["reset-tech", "--state-dir", str(state_dir), "--task-id", rid, "--clear-infra", "--mark-resolved", *seal_args, "--json"], state_dir=state_dir, task_id=tid, stage_id=sid or None)
         parsed = res.get("parsed") if isinstance(res.get("parsed"), dict) else {}
         if res.get("exit_code") == 2 or parsed.get("fraud_locked") is True:
             return f"FRAUD_LOCK_REQUIRES_UNLOCK_FRAUD: breaker '{rid}' is fraud_locked"
@@ -241,7 +246,7 @@ def _finalize_approved_review(ctx: Dict[str, Any], *, eff_verdict: str, auto_wai
         s1_chk = validate_stage1_cognitive_audits(ctx["ho"], ctx["policy"], require_domain_checks=(str(ctx["ho"].get("risk_tier") or "") == "L" or bool((load_stage1_spec_approval(state_dir) or {}).get("has_visual_acc"))))
         if not s1_chk["passed"]:
             return 1, {"command": "review", "passed": False, "workflow": wf_id, "verdict": eff_verdict, "outcome": "invalid_review_envelope", "error": s1_chk["error"], "spec_cognitive_audit": s1_chk}
-    if ferr_brk := _dual_reset_breakers(state_dir, tid, sid, ctx["run_script_fn"]):
+    if ferr_brk := _check_breaker_fraud_locks(state_dir, tid, sid):
         return 2, {"command": "review", "passed": False, "error": ferr_brk, "workflow": wf_id, "verdict": "quarantined_fraud", "fraud_locked": True}
     if merr := _sync_five_whys_marker(state_dir, sid, ctx["exp_subj"], ctx["payload"], str(ctx["ho"].get("handoff_id") or ""), eff_verdict):
         return 1, {"command": "review", "passed": False, "error": merr, "workflow": wf_id, "verdict": eff_verdict}
@@ -251,7 +256,11 @@ def _finalize_approved_review(ctx: Dict[str, Any], *, eff_verdict: str, auto_wai
         kw = {"spec_files_sha256": sinfo[2], **({"spec_files_byte_len": blens} if "spec_files_byte_len" in getattr(getattr(fn, "__code__", None), "co_varnames", ()) else {})}
         fn(state_dir, sid, sinfo[0], sinfo[1], **kw)
     sealed_p = _persist_sealed_review(state_dir, repo, ctx["ho"], tid=tid, sid=sid, wf_id=wf_id, subj=ctx["exp_subj"], from_role=ctx["from_role"], cap=cap, eff_verdict=eff_verdict, auto_waived_from_rejected=auto_waived_from_rejected, waived_ids=waived_ids, assurance=mc, reviewer_session=checker_s)
+    if ferr_brk := _dual_reset_breakers(state_dir, tid, sid, ctx["run_script_fn"], approved_review_seal=sealed_p):
+        return 2, {"command": "review", "passed": False, "error": ferr_brk, "workflow": wf_id, "verdict": "quarantined_fraud", "fraud_locked": True}
     routing = route_workflow_outcome(state_dir, ctx["wf_file"], eff_verdict, step_id=ctx["step_id"], task_id=tid, stage_id=sid)
+    if not routing.get("passed"):
+        return 1, {"command": "review", "passed": False, "error": str(routing.get("error") or "WORKFLOW_ROUTING_FAILED"), "workflow": wf_id, "verdict": eff_verdict, "sealed_review_path": str(sealed_p), "routing": routing}
     extra: Dict[str, Any] = {**({"waived_residual_defect_ids": list(waived_ids)} if waived_ids else {}), **({"five_whys_reused_from": reused_from} if reused_from else {})}
     if breaker_info is not None:
         extra["breaker"] = breaker_info
@@ -295,7 +304,8 @@ def _dispatch_technical_rejection(ctx: Dict[str, Any], tax: Dict[str, Any]) -> T
     else:
         out_key = "rejected_technical"
     routing = route_workflow_outcome(state_dir, wf_file, out_key, step_id=ctx["step_id"], task_id=tid, stage_id=sid)
-    return 1, {"command": "review", "passed": False, "workflow": wf_id, "verdict": ctx["verdict"], "outcome": out_key, "breaker": br_p, "envelope": ctx["env_check"], "mandatory_skills": ctx["ms"], "routing": routing, **({"idempotent_replay": True} if br_p.get("idempotent_replay") else {})}
+    rerr = {"error": str(routing.get("error") or "WORKFLOW_ROUTING_FAILED")} if not routing.get("passed") else {}
+    return 1, {"command": "review", "passed": False, **rerr, "workflow": wf_id, "verdict": ctx["verdict"], "outcome": out_key, "breaker": br_p, "envelope": ctx["env_check"], "mandatory_skills": ctx["ms"], "routing": routing, **({"idempotent_replay": True} if br_p.get("idempotent_replay") else {})}
 
 def dispatch_review_handoff(
     *, ho: Dict[str, Any], repo: Path, policy: Dict[str, Any], state_dir: Path,
@@ -360,5 +370,6 @@ def dispatch_review_handoff(
         return _finalize_approved_review(ctx, eff_verdict=verdict, auto_waived_from_rejected=False, waived_ids=waived)
     if ho.get("status") == "appealed" and wf_file == "stage2-review.yaml":
         routing = route_workflow_outcome(state_dir, wf_file, "builder_disputes_scope", step_id=step_id, task_id=tid, stage_id=sid)
-        return 1, {"command": "review", "passed": False, "workflow": wf_id, "verdict": verdict, "outcome": "builder_disputes_scope", "envelope": env_check, "mandatory_skills": ms, "routing": routing}
+        rerr = {"error": str(routing.get("error") or "WORKFLOW_ROUTING_FAILED")} if not routing.get("passed") else {}
+        return 1, {"command": "review", "passed": False, **rerr, "workflow": wf_id, "verdict": verdict, "outcome": "builder_disputes_scope", "envelope": env_check, "mandatory_skills": ms, "routing": routing}
     return _dispatch_technical_rejection(ctx, tax)

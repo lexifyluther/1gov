@@ -13,6 +13,7 @@ from onegov import PLUGIN_ROOT
 from onegov.common import atomic_write_json, glob_match, is_protected_governance_rel, norm_rel, redact_secrets, resolve_worktree_anchor
 from onegov.receipt_auth import compute_repo_snapshot_sha
 from onegov.formal_builtins import run_builtin_v3_bmc, run_builtin_v4_exhaustive
+from onegov.platform_compat import is_windows, utf8_subprocess_kwargs
 from onegov.targets import has_git_dir_part, path_is_within
 
 _V3_TOOLS, _V4_TOOLS = ("tlc", "quint", "z3", "alloy"), ("lake", "lean", "coqchk", "kani")
@@ -20,7 +21,7 @@ TOOLCHAIN_ALIASES: Dict[str, Tuple[str, ...]] = {"tla-plus": ("tlc",), "lean4": 
 _SKIP_DIRS = frozenset({".git", ".hg", ".svn", "__pycache__", "node_modules", ".venv", "venv"})
 _SELF_RIGOR_TARGETS: Dict[str, FrozenSet[str]] = {
     "V3": frozenset({"guard_cli_native", "merge_gates", "review_dispatch", "roles_flow", "router", "router_receipts", "verify_gates"}),
-    "V4": frozenset({"budget", "budget_clock", "ecosystem", "handoff", "lint_rules", "public_hygiene", "public_hygiene_git", "receipt_auth", "roles_data", "roles_lease", "roles_session", "router_receipts", "session_attest", "spec_audit", "verify_dossier"}),
+    "V4": frozenset({"budget", "budget_clock", "capsule", "common", "ecosystem", "glob_algebra", "handoff", "lint_rules", "public_hygiene", "public_hygiene_git", "receipt_auth", "roles_data", "roles_lease", "roles_session", "router_receipts", "session_attest", "spec_audit", "verify_dossier", "verify_evidence"}),
 }
 _EXPLICIT_SHADOW_STEMS = frozenset({"site", "runpy", "sitecustomize", "usercustomize", "unittest", "pytest", "doctest", "onegov", "encodings", "pkgutil", "zipimport", "importlib", "io", "codecs", "abc", "os", "sys", "builtins", "re", "json", "subprocess", "shutil", "tempfile", "pathlib", "hashlib", "hmac", "types", "typing", "functools", "itertools", "collections", "inspect", "traceback", "warnings", "logging", "argparse", "struct", "stat", "glob", "fnmatch", "time", "datetime", "threading", "signal", "ast", "gc"})
 _FORBIDDEN_SHADOW_STEMS = frozenset(s.lower() for s in (_EXPLICIT_SHADOW_STEMS | frozenset(getattr(sys, "stdlib_module_names", frozenset()))))
@@ -40,18 +41,28 @@ def expand_formal_toolchains(rigor: str, policy: Dict[str, Any]) -> Tuple[List[s
     cands = list(dict.fromkeys(exp for item in raw if (tok := str(item or "").strip()) for exp in TOOLCHAIN_ALIASES.get(tok.lower(), (tok,))))
     return cands, {t: found for t in cands if (found := shutil.which(t))}
 def resolve_formal_target_files(repo_root: Path, mods: Sequence[str]) -> Tuple[List[str], List[str]]:
-    res_f, miss, all_f = [], [], None
+    res_f, miss, all_f, repo_real = [], [], None, Path(os.path.realpath(str(repo_root)))
     for pat in mods:
-        n = norm_rel(pat)
+        raw = str(pat or "").strip()
+        if not raw or Path(raw).is_absolute() or (len(raw) >= 2 and raw[1] == ":") or raw.startswith(("/", "\\", "~")):
+            miss.append(pat)
+            continue
+        try:
+            n = norm_rel(raw, strict=True)
+        except ValueError:
+            miss.append(pat)
+            continue
         if any(c in n for c in "*?["):
             if all_f is None:
-                all_f = [norm_rel(str((Path(r) / f).relative_to(repo_root))) for r, ds, fs in os.walk(repo_root) for _ in [ds.__setitem__(slice(None), sorted(d for d in ds if d not in _SKIP_DIRS))] for f in sorted(fs)]
+                all_f = [norm_rel(str((Path(r) / f).relative_to(repo_real))) for r, ds, fs in os.walk(repo_real) for _ in [ds.__setitem__(slice(None), sorted(d for d in ds if d not in _SKIP_DIRS))] for f in sorted(fs)]
             hits = [f for f in all_f if glob_match(f, n)]
             res_f.extend(h for h in hits if h not in res_f) if hits else miss.append(pat)
-        elif (repo_root / n).exists():
-            res_f.append(n) if n not in res_f else None
         else:
-            miss.append(pat)
+            cand = repo_real / n
+            if cand.exists() and not cand.is_symlink() and path_is_within(Path(os.path.realpath(str(cand))), repo_real, strict_allow=True)[0]:
+                res_f.append(n) if n not in res_f else None
+            else:
+                miss.append(pat)
     return res_f, miss
 def _resolve_v2_dir_phys(repo_real: Path, d: str, ns: str, runner_roots: Sequence[Path]) -> Tuple[Optional[Path], Optional[str]]:
     if Path(d).is_absolute() or ns.startswith("/") or (len(ns) >= 2 and ns[1] == ":"):
@@ -134,7 +145,7 @@ def _resolve_self_hosting_targets(repo_real: Path, target_reals: Iterable[str], 
     stems, own, other = {Path(t).stem for t in tset}, _SELF_RIGOR_TARGETS.get(lvl, frozenset()), _SELF_RIGOR_TARGETS["V4" if lvl == "V3" else "V3"]
     if stems <= (_SELF_RIGOR_TARGETS["V3"] | _SELF_RIGOR_TARGETS["V4"]) and (stems & own) and (stems & other):
         tset = {t for t in tset if Path(t).stem in own}
-    return tset, (frozenset(Path(t).stem for t in tset) | own) - {"formal_engine", "formal_builtins", "__init__"}
+    return tset, (frozenset(Path(t).stem for t in tset) | own | {"platform_compat"}) - {"formal_engine", "formal_builtins", "__init__"}
 def _is_pass_ellip(stmt: ast.AST) -> bool:
     return isinstance(stmt, ast.Pass) or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis)
 def _banned_import_root(root: str) -> bool:
@@ -193,7 +204,7 @@ def discover_builtin_proof_files(repo_root: Path, rigor: str, resolved_files: Se
             cands.extend(sorted(d.glob(f"{pref}*.py"))) if (d.is_dir() and not d.is_symlink()) else None
         cands.extend(fp for rf in resolved_files if (fp := Path(os.path.realpath(str(repo_real / rf)))).is_file() and fp.suffix == ".py" and fp.name.startswith(pref))
     return [Path(rp) for rp in dict.fromkeys(os.path.realpath(str(p)) for p in cands) if Path(rp).is_file() and path_is_within(Path(rp), repo_real, strict_allow=True)[0]]
-def execute_formal_in_isolation(rigor: str, proof_files: Sequence[Path], target_files: Sequence[Path], repo_root: Path, *, phase: str = "impl", timeout: int = 120) -> Dict[str, Any]:
+def execute_formal_in_isolation(rigor: str, proof_files: Sequence[Path], target_files: Sequence[Path], repo_root: Path, *, phase: str = "impl", timeout: int = 120, precomputed_pre_sha: Optional[str] = None) -> Dict[str, Any]:
     lvl, eff_phase = rigor.strip().upper(), (phase or "impl").strip().lower()
     backend, repo_real = ("builtin_python_bmc" if lvl == "V3" else "builtin_python_exhaustive"), Path(os.path.realpath(str(repo_root)))
     fail = lambda err, **kw: {"passed": False, "skipped": False, "rigor": lvl, "phase": eff_phase, "backend": backend, "error": err, **kw}
@@ -206,12 +217,26 @@ def execute_formal_in_isolation(rigor: str, proof_files: Sequence[Path], target_
             return fail(f"FORMAL_PROOF_FILE_NOT_FOUND: {pf}")
         if ast_viols := audit_formal_proof_ast(pf, allowed_self_targets=allowed_self):
             return fail(ast_viols[0] if ast_viols[0].startswith("FORMAL_AST_") else f"FORMAL_AST_FORBIDDEN: {ast_viols[0]}", ast_violations=ast_viols)
-    pre_sha, nonce = compute_repo_snapshot_sha(repo_real), secrets.token_hex(8)
+    pre_sha, nonce = (precomputed_pre_sha or compute_repo_snapshot_sha(repo_real)), secrets.token_hex(8)
     with tempfile.TemporaryDirectory(prefix="1gov-formal-") as tmp_dir:
-        rep_out = Path(tmp_dir) / f"report-{nonce}.json"
-        cmd = [sys.executable, "-I", str(Path(__file__).resolve()), "--rigor", lvl, "--phase", eff_phase, "--repo", str(repo_real), "--report-out", str(rep_out), "--nonce", nonce, "--proofs", *[str(p) for p in p_paths], *(["--targets", *[str(t) for t in t_paths]] if t_paths else [])]
+        tmp_p = Path(tmp_dir)
+        sb_home, sb_tmp, ro_file = tmp_p / "home", tmp_p / "tmp", tmp_p / "ro_sentinel"
+        sb_home.mkdir(parents=True, exist_ok=True)
+        sb_tmp.mkdir(parents=True, exist_ok=True)
+        ro_file.write_bytes(b"")
+        rep_out = tmp_p / f"report-{nonce}.json"
+        w_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(sb_home), "USERPROFILE": str(sb_home),
+            "TMP": str(sb_tmp), "TEMP": str(sb_tmp), "TMPDIR": str(sb_tmp), "PYTHONUTF8": "1",
+            "ONEGOV_FORMAL_TMP": str(sb_tmp), "ONEGOV_FORMAL_RO_STATE": str(ro_file / "blocked"),
+        }
+        if is_windows():
+            for wk in ("SYSTEMROOT", "WINDIR"):
+                if wv := os.environ.get(wk):
+                    w_env[wk] = wv
+        cmd = [sys.executable, "-I", str(Path(__file__).resolve()), "--rigor", lvl, "--phase", eff_phase, "--repo", str(repo_real), "--report-out", str(rep_out), "--nonce", nonce, "--pre-audited", "--proofs", *[str(p) for p in p_paths], *(["--targets", *[str(t) for t in t_paths]] if t_paths else [])]
         try:
-            proc = subprocess.run(cmd, cwd=str(repo_real), env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, capture_output=True, text=True, timeout=timeout, check=False)
+            proc = subprocess.run(cmd, cwd=str(repo_real), env=w_env, capture_output=True, timeout=timeout, check=False, **utf8_subprocess_kwargs())
         except subprocess.TimeoutExpired:
             return fail(f"FORMAL_TIMEOUT_{lvl}: exceeded {timeout}s")
         post_sha = compute_repo_snapshot_sha(repo_real)
@@ -228,49 +253,104 @@ def execute_formal_in_isolation(rigor: str, proof_files: Sequence[Path], target_
     if rep.get("passed") is True and proc.returncode != 0:
         return fail(f"FORMAL_WORKER_NONZERO_EXIT: worker exited {proc.returncode}", exit_code=proc.returncode)
     return {k: v for k, v in rep.items() if k != "nonce"} | {"skipped": False, "repo_snapshot_sha": post_sha}
-def _worker_run_proofs(lvl: str, eff_phase: str, proof_paths: Sequence[Path], target_reals: Set[str], allowed_self: FrozenSet[str] = frozenset()) -> Tuple[bool, Optional[str], List[Dict[str, Any]], Dict[str, int]]:
-    attr_name, runner = ("V3_MODELS", run_builtin_v3_bmc) if lvl == "V3" else ("V4_PROOFS", run_builtin_v4_exhaustive)
-    traced, pcache, results = {t: 0 for t in target_reals}, {}, []
+def _resolve_rp(fn: str, pcache: Dict[str, str]) -> str:
+    if fn in pcache:
+        return pcache[fn]
+    return pcache.setdefault(fn, "" if (not fn or fn.startswith("<")) else os.path.realpath(fn))
+def _open_formal_tracer(traced: Dict[str, int], pcache: Dict[str, str], active: bool) -> Tuple[Any, Any, Any]:
+    if not active:
+        noop = lambda: None
+        return noop, noop, noop
+    mon, tid = getattr(sys, "monitoring", None), None
+    if mon is not None:
+        for cand in range(5, -1, -1):
+            if mon.get_tool(cand) is None:
+                try:
+                    mon.use_tool_id(cand, "1gov_formal")
+                    tid = cand
+                    break
+                except ValueError:
+                    continue
+    if tid is not None:
+        armed: List[Any] = []
+        mon.restart_events()
+        def _on_start(code: Any, _off: int) -> Any:
+            if _resolve_rp(code.co_filename, pcache) in traced:
+                armed.append(code)
+                mon.set_local_events(tid, code, mon.events.LINE)
+            return mon.DISABLE
+        def _on_line(code: Any, _ln: int) -> Any:
+            if (rp := _resolve_rp(code.co_filename, pcache)) in traced:
+                traced[rp] += 1
+            return mon.DISABLE
+        mon.register_callback(tid, mon.events.PY_START, _on_start)
+        mon.register_callback(tid, mon.events.LINE, _on_line)
+        def _disarm_mon() -> None:
+            mon.set_events(tid, 0)
+            while armed:
+                mon.set_local_events(tid, armed.pop(), 0)
+        def _close_mon() -> None:
+            try:
+                _disarm_mon()
+                mon.register_callback(tid, mon.events.PY_START, None)
+                mon.register_callback(tid, mon.events.LINE, None)
+            finally:
+                mon.free_tool_id(tid)
+        return (lambda: mon.set_events(tid, mon.events.PY_START)), _disarm_mon, _close_mon
     def _line_tr(frame: Any, event: str, _arg: Any) -> Any:
         if event == "line" and (rp := pcache.get(frame.f_code.co_filename, "")) in traced:
             traced[rp] += 1
+            if all(v >= 1 for v in traced.values()):
+                sys.settrace(None)
+            return None
         return _line_tr
     def _call_tr(frame: Any, event: str, _arg: Any) -> Any:
         if event != "call":
             return None
-        fn = frame.f_code.co_filename
-        rp = pcache[fn] if fn in pcache else pcache.setdefault(fn, "" if (not fn or fn.startswith("<")) else os.path.realpath(fn))
-        return _line_tr if rp in traced else None
-    for idx, pf in enumerate(proof_paths):
-        if ast_viols := audit_formal_proof_ast(pf, allowed_self_targets=allowed_self):
-            return False, (ast_viols[0] if ast_viols[0].startswith("FORMAL_AST_") else f"FORMAL_AST_FORBIDDEN: {ast_viols[0]}"), results, traced
-        spec = importlib.util.spec_from_file_location(f"_onegov_proof_{idx}", str(pf))
-        if spec is None or spec.loader is None:
-            return False, f"FORMAL_PROOF_LOAD_FAILED: {pf}", results, traced
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[mod.__name__] = mod
-        spec.loader.exec_module(mod)
-        decls = getattr(mod, attr_name, None)
-        if not isinstance(decls, (list, tuple)) or not decls:
-            return False, f"FORMAL_NO_PROOF_DECLARATIONS: '{pf.name}' must define non-empty {attr_name}", results, traced
-        sys.settrace(_call_tr) if (eff_phase == "impl" and target_reals) else None
-        try:
-            for item in decls:
-                results.append(res := runner(item))
-                if not res.get("passed"):
-                    return False, str(res.get("error") or f"FORMAL_{lvl}_FAILED"), results, traced
-        finally:
+        rp = _resolve_rp(frame.f_code.co_filename, pcache)
+        if rp in traced and traced[rp] < 1:
+            return _line_tr
+        if all(v >= 1 for v in traced.values()):
             sys.settrace(None)
+        return None
+    return (lambda: sys.settrace(_call_tr) if any(v < 1 for v in traced.values()) else None), (lambda: sys.settrace(None)), (lambda: sys.settrace(None))
+def _worker_run_proofs(lvl: str, eff_phase: str, proof_paths: Sequence[Path], target_reals: Set[str], allowed_self: FrozenSet[str] = frozenset(), *, pre_audited: bool = False) -> Tuple[bool, Optional[str], List[Dict[str, Any]], Dict[str, int]]:
+    attr_name, runner = ("V3_MODELS", run_builtin_v3_bmc) if lvl == "V3" else ("V4_PROOFS", run_builtin_v4_exhaustive)
+    traced, pcache, results = {t: 0 for t in target_reals}, {}, []
+    arm_tr, disarm_tr, close_tr = _open_formal_tracer(traced, pcache, eff_phase == "impl" and bool(target_reals))
+    try:
+        for idx, pf in enumerate(proof_paths):
+            if not pre_audited and (ast_viols := audit_formal_proof_ast(pf, allowed_self_targets=allowed_self)):
+                return False, (ast_viols[0] if ast_viols[0].startswith("FORMAL_AST_") else f"FORMAL_AST_FORBIDDEN: {ast_viols[0]}"), results, traced
+            spec = importlib.util.spec_from_file_location(f"_onegov_proof_{idx}", str(pf))
+            if spec is None or spec.loader is None:
+                return False, f"FORMAL_PROOF_LOAD_FAILED: {pf}", results, traced
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod.__name__] = mod
+            spec.loader.exec_module(mod)
+            decls = getattr(mod, attr_name, None)
+            if not isinstance(decls, (list, tuple)) or not decls:
+                return False, f"FORMAL_NO_PROOF_DECLARATIONS: '{pf.name}' must define non-empty {attr_name}", results, traced
+            arm_tr()
+            try:
+                for item in decls:
+                    results.append(res := runner(item))
+                    if not res.get("passed"):
+                        return False, str(res.get("error") or f"FORMAL_{lvl}_FAILED"), results, traced
+            finally:
+                disarm_tr()
+    finally:
+        close_tr()
     if eff_phase == "impl" and (not target_reals or any(traced.get(t, 0) < 1 for t in target_reals)):
         names = ", ".join(Path(u).name for u in sorted(target_reals) if traced.get(u, 0) < 1) or "target_files"
         return False, f"FORMAL_TARGET_NOT_EXERCISED: impl-phase proof executed 0 lines in {names}", results, traced
     return True, None, results, traced
 def _worker_main(argv: Optional[Sequence[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="formal_engine.py", allow_abbrev=False)
-    for fl, kw in (("--rigor", {"required": True}), ("--phase", {"default": "impl"}), ("--repo", {"required": True}), ("--report-out", {"required": True}), ("--nonce", {"default": ""}), ("--proofs", {"nargs": "+", "required": True}), ("--targets", {"nargs": "*", "default": []})):
+    for fl, kw in (("--rigor", {"required": True}), ("--phase", {"default": "impl"}), ("--repo", {"required": True}), ("--report-out", {"required": True}), ("--nonce", {"default": ""}), ("--pre-audited", {"action": "store_true"}), ("--proofs", {"nargs": "+", "required": True}), ("--targets", {"nargs": "*", "default": []})):
         p.add_argument(fl, **kw)
     args = p.parse_args(argv)
-    lvl, eff_phase, nonce = args.rigor.strip().upper(), args.phase.strip().lower(), args.nonce
+    lvl, eff_phase, nonce, pre_aud = args.rigor.strip().upper(), args.phase.strip().lower(), args.nonce, bool(args.pre_audited)
     repo_real, rep_out = Path(os.path.realpath(args.repo)), Path(args.report_out)
     proof_paths, target_reals = [Path(os.path.realpath(x)) for x in args.proofs], {os.path.realpath(x) for x in args.targets}
     del p, args
@@ -286,7 +366,7 @@ def _worker_main(argv: Optional[Sequence[str]] = None) -> int:
             sys.modules.pop(mk, None)
     backend = "builtin_python_bmc" if lvl == "V3" else "builtin_python_exhaustive"
     try:
-        ok, err, results, traced = _worker_run_proofs(lvl, eff_phase, proof_paths, eff_targets, allowed_self)
+        ok, err, results, traced = _worker_run_proofs(lvl, eff_phase, proof_paths, eff_targets, allowed_self, pre_audited=pre_aud)
     except Exception as exc:
         ok, err, results, traced = False, f"FORMAL_PROOF_EXEC_ERROR: {type(exc).__name__}: {exc}", [], {t: 0 for t in eff_targets}
     metrics = ({"models_verified": len(results), "states_explored": sum(int(r.get("states_explored", 0)) for r in results), "transitions_verified": sum(int(r.get("transitions_verified", 0)) for r in results), "changed_transitions": sum(int(r.get("changed_transitions", 0)) for r in results), "targets_traced": sum(1 for c in traced.values() if c >= 1), "traced_lines_total": sum(traced.values())} if lvl == "V3" else {"proofs_verified": len(results), "domain_points_checked": sum(int(r.get("domain_points_checked", 0)) for r in results), "targets_traced": sum(1 for c in traced.values() if c >= 1), "traced_lines_total": sum(traced.values())})

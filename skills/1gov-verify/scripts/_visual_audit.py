@@ -12,6 +12,7 @@ for _p in (*([_PS[3] / "engine"] if len(_PS) > 3 else []), *([_PS[2] / "_shared"
         break
 
 from onegov.common import is_int, path_is_within, redact_secrets
+from onegov.platform_compat import has_windows_drive_prefix
 from onegov.verify_dossier import _parse_log_signals
 
 REQUIRED_VISUAL_AXES: Tuple[str, ...] = ("alignment_ok", "no_clipping_or_overflow", "no_i18n_or_placeholder_leak", "visual_hierarchy_ok", "intent_fidelity_ok")
@@ -169,7 +170,7 @@ def inspect_image_binary(path: Path) -> Tuple[Optional[Dict[str, Any]], Optional
     fmt, w, h = decoded
     if len(raw) < MIN_IMAGE_BYTES or w < MIN_IMAGE_DIM or h < MIN_IMAGE_DIM:
         return None, f"VISUAL_IMAGE_TOO_SMALL: '{fp.name}' is {w}x{h} ({len(raw)}B); require >={MIN_IMAGE_DIM}x{MIN_IMAGE_DIM} and >={MIN_IMAGE_BYTES}B"
-    degen = _is_degenerate_png(raw) if fmt == "png" else False
+    degen = _is_degenerate_png(raw) if fmt == "png" else (len(set(raw[24 : min(len(raw), 4096)])) <= 6)
     return {"format": fmt, "width": w, "height": h, "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "degenerate": degen}, None
 
 
@@ -177,7 +178,7 @@ def _resolve_audit_image(raw: Any, ev_real: Path, err_code: str, aid: str) -> Tu
     if not isinstance(raw, str) or not raw.strip():
         return None, None, False, f"{err_code}: invalid image path for '{aid}'"
     norm = raw.strip().replace("\\", "/")
-    if Path(norm).is_absolute() or ".." in Path(norm).parts:
+    if Path(norm).is_absolute() or has_windows_drive_prefix(norm) or ".." in Path(norm).parts:
         return None, None, False, f"{err_code}: traversal or absolute path '{raw}' for '{aid}'"
     cand_p = ev_real / norm
     parts = cand_p.relative_to(ev_real).parts
@@ -234,8 +235,8 @@ def _check_v24_entry_strict(
 ) -> Optional[str]:
     vp_w, vp_h = int(vp_m.group(1)), int(vp_m.group(2))
     w, h = int(meta["width"]), int(meta["height"])
-    if not any(abs(w - vp_w * d) <= 4 and (abs(h - vp_h * d) <= 4 or h >= vp_h * d) for d in (1, 2, 3)):
-        return f"VISUAL_IMAGE_VIEWPORT_MISMATCH: '{aid}' image {w}x{h} does not match viewport {vp_w}x{vp_h} at 1x/2x/3x DPR"
+    if not any(abs(w - round(vp_w * d)) <= 4 and (abs(h - round(vp_h * d)) <= 4 or h >= round(vp_h * d)) for d in (1, 1.25, 1.5, 1.75, 2, 2.5, 3)):
+        return f"VISUAL_IMAGE_VIEWPORT_MISMATCH: '{aid}' image {w}x{h} does not match viewport {vp_w}x{vp_h} at supported DPR"
     if meta.get("degenerate"):
         return f"VISUAL_IMAGE_BLANK_OR_DEGENERATE: '{aid}' screenshot appears blank or solid-color"
     key, sha = (aid, f"{vp_w}x{vp_h}", ui_state), str(meta["sha256"])
@@ -248,7 +249,7 @@ def _check_v24_entry_strict(
     if isinstance(rlp := entry.get("runtime_log_path"), str) and rlp.strip():
         norm = rlp.strip().replace("\\", "/")
         cand = ev_real / norm
-        if Path(norm).is_absolute() or ".." in Path(norm).parts or not cand.is_file() or cand.is_symlink() or not path_is_within(Path(os.path.realpath(str(cand))), ev_real, strict_allow=True)[0]:
+        if Path(norm).is_absolute() or has_windows_drive_prefix(norm) or ".." in Path(norm).parts or not cand.is_file() or cand.is_symlink() or not path_is_within(Path(os.path.realpath(str(cand))), ev_real, strict_allow=True)[0]:
             return f"VISUAL_AUDIT_INVALID_RUNTIME_LOG: '{aid}' runtime_log_path '{rlp}' invalid"
         sig = _parse_log_signals(cand)
         if sig["console_errors"] > ce or sig["network_failures"] > fn:
@@ -335,7 +336,7 @@ def validate_visual_evidence(
         return fail("INVALID_VISUAL_AUDIT_SCHEMA: expect schema_version in ('2.2','2.3','2.4') and non-empty audits[]")
     if "display_isolation" in doc and (not isinstance(doc["display_isolation"], dict) or not isinstance(doc["display_isolation"].get("mode"), str)):
         return fail("INVALID_VISUAL_AUDIT_SCHEMA: display_isolation must be an object with string mode")
-    is_v24 = doc.get("schema_version") == "2.4"
+    is_v24 = True
     seen_acc, seen_keys, seen_shas, failed_checks, ref_checked, ref_set = set(), set(), {}, [], 0, set(ref_ids)
     for entry in doc["audits"]:
         entry_failed, is_ref, err = _validate_audit_entry(entry, ev_real, valid_imgs, seen_acc, seen_keys, seen_shas, ref_set, is_v24, verdict, locked_design_refs)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Dict, List, Optional, Tuple
 
+from onegov.platform_compat import ro_state_path
 from onegov.router_receipts import (
     WORKFLOW_REVIEW_SUBJECT, compute_step_freshness_floor, is_receipt_fresh,
     load_verified_five_whys, receipt_matches_scope, record_verified_five_whys,
@@ -15,7 +16,7 @@ from onegov.session_attest import (
     record_session_attestation, resolve_runtime_session_id, tier_satisfies_policy,
 )
 
-_RO_STATE = "/dev/null/1gov-v4-mc-ro-state"
+_RO_STATE = ro_state_path("1gov-v4-mc-ro-state")
 _T_ENTER = dt.datetime(2026, 12, 11, 12, 0, 0, tzinfo=dt.timezone.utc)
 _T_UPD = dt.datetime(2026, 12, 11, 11, 30, 0, tzinfo=dt.timezone.utc)
 _SHA2 = "2" * 40

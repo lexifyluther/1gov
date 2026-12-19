@@ -10,6 +10,7 @@ from onegov.guard_lex import ParsedSegment, check_inline_env_key, check_python_n
 from onegov.guard_role import MUTATE_VERBS, _STAGING_HANDOFF_ROLES, _extract_git_parts, _inspect_rm_basics, _normalize_spike_dirs, _tok_hits_forbidden_state, _validate_extra_cwd, advance_cwd_op, check_sed_safe, check_segment_write_targets, check_write_target_path, load_cap_safe, step_cwd_state
 from onegov.guard_runners import V2_RUNNER_SPECS, check_v2_runner_safe, resolve_runner_extra_roots, validate_reporter_flags
 from onegov.guard_shell_tools import check_browser_cmd_safe, check_dev_runner_safe, check_find_safe, check_npm_safe, check_npx_dev_safe, extract_find_roots, extract_python_json_tool_args, require_architect_spike_cwd
+from onegov.platform_compat import has_windows_drive_prefix, safe_home_dir, strip_exe_suffix
 from onegov.roles_data import RoleCapability, check_1gov_role_rbac, check_read_path_policy, extract_1gov_sub_pos, is_authentic_1gov_invocation, is_verifier_pre_seal_active
 from onegov.targets import decode_target_uri, is_glob_pattern, is_node_modules_bin_exe, is_trusted_browser_exe, is_trusted_exe_path, is_verified_linked_worktree, path_is_within, resolve_canonical_target, validate_repo_cwd
 
@@ -61,7 +62,7 @@ def check_read_target_policy(raw_arg: str, base: Path, repo_real: Path, state_re
         return next((f"READ_GLOB_EXPANSION_LIMIT_EXCEEDED: read glob '{raw_arg}' exceeds 500 matches" if idx >= 500 else err for idx, hit in enumerate(glob.iglob(dec if Path(dec).is_absolute() else str(base / dec), recursive=True)) if idx >= 500 or (err := _chk_ct(hit))), None)
     return _chk_ct(dec)
 def _strip_git_rev(a: str) -> str:
-    return a if (":" not in a or "://" in a or a.lower().startswith("file:")) else ((a[3:] if (len(a) >= 3 and a[1] in "0123" and a[2] == ":") else a[1:]) if a.startswith(":") else a.split(":", 1)[1])
+    return a if (":" not in a or "://" in a or a.lower().startswith("file:") or has_windows_drive_prefix(a)) else ((a[3:] if (len(a) >= 3 and a[1] in "0123" and a[2] == ":") else a[1:]) if a.startswith(":") else a.split(":", 1)[1])
 def _check_git_read_targets(toks: List[str], cur: Set[Path], is_blind: bool, cap: RoleCapability, chk_fn: Any, violations: List[str]) -> None:
     sub, sargs, c_dirs = _extract_git_parts(toks)
     if bad_cd := next((cd for cd in c_dirs if not cd or "\x00" in cd or cd.startswith("~")), ""):
@@ -172,13 +173,13 @@ def _check_shell_read_targets(toks: List[str], seg: ParsedSegment, cur: Set[Path
     scan_d = exe == "rg" or (exe in (_SEARCH_VERBS | {"ls", "diff"}) and broad_flag)
     for fa in (fargs if fargs else (["."] if (scan_d and exe != "diff" and not pipe_stdin and (pos or has_e or exe == "ls")) else [])):
         _chk(fa, is_search=(exe in (_SEARCH_VERBS | {"ls"}) or (exe == "diff" and broad_flag)), scan_dir=scan_d, is_dir_list=(exe == "ls" and not broad_flag and not scan_d))
-def _inspect_owner_cmd(toks: List[str], repo_root: Path, state_dir: Path, role: Optional[str], task_scope: Optional[List[str]], task_forbidden: Optional[List[str]], violations: List[str], cur_cwds: Sequence[Path], *, sub_pos: Sequence[str] = (), cap_override: Optional[RoleCapability] = None, policy: Optional[Dict[str, Any]] = None, stage_id: str = "", spike_work_dirs: Sequence[Path] = (), runner_extra_roots: Sequence[Path] = (), top_level_native: bool = False) -> None:
+def _inspect_owner_cmd(toks: List[str], repo_root: Path, state_dir: Path, role: Optional[str], task_scope: Optional[List[str]], task_forbidden: Optional[List[str]], violations: List[str], cur_cwds: Sequence[Path], *, sub_pos: Sequence[str] = (), cap_override: Optional[RoleCapability] = None, policy: Optional[Dict[str, Any]] = None, stage_id: str = "", spike_work_dirs: Sequence[Path] = (), runner_extra_roots: Sequence[Path] = (), top_level_native: bool = False, _depth: int = 0) -> None:
     if not (args := extract_python_1gov_args(toks, include_scripts=True)):
         return
     violations.extend(msg for pfx, msg in (("--owner-app", "FORBIDDEN_OWNER_ONLY_COMMAND: '--owner-approved' is restricted to Owner (LAW-17.3)"), ("--confirm-unsigned", "FORBIDDEN_OWNER_ONLY_COMMAND: '--confirm-unsigned-waivers' is restricted to Owner (LAW-05)")) if any(a.startswith(pfx) for a in args))
     pos = [a for a in args if not a.startswith("-")]
     violations.append(f"FORBIDDEN_GOVERNANCE_MUTATION: '{pos[0]}' is restricted to Owner (LAW-13.1/LAW-15)") if (pos and pos[0] in ("init", "bind", "install", "uninstall", "unlock-fraud", "set-owner-unlock-token")) else None
-    violations.extend(f"FORBIDDEN_OWNER_ONLY_COMMAND: '1gov {p0} {p1}' is restricted to Owner (LAW-05/15)" for p0, p1 in (("breaker", "unlock-fraud"), ("breaker", "reset"), ("waiver", "add"), ("inbox", "resolve"), ("roles", "trust"), ("profile", "set"), ("budget", "pause"), ("budget", "resume")) if p0 in pos and p1 in pos[pos.index(p0) + 1 :])
+    violations.extend(f"FORBIDDEN_OWNER_ONLY_COMMAND: '1gov {p0} {p1}' is restricted to Owner (LAW-05/15)" for p0, p1 in (("breaker", "unlock-fraud"), ("breaker", "reset"), ("breaker", "reset-tech"), ("waiver", "add"), ("waiver", "archive-revoked"), ("inbox", "resolve"), ("roles", "trust"), ("profile", "set"), ("budget", "pause"), ("budget", "resume")) if p0 in pos and p1 in pos[pos.index(p0) + 1 :])
     repo_real, eff_cwds = Path(os.path.realpath(str(repo_root))), (list(cur_cwds) or [Path(os.path.realpath(str(repo_root)))])
     for i, a in enumerate(args):
         fl = a.split("=", 1)[0]
@@ -201,7 +202,7 @@ def _inspect_owner_cmd(toks: List[str], repo_root: Path, state_dir: Path, role: 
             v2_carve = ((list(sub_pos[:2]) == ["gate", "run"] and fl == "--test-cmd") or (top_level_native and list(sub_pos[:2]) == ["ratchet", "verify"] and fl in ("--test-cmd", "--before-cmd", "--after-cmd"))) and cap_override is not None and cap_override.base_role_id == "orchestrator" and cap_override.shell_policy == "gov_cli_only"
             s_role, s_cap = ("verifier", None) if (list(sub_pos[:2]) == ["verify", "capture"] and fl == "--cmd") else (("builder", None) if v2_carve else (role, cap_override))
             for ec in eff_cwds:
-                sub = check_destructive_command(val, repo_root, state_dir, role=s_role, task_scope=task_scope, task_forbidden=task_forbidden, init_cwd=ec, cap_override=s_cap, policy=policy, stage_id=stage_id, spike_work_dirs=spike_work_dirs, runner_extra_roots=runner_extra_roots)
+                sub = check_destructive_command(val, repo_root, state_dir, role=s_role, task_scope=task_scope, task_forbidden=task_forbidden, init_cwd=ec, cap_override=s_cap, policy=policy, stage_id=stage_id, spike_work_dirs=spike_work_dirs, runner_extra_roots=runner_extra_roots, _depth=_depth + 1)
                 violations.extend([] if sub["passed"] else sub["violations"])
 def _is_safe_gov_cli_stdin_pipe(segs: Sequence[ParsedSegment], cur_cwds: Sequence[Path], repo_real: Path) -> bool:
     if len(segs) != 2 or segs[0].op_after != "|" or segs[0].piped_in or segs[0].redirs or segs[0].has_in_redir or not segs[1].piped_in or segs[1].op_after or segs[1].redirs or segs[1].has_in_redir or not segs[0].words or not segs[1].words or any(w.raw_assign_key is not None or w.has_exp or w.has_brace or w.has_glob for w in segs[0].words) or any(w.raw_assign_key is not None or w.has_exp or w.has_brace for w in segs[1].words):
@@ -216,7 +217,7 @@ def _run_browser_guard(exe: str, wlist: List[Any], toks: List[str], cur_sorted: 
     r_fn = (lambda raw_t, base: check_read_target_policy(raw_t, base, repo_real, state_real, cap, policy, pre_seal, force_uri=raw_t.lower().startswith("file:"))) if cap is not None else None
     _w_fn = lambda raw_t, base: (None if (res := check_write_target_path(raw_t, eff_role or (cap.role_id if cap else "scout"), repo_root, state_dir, list(task_ws), task_forbidden=task_forb, base_cwd=base, cap_override=cap, policy=policy, spike_work_dirs=eff_spikes)).get("passed") else str(res.get("error") or "FORBIDDEN_BROWSER_FLAG"))
     check_browser_cmd_safe(toks, violations, repo_root=repo_real, state_dir=state_dir, cur_cwds=cur_sorted, extra_roots=extra_roots, probe_only=probe_only, arch_spike_only=arch_spike_only, read_check_fn=r_fn, write_check_fn=(_w_fn if (eff_role or cap is not None) else None))
-def _eval_1gov_or_py(exe: str, is_py: bool, wlist: List[Any], toks: List[str], seg: ParsedSegment, cur: Set[Path], cur_sorted: List[Path], repo_root: Path, repo_real: Path, state_dir: Path, state_real: Path, shell_policy: str, cap: Optional[RoleCapability], eff_role: str, role_ws: Sequence[str], task_ws: Sequence[str], task_forb: Sequence[str], policy: Optional[Dict[str, Any]], stage_id: str, eff_spikes: Sequence[Path], extra_roots: Sequence[Path], runner_extra_roots: Sequence[Path], violations: List[str], *, top_level_native: bool = False, arch_spike_only: bool = False, safe_pipe_1gov: bool = False) -> None:
+def _eval_1gov_or_py(exe: str, is_py: bool, wlist: List[Any], toks: List[str], seg: ParsedSegment, cur: Set[Path], cur_sorted: List[Path], repo_root: Path, repo_real: Path, state_dir: Path, state_real: Path, shell_policy: str, cap: Optional[RoleCapability], eff_role: str, role_ws: Sequence[str], task_ws: Sequence[str], task_forb: Sequence[str], policy: Optional[Dict[str, Any]], stage_id: str, eff_spikes: Sequence[Path], extra_roots: Sequence[Path], runner_extra_roots: Sequence[Path], violations: List[str], *, top_level_native: bool = False, arch_spike_only: bool = False, safe_pipe_1gov: bool = False, _depth: int = 0) -> None:
     violations.append(f"FORBIDDEN_DYNAMIC_GUARDED_ARG: shell expansion/brace blocked on '{exe}'") if any(wt.has_exp or wt.has_brace for wt in wlist[1:]) else None
     is_auth, gargs, aerr = is_authentic_1gov_invocation(toks, cur_sorted, repo_real)
     jpos = extract_python_json_tool_args(toks) if is_py else None
@@ -228,14 +229,14 @@ def _eval_1gov_or_py(exe: str, is_py: bool, wlist: List[Any], toks: List[str], s
         if serr:
             return violations.append(serr)
         violations.append(rerr) if (cap is not None and not (top_level_native and cap.base_role_id == "orchestrator" and tuple(sub_pos[:2]) in (("ratchet", "verify"), ("verify", "capture"))) and (rerr := check_1gov_role_rbac(cap.base_role_id, sub_pos, gargs))) else None
-        _inspect_owner_cmd(toks, repo_root, state_dir, eff_role or None, list(task_ws) or None, list(task_forb) or None, violations, cur_sorted, sub_pos=sub_pos, cap_override=cap, policy=policy, stage_id=stage_id, spike_work_dirs=eff_spikes, runner_extra_roots=runner_extra_roots, top_level_native=top_level_native)
+        _inspect_owner_cmd(toks, repo_root, state_dir, eff_role or None, list(task_ws) or None, list(task_forb) or None, violations, cur_sorted, sub_pos=sub_pos, cap_override=cap, policy=policy, stage_id=stage_id, spike_work_dirs=eff_spikes, runner_extra_roots=runner_extra_roots, top_level_native=top_level_native, _depth=_depth)
         return check_segment_write_targets(seg, toks, cur, repo_real, state_real, eff_role, role_ws, task_ws, task_forb, violations, cap=cap, spike_work_dirs=eff_spikes, policy=policy, onegov_sub=sub_pos)
     if shell_policy == "gov_cli_only":
         violations.append(f"FORBIDDEN_GOV_CLI_ONLY_CMD: role '{eff_role}' allows only authentic 1gov CLI (LAW-02.4)") if not (jpos == [] and seg.piped_in and not seg.redirs and not seg.has_in_redir) else None
     elif cap is not None and is_py and extract_python_1gov_args(toks, include_scripts=True) is not None:
         violations.append(f"FORBIDDEN_DIRECT_BUNDLED_SCRIPT: role '{eff_role}' must invoke 1gov CLI, not bundled scripts directly (LAW-02.4)")
     elif shell_policy != "runtime_probe":
-        _inspect_owner_cmd(toks, repo_root, state_dir, eff_role or None, list(task_ws) or None, list(task_forb) or None, violations, cur_sorted, cap_override=cap, policy=policy, stage_id=stage_id, spike_work_dirs=eff_spikes, runner_extra_roots=runner_extra_roots)
+        _inspect_owner_cmd(toks, repo_root, state_dir, eff_role or None, list(task_ws) or None, list(task_forb) or None, violations, cur_sorted, cap_override=cap, policy=policy, stage_id=stage_id, spike_work_dirs=eff_spikes, runner_extra_roots=runner_extra_roots, _depth=_depth)
         check_segment_write_targets(seg, toks, cur, repo_real, state_real, eff_role, role_ws, task_ws, task_forb, violations, cap=cap, spike_work_dirs=eff_spikes, policy=policy)
 def _eval_probe_segment(exe: str, w0: Any, wlist: List[Any], toks: List[str], seg: ParsedSegment, cur: Set[Path], alt: Set[Path], cur_sorted: List[Path], repo_root: Path, repo_real: Path, state_dir: Path, state_real: Path, cap: Optional[RoleCapability], eff_role: str, task_ws: Sequence[str], task_forb: Sequence[str], policy: Optional[Dict[str, Any]], pre_seal: bool, runner_extra_roots: Sequence[Path], violations: List[str]) -> Tuple[Set[Path], Set[Path]]:
     if is_trusted_browser_exe(w0.text):
@@ -252,14 +253,14 @@ def _eval_probe_segment(exe: str, w0: Any, wlist: List[Any], toks: List[str], se
         {"file": check_file_cmd_safe, "rg": check_rg_safe, "sed": check_sed_safe, "git": lambda t, v: ro_validate_git(t, cur, repo_real, v)}[exe](toks, violations)
     elif exe == "npm":
         check_npm_safe(toks, violations, repo_root=repo_real, cur_cwds=cur_sorted, runner_extra_roots=runner_extra_roots, probe_only=True)
-    elif exe == "npx" or exe in _RO_NPX_BINS or (exe == "playwright" and is_node_modules_bin_exe(w0.text, cur_sorted[0], repo_real)):
+    elif exe == "npx" or exe in _RO_NPX_BINS or (exe == "playwright" and all(is_node_modules_bin_exe(w0.text, c, repo_real) for c in cur_sorted)):
         check_npx_dev_safe(toks, violations, repo_root=repo_real, cur_cwds=cur_sorted, runner_extra_roots=runner_extra_roots, probe_only=True, direct_bin=(exe != "npx"), has_in=(seg.piped_in or seg.has_in_redir))
     elif exe in _V2_EXES:
         violations.append("FORBIDDEN_PIPED_INTERPRETER_EXEC: piped/stdin execution via 'node' is blocked (LAW-03.2)") if (exe == "node" and (seg.piped_in or seg.has_in_redir or "-" in toks[1:])) else check_v2_runner_safe(exe, toks, violations, repo_root=repo_real, cur_cwds=cur_sorted, runner_extra_roots=runner_extra_roots)
     elif exe in ("mypy", "ruff", "flake8", "sort", "printf"):
         check_dev_runner_safe(exe, toks, violations, repo_root=repo_real, cur_cwds=cur_sorted, runner_extra_roots=runner_extra_roots, probe_only=True)
     return advance_cwd_op(cur, alt, seg.op_after, False)
-def _eval_segment(seg: ParsedSegment, cur: Set[Path], alt: Set[Path], repo_root: Path, repo_real: Path, state_dir: Path, state_real: Path, markers: Set[str], *, ro_mode: bool, shell_policy: str, cap: Optional[RoleCapability], eff_role: str, role_ws: Sequence[str], task_ws: Sequence[str], task_forb: Sequence[str], policy: Optional[Dict[str, Any]], stage_id: str, pre_seal: bool, eff_spikes: Sequence[Path], extra_roots: Sequence[Path], runner_extra_roots: Sequence[Path], violations: List[str], top_level_native: bool = False, arch_spike_only: bool = False, safe_pipe_idx: int = -1) -> Tuple[Set[Path], Set[Path]]:
+def _eval_segment(seg: ParsedSegment, cur: Set[Path], alt: Set[Path], repo_root: Path, repo_real: Path, state_dir: Path, state_real: Path, markers: Set[str], *, ro_mode: bool, shell_policy: str, cap: Optional[RoleCapability], eff_role: str, role_ws: Sequence[str], task_ws: Sequence[str], task_forb: Sequence[str], policy: Optional[Dict[str, Any]], stage_id: str, pre_seal: bool, eff_spikes: Sequence[Path], extra_roots: Sequence[Path], runner_extra_roots: Sequence[Path], violations: List[str], top_level_native: bool = False, arch_spike_only: bool = False, safe_pipe_idx: int = -1, _depth: int = 0) -> Tuple[Set[Path], Set[Path]]:
     _fail = lambda msg: (violations.append(msg) or advance_cwd_op(cur, alt, seg.op_after, False))
     if ro_mode and (seg.redirs or seg.has_in_redir):
         return _fail("READ_ONLY_FORBIDDEN_SYNTAX: redirection blocked for read-only role (LAW-02.4)")
@@ -281,10 +282,10 @@ def _eval_segment(seg: ParsedSegment, cur: Set[Path], alt: Set[Path], repo_root:
         return _fail(f"FORBIDDEN_OBFUSCATED_CMD: dynamic/globbed command '{w0.text}' is blocked (LAW-03.2)")
     if ("/" in w0.text or "\\" in w0.text or w0.text.startswith("~")) and not all(is_trusted_exe_path(w0.text, c, repo_real, extra_roots=extra_roots) for c in cur):
         return _fail(f"{'READ_ONLY_CMD_NOT_ALLOWLISTED' if ro_mode else 'FORBIDDEN_PATH_QUALIFIED_CMD'}: untrusted executable path '{w0.text}' blocked (LAW-03.2)")
-    exe = Path(w0.text).name.lower()
+    exe = strip_exe_suffix(Path(w0.text).name.lower())
     is_py, is_py_node = bool(_PY_EXE_RE.match(exe)), bool(_PY_NODE_RE.match(exe))
     if exe == "1gov" or is_py:
-        return _eval_1gov_or_py(exe, is_py, wlist, toks, seg, cur, cur_sorted, repo_root, repo_real, state_dir, state_real, shell_policy, cap, eff_role, role_ws, task_ws, task_forb, policy, stage_id, eff_spikes, extra_roots, runner_extra_roots, violations, top_level_native=top_level_native, arch_spike_only=arch_spike_only, safe_pipe_1gov=(safe_pipe_idx == 1)) or advance_cwd_op(cur, alt, seg.op_after, False)
+        return _eval_1gov_or_py(exe, is_py, wlist, toks, seg, cur, cur_sorted, repo_root, repo_real, state_dir, state_real, shell_policy, cap, eff_role, role_ws, task_ws, task_forb, policy, stage_id, eff_spikes, extra_roots, runner_extra_roots, violations, top_level_native=top_level_native, arch_spike_only=arch_spike_only, safe_pipe_1gov=(safe_pipe_idx == 1), _depth=_depth) or advance_cwd_op(cur, alt, seg.op_after, False)
     if shell_policy == "gov_cli_only":
         return advance_cwd_op(cur, alt, seg.op_after, False) if safe_pipe_idx == 0 else _fail(f"FORBIDDEN_GOV_CLI_ONLY_CMD: role '{eff_role}' shell_policy='gov_cli_only' blocks '{exe}' (LAW-02.4)")
     if shell_policy == "runtime_probe":
@@ -299,8 +300,12 @@ def _eval_segment(seg: ParsedSegment, cur: Set[Path], alt: Set[Path], repo_root:
         if exe == "find":
             check_find_safe(toks, violations, repo_root=repo_real, cur_cwds=cur_sorted, extra_roots=extra_roots)
         elif exe in ("rg", "file", "git"):
-            {"rg": check_rg_safe, "file": check_file_cmd_safe, "git": inspect_git_cmd}[exe](toks, violations)
-            check_arch_git_mutation(toks, cur, eff_spikes, _extract_git_parts(toks)[2], violations) if (exe == "git" and arch_spike_only) else None
+            if exe == "git":
+                net_iso = bool(isinstance(policy, dict) and isinstance(policy.get("autonomy"), dict) and policy["autonomy"].get("network_isolated") is True)
+                inspect_git_cmd(toks, violations, network_isolated=net_iso)
+                check_arch_git_mutation(toks, cur, eff_spikes, _extract_git_parts(toks)[2], violations) if arch_spike_only else None
+            else:
+                (check_rg_safe if exe == "rg" else check_file_cmd_safe)(toks, violations)
         elif exe == "npm":
             check_npm_safe(toks, violations, repo_root=repo_real, cur_cwds=cur_sorted, extra_roots=extra_roots, runner_extra_roots=runner_extra_roots, arch_spike_only=arch_spike_only)
         elif exe == "npx" or exe in _DEV_NPX_BINS or exe == "playwright":
@@ -312,19 +317,19 @@ def _eval_segment(seg: ParsedSegment, cur: Set[Path], alt: Set[Path], repo_root:
             check_v2_runner_safe(exe, toks, violations, repo_root=repo_real, cur_cwds=cur_sorted, extra_roots=extra_roots, runner_extra_roots=() if arch_spike_only else runner_extra_roots, only_extra_roots=arch_spike_only, allow_dev_build=True) if (not arch_spike_only or require_architect_spike_cwd(exe, cur_sorted, extra_roots, violations)) else None
         elif exe in _DEV_RUNNER_EXES:
             check_dev_runner_safe(exe, toks, violations, repo_root=repo_real, cur_cwds=cur_sorted, extra_roots=extra_roots, runner_extra_roots=runner_extra_roots, arch_spike_only=arch_spike_only)
-        _inspect_owner_cmd(toks, repo_root, state_dir, eff_role or None, list(task_ws) or None, list(task_forb) or None, violations, cur_sorted, cap_override=cap, policy=policy, stage_id=stage_id, spike_work_dirs=eff_spikes, runner_extra_roots=runner_extra_roots)
+        _inspect_owner_cmd(toks, repo_root, state_dir, eff_role or None, list(task_ws) or None, list(task_forb) or None, violations, cur_sorted, cap_override=cap, policy=policy, stage_id=stage_id, spike_work_dirs=eff_spikes, runner_extra_roots=runner_extra_roots, _depth=_depth)
         _inspect_rm_basics(toks, cur, repo_real, state_real, markers, violations, spike_work_dirs=eff_spikes, allow_staging=(cap is not None and cap.base_role_id in _STAGING_HANDOFF_ROLES)) if exe == "rm" else None
         check_segment_write_targets(seg, toks, cur, repo_real, state_real, eff_role, role_ws, task_ws, task_forb, violations, cap=cap, spike_work_dirs=eff_spikes, policy=policy)
     return advance_cwd_op(cur, alt, seg.op_after, is_cd)
 def _check_parsed_state_dir_writes(segs: Sequence[ParsedSegment], seg_cwds: Sequence[List[Path]], repo_real: Path, state_dir: Path, state_real: Path, markers: Set[str], allow_dirs: Sequence[Path], *, cap: Optional[RoleCapability], violations: List[str]) -> None:
     allow_st, raw_ev, ev_dir = (cap is not None and cap.base_role_id in _STAGING_HANDOFF_ROLES), (Path(state_dir) / "staging_evidence"), (state_real / "staging_evidence")
-    sroots, msg = (state_real, Path(os.path.realpath(str(Path.home() / ".local" / "state" / "1gov")))), "FORBIDDEN_STATE_DIR_WRITE: direct agent mutation of external 1gov state_dir is blocked (LAW-13.2)"
+    sroots, msg = (state_real, Path(os.path.realpath(str(safe_home_dir() / ".local" / "state" / "1gov")))), "FORBIDDEN_STATE_DIR_WRITE: direct agent mutation of external 1gov state_dir is blocked (LAW-13.2)"
     for seg, cwds in zip(segs, seg_cwds):
         if any(_tok_hits_forbidden_state(rw.text, cwds, state_dir, sroots, markers, allow_dirs, allow_st) for rw in seg.redirs):
             return violations.append(msg)
         if not (wlist := [w for w in seg.words if w.raw_assign_key is None]):
             continue
-        toks, exe = [w.text for w in wlist], Path(wlist[0].text).name.lower()
+        toks, exe = [w.text for w in wlist], strip_exe_suffix(Path(wlist[0].text).name.lower())
         if exe in (MUTATE_VERBS | {"mkdir"}):
             st_ok = allow_st and exe not in ("mkdir", "rmdir", "chmod", "chown", "ln") and not (exe == "rm" and any("r" in f.lower() or f == "--recursive" for f in toks[1:] if f.startswith("-") and f != "--"))
             if any(_tok_hits_forbidden_state(a, cwds, state_dir, sroots, markers, allow_dirs, st_ok) for a in toks[1:]):
@@ -333,13 +338,11 @@ def _check_parsed_state_dir_writes(segs: Sequence[ParsedSegment], seg_cwds: Sequ
             b_dirs = (*allow_dirs, raw_ev, ev_dir) if (is_trusted_browser_exe(toks[0]) and not raw_ev.is_symlink() and not ev_dir.is_symlink()) else allow_dirs
             if any(_tok_hits_forbidden_state(a, cwds, state_dir, sroots, markers, b_dirs, allow_st) for a in toks[1:]):
                 return violations.append(msg)
-def _parse_segment_commands(text: str, violations: List[str], depth: int = 0, repo_root: Optional[Path] = None) -> List[ParsedSegment]:
-    return (violations.append("SHELL_NESTING_LIMIT_FAIL_CLOSED: command nesting exceeded safe limit (LAW-03.2)") or []) if depth > 4 else lex_and_split_segments(text, ro_mode=False, violations=violations)
-def check_destructive_command(cmd: str, repo_root: Path, state_dir: Path, *, role: Optional[str] = None, task_scope: Optional[List[str]] = None, task_forbidden: Optional[List[str]] = None, init_cwd: Optional[Path] = None, cap_override: Optional[RoleCapability] = None, policy: Optional[Dict[str, Any]] = None, standalone: bool = False, stage_id: str = "", pre_seal_active: Optional[bool] = None, spike_work_dir: Optional[Path] = None, spike_work_dirs: Sequence[Path] = (), runner_extra_roots: Sequence[Path] = (), top_level_native: bool = False) -> Dict[str, Any]:
+def check_destructive_command(cmd: str, repo_root: Path, state_dir: Path, *, role: Optional[str] = None, task_scope: Optional[List[str]] = None, task_forbidden: Optional[List[str]] = None, init_cwd: Optional[Path] = None, cap_override: Optional[RoleCapability] = None, policy: Optional[Dict[str, Any]] = None, standalone: bool = False, stage_id: str = "", pre_seal_active: Optional[bool] = None, spike_work_dir: Optional[Path] = None, spike_work_dirs: Sequence[Path] = (), runner_extra_roots: Sequence[Path] = (), top_level_native: bool = False, _depth: int = 0) -> Dict[str, Any]:
     text = (cmd or "").strip(" \t")
     ret = lambda viols: {"gate_id": "v1-destructive-cmd-guard", "passed": not viols, "blocked": bool(viols), "cmd": text, "violations": viols}
-    if not text:
-        return ret([])
+    if _depth > 4 or not text:
+        return ret(["SHELL_NESTING_LIMIT_FAIL_CLOSED: command nesting exceeded safe limit (LAW-03.2)"] if _depth > 4 else [])
     eff_r_roots, herr = (tuple(runner_extra_roots), None) if (runner_extra_roots or policy is None) else resolve_runner_extra_roots(policy, repo_root)
     if herr:
         return ret([f"{herr} (LAW-09.3)"])
@@ -371,7 +374,7 @@ def check_destructive_command(cmd: str, repo_root: Path, state_dir: Path, *, rol
         safe_pipe, seg_cwds = (sp in ("gov_cli_only", "runtime_probe", "workspace_exec") and _is_safe_gov_cli_stdin_pipe(segs, [start_real], repo_real)), []
         for idx, seg in enumerate(segs):
             seg_cwds.append(sorted(cur))
-            cur, alt = _eval_segment(seg, cur, alt, repo_root, repo_real, state_dir, state_real, markers, ro_mode=ro_mode, shell_policy=sp, cap=cap, eff_role=eff_role, role_ws=role_ws, task_ws=task_ws, task_forb=task_forb, policy=policy, stage_id=stage_id, pre_seal=eff_pre_seal, eff_spikes=eff_spikes, extra_roots=extra_roots, runner_extra_roots=eff_r_roots, violations=violations, top_level_native=top_level_native, arch_spike_only=arch_spike_only, safe_pipe_idx=(idx if safe_pipe else -1))
+            cur, alt = _eval_segment(seg, cur, alt, repo_root, repo_real, state_dir, state_real, markers, ro_mode=ro_mode, shell_policy=sp, cap=cap, eff_role=eff_role, role_ws=role_ws, task_ws=task_ws, task_forb=task_forb, policy=policy, stage_id=stage_id, pre_seal=eff_pre_seal, eff_spikes=eff_spikes, extra_roots=extra_roots, runner_extra_roots=eff_r_roots, violations=violations, top_level_native=top_level_native, arch_spike_only=arch_spike_only, safe_pipe_idx=(idx if safe_pipe else -1), _depth=_depth)
         allow_dirs = [*eff_spikes, *([repo_real] if is_verified_linked_worktree(repo_real) else [])]
         _check_parsed_state_dir_writes(segs, seg_cwds, repo_real, state_dir, state_real, markers, allow_dirs, cap=cap, violations=violations) if not ro_mode else None
     return ret(list(dict.fromkeys([*violations, *(f"{code}: catastrophic system command blocked (LAW-03.2)" for code, pat in _CATASTROPHIC_RES if pat.search(text))])))

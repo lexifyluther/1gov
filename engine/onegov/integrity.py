@@ -18,6 +18,7 @@ from onegov.integrity_checks import (
 )
 from onegov.integrity_rules import is_safe_repo_hooks_path as _is_safe_repo_hooks_path
 from onegov.jsonc import loads_jsonc
+from onegov.platform_compat import safe_home_dir
 from onegov.roles_data import ROLE_ORDER
 from onegov.shared_consts import (
     CLI_ADAPTERS, _MANAGED_PRE_COMMIT_MARKER, _MANAGED_PRE_PUSH_MARKER,
@@ -25,17 +26,20 @@ from onegov.shared_consts import (
 )
 
 _SIGNING_ENV_KEYS = ("ONEGOV_WAIVER_SIGNING_KEY", "ONEGOV_SEAL_SIGNING_KEY")
-_DEFAULT_KEY_FILE = Path.home() / ".config" / "1gov" / "waiver.key"
 _KNOWN_HOOK_DIRS = (".claude/hooks", ".codex/hooks", ".cursor/hooks", ".gemini/hooks", ".1gov-runtime/hooks", ".agents/plugins/1gov/hooks")
+
+
+def _default_key_file() -> Path:
+    return safe_home_dir() / ".config" / "1gov" / "waiver.key"
 
 
 def _canonical_default_state_dir(main_root: Path) -> Path:
     digest = hashlib.sha256(os.path.realpath(str(main_root)).encode("utf-8")).hexdigest()[:12]
-    return Path(os.path.realpath(str(Path.home() / ".local" / "state" / "1gov" / digest)))
+    return Path(os.path.realpath(str(safe_home_dir() / ".local" / "state" / "1gov" / digest)))
 
 
 def canonical_global_manifest_path(home: Optional[Path] = None) -> Path:
-    h = (home or Path.home()).expanduser()
+    h = (home or safe_home_dir()).expanduser()
     return Path(os.path.realpath(str(h / ".local" / "state" / "1gov" / "global"))) / "runtime_manifest.json"
 
 
@@ -76,7 +80,7 @@ def write_runtime_manifest(
         "tier_a_files": ta_map, "git_hooks": git_hooks_snap, "shared_dirs": sd_map,
         "ide_hooks": list(ide_hooks), "allowed_exclude_lines": sorted(set(base_excl)),
     }
-    key = load_signing_key(_SIGNING_ENV_KEYS, _DEFAULT_KEY_FILE, "ONEGOV_WAIVER_KEY_FILE")
+    key = load_signing_key(_SIGNING_ENV_KEYS, _default_key_file(), "ONEGOV_WAIVER_KEY_FILE")
     doc = {**body, "hmac_signed": True, "manifest_hmac": hmac_sha256_hex(body, key)} if key else {**body, "hmac_signed": False}
     mp = Path(os.path.realpath(str(state_dir))) / "runtime_manifest.json"
     atomic_write_json(mp, doc, secret_policy="reject")
@@ -130,7 +134,7 @@ def _verify_ide_hooks(doc: Dict[str, Any], main_root: Path, violations: List[str
     records = doc.get("ide_hooks") or []
     cfg_cache: Dict[Path, Optional[Dict[str, Any]]] = {}
     check_paths: Set[Path] = {Path(r["config_path"]) for r in records if isinstance(r, dict) and r.get("config_path")}
-    for extra_c in (main_root / ".claude" / "settings.local.json", main_root / ".claude" / "settings.json", Path.home() / ".claude" / "settings.local.json"):
+    for extra_c in (main_root / ".claude" / "settings.local.json", main_root / ".claude" / "settings.json", safe_home_dir() / ".claude" / "settings.local.json"):
         if extra_c.exists() or extra_c.is_symlink():
             check_paths.add(extra_c)
     for cp in sorted(check_paths):
@@ -185,6 +189,9 @@ def _verify_ide_hooks(doc: Dict[str, Any], main_root: Path, violations: List[str
 
 
 def _verify_single_manifest(mp: Path, main_root: Path, repo_real: Path, common_git: Optional[Path], violations: List[str]) -> None:
+    if mp.is_symlink():
+        violations.append(f"RUNTIME_INTEGRITY_TAMPER_DETECTED: manifest '{mp}' cannot be a symlink (LAW-13.1)")
+        return
     try:
         doc = json.loads(mp.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -193,9 +200,11 @@ def _verify_single_manifest(mp: Path, main_root: Path, repo_real: Path, common_g
     if not isinstance(doc, dict) or doc.get("schema") != "1gov-runtime-manifest-v1":
         violations.append(f"RUNTIME_INTEGRITY_TAMPER_DETECTED: invalid manifest schema in '{mp}' (LAW-13.1)")
         return
-    key, sig = load_signing_key(_SIGNING_ENV_KEYS, _DEFAULT_KEY_FILE, "ONEGOV_WAIVER_KEY_FILE"), doc.get("manifest_hmac")
+    key, sig = load_signing_key(_SIGNING_ENV_KEYS, _default_key_file(), "ONEGOV_WAIVER_KEY_FILE"), doc.get("manifest_hmac")
     if key and not sig:
         violations.append(f"RUNTIME_MANIFEST_HMAC_MISSING: signing key configured but '{mp}' is unsigned (LAW-13.1)")
+    elif doc.get("hmac_signed") is True and not sig:
+        violations.append(f"RUNTIME_MANIFEST_HMAC_MISSING: '{mp}' declares hmac_signed=true but manifest_hmac was stripped (LAW-13.1)")
     elif not key and sig:
         violations.append(f"RUNTIME_MANIFEST_KEY_MISSING: '{mp}' is HMAC-signed but signing key is missing (LAW-13.1)")
     elif key and sig:
@@ -213,13 +222,13 @@ def verify_runtime_integrity(repo: Path, state_dir: Path) -> Dict[str, Any]:
     caller_sd = Path(os.path.realpath(str(state_dir)))
     default_sd = _canonical_default_state_dir(main_root)
     caller_mp, default_mp, global_mp = caller_sd / "runtime_manifest.json", default_sd / "runtime_manifest.json", canonical_global_manifest_path()
-    found = list(dict.fromkeys(p for p in (caller_mp, default_mp) if p.is_file()))
+    found = list(dict.fromkeys(p for p in (caller_mp, default_mp) if p.is_symlink() or p.is_file()))
     via_global = os.environ.get("ONEGOV_GLOBAL_HOOK") == "1"
     if via_global:
-        if not global_mp.is_file():
+        if not global_mp.is_symlink() and not global_mp.is_file():
             return {"gate_id": "v1-runtime-integrity", "passed": False, "bound": True, "violations": ["RUNTIME_MANIFEST_MISSING_TAMPER: global 1GOV hook active but global runtime_manifest.json is missing (LAW-13.1)"]}
         found = list(dict.fromkeys([*found, global_mp]))
-    elif not found and global_mp.is_file() and (caller_sd == default_sd or (main_root / ".1gov" / "policy.yaml").exists()):
+    elif not found and (global_mp.is_symlink() or global_mp.is_file()) and (caller_sd == default_sd or (main_root / ".1gov" / "policy.yaml").exists()):
         found = [global_mp]
     present = _hooks_present(main_root, common_git)
     if not found and not present:
@@ -240,7 +249,7 @@ def refresh_remaining_manifest(
     clis = [c for c in remaining_clis if c in CLI_ADAPTERS]
     if not clis:
         return None
-    is_global, hroot = (scope == "global"), (home or Path.home()).expanduser().resolve()
+    is_global, hroot = (scope == "global"), (home or safe_home_dir()).expanduser().resolve()
     t_root, pr = (hroot if is_global else Path(root).resolve()), Path(p_root).resolve()
     if is_global:
         sd = Path(state_dir_override).resolve() if state_dir_override else canonical_global_manifest_path(hroot).parent
@@ -253,7 +262,7 @@ def refresh_remaining_manifest(
         rem_cfgs = {os.path.realpath(str(pcfg[c])) for c in clis if c in pcfg}
     prev_doc: Dict[str, Any] = {}
     mp = Path(os.path.realpath(str(sd))) / "runtime_manifest.json"
-    if mp.is_file():
+    if mp.is_file() and not mp.is_symlink():
         try:
             loaded = json.loads(mp.read_text(encoding="utf-8"))
             prev_doc = loaded if isinstance(loaded, dict) else {}

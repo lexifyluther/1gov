@@ -14,6 +14,7 @@ from onegov.common import (
 )
 from onegov.gates import run_bundled_script
 from onegov.gates_v1 import run_v1_arch_and_comment_lint
+from onegov.glob_algebra import glob_is_subset
 from onegov.hardware import evaluate_headroom
 from onegov.roles_flow import verify_stage1_spec_approved_for_worktree
 from onegov.roles_project import build_capability_from_profile, resolve_effective_role
@@ -73,12 +74,21 @@ def _maybe_build_worktree_capsule(
     args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path, body: Dict[str, Any], base_role_id: str, tid: str, role_id: str,
 ) -> Optional[Tuple[int, Dict[str, Any]]]:
     traps = extract_traps(repo / policy.get("docs", {}).get("decisions_traps_path", "docs/DECISIONS-AND-TRAPS.md"), [t.strip() for t in (args.subsystem or "").split(",") if t.strip()], int(policy.get("size_caps", {}).get("trap_memory_max_injected", 5))) if args.inject_traps else []
-    cap = assemble_capsule(role_id, PLUGIN_ROOT / "prompts" / f"{base_role_id}.core.md", ([{"name": Path(args.contract).name, "path": str(Path(args.contract).resolve())}] if args.contract else []), traps, max_tokens=int(policy.get("size_caps", {}).get("context_capsule_max_tokens", 16000)))
+    c_path = (Path(args.contract) if Path(args.contract).is_absolute() else (repo / args.contract)).resolve() if args.contract else None
+    cap = assemble_capsule(role_id, PLUGIN_ROOT / "prompts" / f"{base_role_id}.core.md", ([{"name": c_path.name, "path": str(c_path)}] if c_path is not None else []), traps, max_tokens=int(policy.get("size_caps", {}).get("context_capsule_max_tokens", 16000)))
     cout = state_dir / "capsules" / f"{validate_safe_id(tid, 'task_id')}-{role_id}.md"
     if cap.get("ok"):
         atomic_write_text(cout, cap["markdown"], secret_policy="redact")
     body["capsule"] = {"ok": bool(cap.get("ok")), "path": str(cout), "traps_injected": len(traps), "estimated_tokens": cap.get("estimated_tokens")}
     return None if cap.get("ok") else (1, {**body, "passed": False, "error": cap.get("error", "CAPSULE_BUILD_FAILED")})
+
+
+def _intersect_scope_csv(role_csv: str, task_csv: str) -> str:
+    r_globs = [x.strip().replace("\\", "/") for x in role_csv.split(",") if x.strip()]
+    t_globs = [x.strip().replace("\\", "/") for x in task_csv.split(",") if x.strip()]
+    out = [t for t in t_globs if any(glob_is_subset(t, r) for r in r_globs)]
+    out.extend(r for r in r_globs if r not in out and any(glob_is_subset(r, t) for t in t_globs))
+    return ",".join(dict.fromkeys(out))
 
 
 def _prepare_worktree(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Tuple[int, Dict[str, Any]]:
@@ -99,7 +109,9 @@ def _prepare_worktree(args: argparse.Namespace, repo: Path, policy: Dict[str, An
     reg_rs, forb = ",".join(cap.write_scope), _merge_csv(_merge_csv(DEFAULT_FORBIDDEN_SCOPE, args.forbidden or ""), ",".join(cap.extra_forbidden))
     cts = args.task_scope or args.role_scope or reg_rs
     if args.role_scope and args.task_scope:
-        cts = ",".join(t for t in (x.strip() for x in args.task_scope.split(",")) if t and t in {y.strip() for y in args.role_scope.split(",")}) or args.task_scope
+        cts = _intersect_scope_csv(args.role_scope, args.task_scope)
+        if not cts:
+            return 1, {"command": "worktree", "passed": False, "error": "EMPTY_EFFECTIVE_WRITE_SCOPE: --role-scope and --task-scope have empty intersection"}
     sa = [
         "prepare", "--repo", str(repo), "--task-id", tid, "--tier", args.tier,
         "--target-role", eff_role, "--role-scope", reg_rs, "--task-scope", cts,
@@ -118,15 +130,18 @@ def _prepare_worktree(args: argparse.Namespace, repo: Path, policy: Dict[str, An
     rsv = reserve_task_budget(state_dir, tid, eff_role, args.tier, policy, base_role_id=cap.base_role_id, weight_override=w_ov, repo_root=repo, plugin_root=PLUGIN_ROOT, has_worktree=has_wt)
     body["budget_reservation"] = rsv
     if not rsv.get("reserved"):
-        return 1, {**body, "passed": False, "error": rsv.get("error", "SESSION_BUDGET_INSUFFICIENT")}
+        _rollback_wave_on_budget_fail(repo, body, state_dir, tid)
+        return 1, {**body, "passed": False, "rolled_back": True, "error": rsv.get("error", "SESSION_BUDGET_INSUFFICIENT")}
     try:
         if (args.build_capsule or args.inject_traps) and (fail := _maybe_build_worktree_capsule(args, repo, policy, state_dir, body, cap.base_role_id, tid, eff_role)):
             release_task_budget(state_dir, tid)
-            return fail
+            _rollback_wave_on_budget_fail(repo, body, state_dir, tid)
+            return fail[0], {**fail[1], "rolled_back": True}
         if args.check_parallel_contracts:
             if not args.tasks:
                 release_task_budget(state_dir, tid)
-                return 1, {**body, "passed": False, "error": "MISSING_TASKS_FOR_PARALLEL_CONTRACTS: pass --tasks"}
+                _rollback_wave_on_budget_fail(repo, body, state_dir, tid)
+                return 1, {**body, "passed": False, "rolled_back": True, "error": "MISSING_TASKS_FOR_PARALLEL_CONTRACTS: pass --tasks"}
             req_s, des_s = _pair_sibling_specs(args.tasks, repo, state_dir)
             tasks_abs = (Path(args.tasks) if Path(args.tasks).is_absolute() else (repo / args.tasks)).resolve()
             targs = ["--phase", "tasks", *(["--req", req_s] if req_s else []), *(["--des", des_s] if des_s else []), "--tasks", str(tasks_abs), "--policy", str(_anchored_policy_path(repo)), "--check-parallel-contracts", "--json"]
@@ -134,9 +149,11 @@ def _prepare_worktree(args: argparse.Namespace, repo: Path, policy: Dict[str, An
             body["parallel_contracts"] = pr["parsed"] or {"passed": pr["passed"], "stderr": pr["stderr"]}
             if not pr["passed"]:
                 release_task_budget(state_dir, tid)
-                return 1, {**body, "passed": False}
+                _rollback_wave_on_budget_fail(repo, body, state_dir, tid)
+                return 1, {**body, "passed": False, "rolled_back": True}
     except Exception:
         release_task_budget(state_dir, tid)
+        _rollback_wave_on_budget_fail(repo, body, state_dir, tid)
         raise
     return 0, body
 

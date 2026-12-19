@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os, re
+import json, os, re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -10,6 +10,8 @@ from onegov.integrity_rules import (
     _SHELL_INTERPS, _WRAPPER_VAL_FLAGS, _extract_shell_c_payload, _safe_shlex_split,
     _split_unquoted_and_substs, _strip_wrappers, check_interactive_redline_cmd,
 )
+from onegov.platform_compat import safe_home_dir, strip_exe_suffix
+from onegov.receipt_auth import verify_record_hmac
 from onegov.state import has_active_fraud_locks, load_stage1_spec_approval
 from onegov.targets import path_is_within
 
@@ -106,11 +108,12 @@ def _check_git_worktree_add(rest: Sequence[str], eff_repo: Path, state_dir: Path
         cand = Path(raw_p).expanduser() if (raw_p.startswith("~") or Path(raw_p).is_absolute()) else (eff_repo / raw_p)
         phys = Path(os.path.realpath(str(cand)))
         sd_real = Path(os.path.realpath(str(state_dir)))
-        home_sd = Path(os.path.realpath(str(Path.home() / ".local" / "state" / "1gov")))
+        home_sd = Path(os.path.realpath(str(safe_home_dir() / ".local" / "state" / "1gov")))
         if path_is_within(phys, sd_real, strict_allow=True)[0] or path_is_within(phys, home_sd, strict_allow=True)[0]:
             return "USE_1GOV_WORKTREE_PREPARE (LAW-13.1/14.1): raw 'git worktree add' inside external 1gov state_dir blocked"
-    if (load_stage1_spec_approval(state_dir) or {}).get("status") == "pending_review":
-        return "USE_1GOV_WORKTREE_PREPARE (LAW-13.1/14.1): Stage 1 spec is pending_review; raw 'git worktree add' blocked"
+    app_st = (load_stage1_spec_approval(state_dir) or {}).get("status")
+    if app_st in ("pending_review", "tampered"):
+        return f"USE_1GOV_WORKTREE_PREPARE (LAW-13.1/14.1): Stage 1 spec is {app_st}; raw 'git worktree add' blocked"
     return None
 
 
@@ -176,7 +179,17 @@ def _extract_git_pos_args(sub: str, rest: Sequence[str]) -> Tuple[bool, List[str
 def _check_clearance(state_dir: Path, sub: str, matched: Dict[str, str]) -> Optional[str]:
     if has_active_fraud_locks(state_dir):
         return f"USE_1GOV_MERGE_COMPLETE (LAW-10.1/14.1): active fraud lock blocks raw 'git {sub}' on {', '.join(sorted(matched))}"
-    doc = read_json(Path(state_dir) / "telemetry" / "merge_clearances.json", default={})
+    mc_p = Path(state_dir) / "telemetry" / "merge_clearances.json"
+    if mc_p.is_symlink():
+        return "USE_1GOV_MERGE_COMPLETE (LAW-10.1/14.1): merge_clearances.json cannot be a symlink"
+    doc: Any = {}
+    if mc_p.is_file():
+        try:
+            doc = read_json(mc_p, default=None)
+        except (OSError, ValueError, json.JSONDecodeError):
+            return "USE_1GOV_MERGE_COMPLETE (LAW-10.1/14.1): corrupt merge_clearances.json"
+        if not isinstance(doc, dict) or not verify_record_hmac(doc, state_dir, sig_field="receipt_hmac")[0]:
+            return "USE_1GOV_MERGE_COMPLETE (LAW-10.1/14.1): merge_clearances.json HMAC invalid"
     raw_c = doc.get("clearances") if isinstance(doc, dict) and isinstance(doc.get("clearances"), list) else []
     cleared = {(_strip_refs_heads(str(c.get("branch") or "")), str(c.get("tip_sha") or "").strip().lower()) for c in raw_c if isinstance(c, dict)}
     for br, tip in sorted(matched.items()):
@@ -237,7 +250,7 @@ def _find_git_config_env(raw_toks: Sequence[str]) -> Optional[str]:
         if "=" in toks[0] and not toks[0].startswith("-"):
             toks = toks[1:]
             continue
-        t0 = Path(toks[0]).name.lower()
+        t0 = strip_exe_suffix(Path(toks[0]).name.lower())
         if t0 not in ("sudo", "env", "command", "nohup", "nice", "time", "timeout", "doas"):
             break
         vflags, toks = _WRAPPER_VAL_FLAGS.get(t0, frozenset()), toks[1:]
@@ -271,7 +284,7 @@ def check_interactive_git_bypass(
             if seg_git_cfg:
                 exp_git_cfg = seg_git_cfg
             continue
-        exe, args = Path(toks[0]).name.lower(), toks[1:]
+        exe, args = strip_exe_suffix(Path(toks[0]).name.lower()), toks[1:]
         if exe in ("export", "declare", "typeset"):
             for a in args:
                 if a.startswith("-"):
@@ -289,7 +302,7 @@ def check_interactive_git_bypass(
         if _depth < 3 and exe == "eval" and args:
             if sub_err := check_interactive_git_bypass(" ".join(args), cur_dir, state_dir, _depth + 1, cwd_hints=cwd_hints, _inherited_git_cfg=eff_git_cfg):
                 return sub_err
-        if _depth < 3 and exe in _SHELL_INTERPS and (payload := _extract_shell_c_payload(args)):
+        if _depth < 3 and exe in _SHELL_INTERPS and (payload := _extract_shell_c_payload(args, exe=exe)):
             if sub_err := check_interactive_git_bypass(payload, cur_dir, state_dir, _depth + 1, cwd_hints=cwd_hints, _inherited_git_cfg=eff_git_cfg):
                 return sub_err
         if exe != "git":

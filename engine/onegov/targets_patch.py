@@ -115,6 +115,6 @@ def extract_patch_targets(patch_text: str) -> Tuple[List[str], Optional[str]]:
     dedup = list(dict.fromkeys(c for c in out if c and c != "/dev/null"))
     for cand in dedup:
         norm_c = cand.replace("\\", "/")
-        if "\x00" in norm_c or norm_c.startswith(("/", "~")) or ".." in [s for s in norm_c.split("/") if s]:
+        if "\x00" in norm_c or norm_c.startswith(("/", "~")) or (len(norm_c) >= 2 and norm_c[0].isalpha() and norm_c[1] == ":") or ".." in [s for s in norm_c.split("/") if s]:
             return [], f"FORBIDDEN_PATCH_PATH_TRAVERSAL: unsafe path '{cand}' in patch"
     return dedup, None

@@ -59,10 +59,24 @@ def _valid_datetime(value: str) -> bool:
         return False
 
 
+def _json_equal(a: Any, b: Any) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if is_num(a) and is_num(b):
+        return a == b
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    return a == b
+
+
 def _validate_scalars(val: Any, sch: Dict[str, Any], path: str, errs: List[str]) -> None:
-    if "const" in sch and (type(val) is not type(sch["const"]) or val != sch["const"]):
+    if "const" in sch and not _json_equal(val, sch["const"]):
         errs.append(f"{path}: expected const {sch['const']!r}, got {val!r}")
-    if "enum" in sch and not any(type(val) is type(o) and val == o for o in sch["enum"]):
+    if "enum" in sch and not any(_json_equal(val, o) for o in sch["enum"]):
         errs.append(f"{path}: value {val!r} not in enum {sch['enum']!r}")
     if isinstance(val, str):
         if "minLength" in sch and len(val) < int(sch["minLength"]):

@@ -110,12 +110,26 @@ def record_session_attestation(
         sessions, lerr = load_verified_attestations(sd)
         if lerr or sessions is None:
             raise ValueError(lerr or "SESSION_ATTESTATION_HMAC_INVALID")
-        prev = sessions.get(sid) or {}
-        eff_conv = conv_in or str(prev.get("conversation_id") or "").strip() or sid
-        eff_role = role_in or normalize_role_id(str(prev.get("role_id") or ""))
+        prev = sessions.get(sid)
+        prev_d = prev or {}
+        eff_conv = conv_in or str(prev_d.get("conversation_id") or "").strip() or sid
+        eff_role = role_in or normalize_role_id(str(prev_d.get("role_id") or ""))
         peer_wrote = any(ent.get("saw_write") is True for ent in sessions.values() if str(ent.get("host_cli") or "").strip().lower() == cli and _conv_of(ent, "") == eff_conv)
+        eff_wrote = bool(prev_d.get("saw_write") or is_write or peer_wrote)
+        unsynced_peers = eff_wrote and any(
+            sk != sid and str(ent.get("host_cli") or "").strip().lower() == cli and _conv_of(ent, "") == eff_conv and ent.get("saw_write") is not True
+            for sk, ent in sessions.items()
+        )
+        if (
+            prev is not None
+            and not unsynced_peers
+            and str(prev.get("host_cli") or "").strip().lower() == cli
+            and str(prev.get("conversation_id") or "").strip() == eff_conv
+            and normalize_role_id(str(prev.get("role_id") or "")) == eff_role
+            and bool(prev.get("saw_write")) == eff_wrote
+        ):
+            return dict(prev)
         now_iso = utc_now_iso()
-        eff_wrote = bool(prev.get("saw_write") or is_write or peer_wrote)
         if eff_wrote:
             for sk, ent in list(sessions.items()):
                 if sk != sid and str(ent.get("host_cli") or "").strip().lower() == cli and _conv_of(ent, "") == eff_conv and ent.get("saw_write") is not True:
@@ -132,7 +146,7 @@ def record_session_attestation(
         if len(sessions) > _MAX_SESSIONS:
             sessions = dict(sorted(sessions.items(), key=lambda kv: (str(kv[1].get("attested_at_utc") or ""), kv[0]))[-_MAX_SESSIONS:])
         ap.parent.mkdir(parents=True, exist_ok=True)
-        doc_body = {"schema_version": "2.3", "updated_at_utc": now_iso, "sessions": sessions}
+        doc_body = {"schema_version": "2.4", "updated_at_utc": now_iso, "sessions": sessions}
         atomic_write_json(ap, {**doc_body, "hmac_signed": True, "receipt_hmac": sign_record(doc_body, sd)}, secret_policy="reject")
         return entry
 
@@ -241,7 +255,7 @@ def evaluate_maker_checker_assurance(
     cur_orch = _is_hook_rec(cur_rec) and cur_role == "orchestrator" and (not matches_checker) and ((not cur_saw_write) or maker_hook or matches_maker)
     if (same_conv or checker_wrote or cur_rec is not None) and (spoof_err := classify_anti_spoof(phase=phase_n, cur_role=(cur_role if cur_rec is not None else "orchestrator"), cur_saw_write=(cur_saw_write if cur_rec is not None else False), matches_maker=matches_maker, matches_checker=matches_checker, maker_hook=maker_hook, checker_hook=checker_hook, same_conv=same_conv, checker_wrote=checker_wrote)):
         return fail(spoof_err, m_att=maker_hook, c_att=checker_hook)
-    scoped_hook_write = (prep_tier == "MC-1") or (maker_rec is not None and _is_hook_rec(maker_rec) and maker_rec.get("saw_write") is True) or (checker_rec is not None and _is_hook_rec(checker_rec) and checker_rec.get("saw_write") is True)
+    scoped_hook_write = (prep_tier == "MC-1") or (maker_rec is not None and _is_hook_rec(maker_rec) and maker_rec.get("saw_write") is True) or (checker_rec is not None and _is_hook_rec(checker_rec) and checker_rec.get("saw_write") is True) or any(_is_hook_rec(e) and e.get("saw_write") is True for e in attestations.values())
     tier, deg_reason, terr = _resolve_assurance_tier(phase_n, host_cli, maker_hook=maker_hook, checker_hook=checker_hook, cur_orch=cur_orch, has_active_hook_writes=scoped_hook_write)
     if terr or tier is None:
         return fail(terr or "MAKER_CHECKER_UNATTESTED_CHECKER_SPOOF", m_att=maker_hook, c_att=checker_hook)

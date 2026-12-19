@@ -53,4 +53,4 @@ budgets:
 
 handoff_outputs: ["discover_packet", "explore_packet", "plan_packet"]
 allowed_native_capability_tags: ["codebase.research", "read.only", "web.lookup", "docs.search"]
-allowed_native_subagents: ["research"]
+allowed_native_subagents: ["research", "explore"]

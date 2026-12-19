@@ -175,7 +175,7 @@ def _execute_wave_merge(repo: Path, cfg: Dict[str, Any], sources: Sequence[Dict[
         if post_out:
             _cleanup_wave(repo, wave_wt, cfg["target_branch"])
             return sw.emit({"command": "integrate", "passed": False, "task_id": cfg["wave_id"], "stage_id": cfg["stage_id"], "target_branch": cfg["target_branch"], "aborted": True, "out_of_scope_files": post_out, "violations": post_viols, "error": f"WAVE_POST_MERGE_SCOPE_VIOLATION: {len(post_out)} out-of-scope file(s) in wave diff"}, as_json, 1)
-        meta = {"schema_version": "2.3", "task_id": cfg["wave_id"], "stage_id": cfg["stage_id"], "tier": cfg["tier"], "parallel": True, "mode": "integrated_wave", "integrated_source_tasks": cfg["source_tasks"], "source_head_shas": {s["task_id"]: s["head_sha"] for s in sources}, "repo_root": str(repo), "branch": cfg["target_branch"], "worktree_path": os.path.realpath(str(wave_wt)), "base_ref": plan["base_lbl"], "base_sha": plan["wave_base_sha"], "wave_base_sha": plan["wave_base_sha"], "head_sha": wave_head, "target_role": "builder", "role_scope": plan["role_scope"], "task_scope": plan["raw_union"], "effective_write_scope": plan["union_scope"], "forbidden": plan["merged_forb"], "clamped_paths": plan["clamped"], "updated_at_utc": utc_now_iso()}
+        meta = {"schema_version": "2.4", "task_id": cfg["wave_id"], "stage_id": cfg["stage_id"], "tier": cfg["tier"], "parallel": True, "mode": "integrated_wave", "integrated_source_tasks": cfg["source_tasks"], "source_head_shas": {s["task_id"]: s["head_sha"] for s in sources}, "repo_root": str(repo), "branch": cfg["target_branch"], "worktree_path": os.path.realpath(str(wave_wt)), "base_ref": plan["base_lbl"], "base_sha": plan["wave_base_sha"], "wave_base_sha": plan["wave_base_sha"], "head_sha": wave_head, "target_role": "builder", "role_scope": plan["role_scope"], "task_scope": plan["raw_union"], "effective_write_scope": plan["union_scope"], "forbidden": plan["merged_forb"], "clamped_paths": plan["clamped"], "updated_at_utc": utc_now_iso()}
         atomic_write_json(cfg["wave_meta"], redact_obj(meta))
     except Exception:
         _cleanup_wave(repo, wave_wt, cfg["target_branch"])
@@ -206,7 +206,7 @@ def cmd_integrate(args: argparse.Namespace, sw: Any) -> int:
     base_lbl, wave_base_sha, berr = _resolve_wave_base(repo, sources, getattr(args, "base", None), sw)
     if berr or not wave_base_sha:
         return sw.emit({"command": "integrate", "passed": False, "task_id": cfg["wave_id"], "error": berr or "WAVE_BASE_RESOLUTION_FAILED"}, args.json, 1)
-    merged_forb = list(dict.fromkeys([*sorted(set.intersection(*(set(s["forbidden"]) for s in sources))), *policy_forb]))
+    merged_forb = list(dict.fromkeys([*sorted(set.union(*(set(s["forbidden"]) for s in sources))), *policy_forb]))
     raw_union = list(dict.fromkeys(g for s in sources for g in s["effective_write_scope"]))
     union_scope, clamped = sw.compute_effective_scope(list(bcap.write_scope), raw_union, merged_forb)
     if not union_scope:

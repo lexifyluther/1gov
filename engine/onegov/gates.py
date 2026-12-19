@@ -1,34 +1,21 @@
 from __future__ import annotations
 
-import json, os, re
+import json, re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from onegov import PLUGIN_ROOT
 from onegov.common import resolve_worktree_anchor
-from onegov.gates_v1 import (
-    check_destructive_command, classify_risk_tier, run_bundled_script,
-    run_formal_gate, run_v1_arch_and_comment_lint, run_v2_tests, scan_secrets_in_blobs, scan_secrets_in_files,
-)
-from onegov.handoff import (
-    DefectClass, PreventionTier, check_defect_taxonomy, check_four_tier_prevention,
-    check_handoff_envelope, check_mandatory_skill_usage,
-)
-from onegov.roles_sync import run_roles_v0_six_axes
-from onegov.schema_check import audit_schema_if_required, validate_against_schema
 from onegov.yamlish import load_yaml_file
 
-_LAW_HEADING_RE = re.compile(r"^###\s+`?(LAW-\d{2})`?", re.MULTILINE)
-_DOC_VERSION_RE = re.compile(r"Phiên bản:\*\*\s*`?([0-9]+\.[0-9]+(?:\.[0-9]+)?)`?")
-_FIVE_BOOKS = (
+SIX_BOOKS: Tuple[str, ...] = (
     "docs/01-CONSTITUTION.md", "docs/02-LAWS.md", "docs/03-PLAYBOOK-OVERVIEW.md",
-    "docs/04-RUNTIME-INFRASTRUCTURE.md", "docs/05-WORKFORCE-AND-ROLES.md",
+    "docs/04-RUNTIME-INFRASTRUCTURE.md", "docs/04-FORMAL-INVARIANTS.md", "docs/05-WORKFORCE-AND-ROLES.md",
 )
-_FORBIDDEN_MODEL_RE = re.compile(
-    r"\b(?:" + r"g" + r"pt-[3-9][a-z0-9.-]*|" + r"cl" + r"aude-(?:\d|sonnet|opus|haiku)[a-z0-9.-]*|"
-    + r"gem" + r"ini-(?:\d|pro|flash)[a-z0-9.-]*|o[13]-(?:mini|preview)|sonnet-\d|opus-\d|haiku-\d|llama-\d|"
-    + r"deep" + r"seek-r\d)\b", re.IGNORECASE,
-)
+_POLICY_VAL_CACHE: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+
+_LAW_HEADING_RE = re.compile(r"^###\s+`?(LAW-\d{2})`?", re.MULTILINE)
+_FIVE_BOOKS = SIX_BOOKS
 _CLI_ROOT_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
 _CLI_STATE_LEAK_RES = (
     ("TASK_CHECKLIST", re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+")),
@@ -58,23 +45,47 @@ def validate_project_policy(repo_root: Path, plugin_root: Path = PLUGIN_ROOT, *,
     initialized = proj_p.is_file()
     if require_initialized and not initialized:
         return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": False, "policy": {}, "policy_path": str(proj_p), "policy_anchor_root": str(main_root), "errors": [f"REPO_NOT_INITIALIZED: missing '{proj_p}'; run '1gov init --repo .' as Owner"]}
+    ckey: Optional[Tuple[Any, ...]] = None
+    if def_p.is_file() and not def_p.is_symlink():
+        try:
+            dst = def_p.stat()
+            pst = proj_p.stat() if initialized else None
+            ckey = (str(def_p), dst.st_mtime_ns, dst.st_ctime_ns, dst.st_size, str(proj_p) if initialized else "", pst.st_mtime_ns if pst else 0, pst.st_ctime_ns if pst else 0, pst.st_size if pst else 0, initialized, str(main_root))
+            if (hit := _POLICY_VAL_CACHE.get(ckey)) is not None:
+                return json.loads(json.dumps(hit))
+        except OSError:
+            ckey = None
     try:
         base = load_yaml_file(def_p) if def_p.is_file() else {}
     except (OSError, ValueError) as exc:
         return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "errors": [f"DEFAULT_POLICY_INVALID: {exc}"]}
     if not isinstance(base, dict):
         return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "errors": ["DEFAULT_POLICY_NOT_MAPPING"]}
-    merged = dict(base)
+    merged, same_as_def = dict(base), False
     if initialized:
         try:
-            ov = load_yaml_file(proj_p)
-        except (OSError, ValueError) as exc:
-            return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "policy_path": str(proj_p), "errors": [f"PROJECT_POLICY_PARSE_ERROR: {exc}"]}
-        if not isinstance(ov, dict):
-            return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "policy_path": str(proj_p), "errors": [f"PROJECT_POLICY_NOT_MAPPING: got {type(ov).__name__}"]}
-        merged = _deep_merge(base, ov)
-    errs = [f"POLICY_SCHEMA_ERROR: {e}" for e in validate_against_schema(merged, "policy.schema.json", p_root)]
-    return {"gate_id": "v0-project-policy-schema", "passed": not errs, "initialized": initialized, "policy": merged, "policy_path": str(proj_p if initialized else def_p), "policy_anchor_root": str(main_root), "errors": errs}
+            same_as_def = def_p.is_file() and not def_p.is_symlink() and proj_p.read_bytes() == def_p.read_bytes()
+        except OSError:
+            same_as_def = False
+        if not same_as_def:
+            try:
+                ov = load_yaml_file(proj_p)
+            except (OSError, ValueError) as exc:
+                return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "policy_path": str(proj_p), "errors": [f"PROJECT_POLICY_PARSE_ERROR: {exc}"]}
+            if not isinstance(ov, dict):
+                return {"gate_id": "v0-project-policy-schema", "passed": False, "initialized": initialized, "policy": {}, "policy_path": str(proj_p), "errors": [f"PROJECT_POLICY_NOT_MAPPING: got {type(ov).__name__}"]}
+            merged = _deep_merge(base, ov)
+    if (same_as_def or not initialized) and p_root == PLUGIN_ROOT.resolve() and def_p.is_file():
+        errs: List[str] = []
+    else:
+        from onegov.schema_check import validate_against_schema
+        errs = [f"POLICY_SCHEMA_ERROR: {e}" for e in validate_against_schema(merged, "policy.schema.json", p_root)]
+    res = {"gate_id": "v0-project-policy-schema", "passed": not errs, "initialized": initialized, "policy": merged, "policy_path": str(proj_p if initialized else def_p), "policy_anchor_root": str(main_root), "errors": errs}
+    if ckey is not None and not errs:
+        if len(_POLICY_VAL_CACHE) >= 16:
+            _POLICY_VAL_CACHE.clear()
+        _POLICY_VAL_CACHE[ckey] = json.loads(json.dumps(res))
+    return res
 
 
 def load_project_policy(repo_root: Path, *, require_initialized: bool = False) -> Dict[str, Any]:
@@ -121,8 +132,10 @@ def _check_clause_parity(laws_text: str, reg: Dict[str, Any], errors: List[str])
     for lid in list(cnts):
         if cnts[lid] == 0 and inline.get(lid):
             cnts[lid] = 1
-        elif lid == "LAW-12" and len(v_lvls) >= 4:
-            cnts[lid] += 3
+        elif lid == "LAW-12":
+            rigor_clauses = int("V0" in v_lvls) + int("V1" in v_lvls) + int("V2" in v_lvls) + int("V3" in v_lvls and "V4" in v_lvls)
+            if rigor_clauses > 0 and cnts[lid] >= 1:
+                cnts[lid] = (cnts[lid] - 1) + rigor_clauses
     md_laws, rlist = set(cnts), [str(law.get("id", "")) for law in reg.get("laws", [])]
     if len(rlist) != len(set(rlist)):
         errors.append("DUPLICATE_LAW_ID_IN_REGISTRY")
@@ -145,8 +158,14 @@ def _check_clause_parity(laws_text: str, reg: Dict[str, Any], errors: List[str])
     return reg_laws, total_c
 
 
-def _check_workflows_and_assets(root: Path, reg_gates: Set[str], errors: List[str]) -> Tuple[int, int]:
-    wfs, assets, wf_cmds = sorted((root / "workflows").glob("*.yaml")), set(), set()
+def _check_workflows_and_assets(root: Path, reg_gates: Set[str], errors: List[str]) -> Tuple[int, int, Dict[str, Dict[str, Any]], Set[str]]:
+    from onegov.gates_sync_checks import check_script_executable
+    from onegov.schema_check import validate_against_schema
+    wfs, assets, wf_cmds, wf_by_id, wf_gates = sorted((root / "workflows").glob("*.yaml")), set(), set(), {}, set()
+    file_ok: Dict[str, bool] = {}
+    exec_ok: Dict[str, bool] = {}
+    has_file = lambda rel_p: file_ok.setdefault(rel_p, (root / rel_p).is_file())
+    is_exec = lambda rel_p: exec_ok.setdefault(rel_p, check_script_executable(root, rel_p))
     if len(wfs) != 8:
         errors.append(f"WORKFLOW_COUNT_MISMATCH: expected 8 workflows, found {len(wfs)}")
     for wp in wfs:
@@ -158,26 +177,30 @@ def _check_workflows_and_assets(root: Path, reg_gates: Set[str], errors: List[st
         if not isinstance(wf, dict):
             errors.append(f"INVALID_WORKFLOW_YAML: {wp.name}")
             continue
+        if wfid := str(wf.get("workflow_id") or "").strip():
+            wf_by_id[wfid] = wf
         errors.extend(f"WORKFLOW_SCHEMA_ERROR ({wp.name}): {se}" for se in validate_against_schema(wf, "workflow.schema.json", root)[:5])
         for a in (wf.get("bundled_body") or {}).get("bundled_assets", []) or []:
             ap = str(a.get("asset_path", ""))
             if not ap:
                 continue
             assets.add(ap)
-            fp = root / ap
-            if not fp.is_file():
+            if not has_file(ap):
                 errors.append(f"MISSING_BUNDLED_ASSET: {ap} (from {wp.name})")
-            elif a.get("asset_kind") == "script" and not os.access(fp, os.X_OK):
+            elif a.get("asset_kind") == "script" and not is_exec(ap):
                 errors.append(f"NON_EXECUTABLE_SCRIPT: {ap} lacks +x permission")
         for st in wf.get("steps", []) or []:
             cmd = str(st.get("layer5_command") or "").strip()
             if cmd.startswith("1gov "):
                 wf_cmds.add(cmd)
-            errors.extend(f"UNKNOWN_WORKFLOW_GATE: '{g}' in {wp.name}" for g in (st.get("gates") or []) if g not in reg_gates)
-            if st.get("prompt_core_ref") and not (root / st["prompt_core_ref"]).is_file():
+            for g in (st.get("gates") or []):
+                wf_gates.add(str(g))
+                if g not in reg_gates:
+                    errors.append(f"UNKNOWN_WORKFLOW_GATE: '{g}' in {wp.name}")
+            if st.get("prompt_core_ref") and not has_file(str(st["prompt_core_ref"])):
                 errors.append(f"MISSING_PROMPT_REF: {st['prompt_core_ref']} in {wp.name}")
-            errors.extend(f"MISSING_ON_ERROR_PROMPT: {r} in {wp.name}" for r in (st.get("on_error_prompt_refs") or []) if not (root / r).is_file())
-            errors.extend(f"MISSING_MANDATORY_ASSET: {m['asset_ref']} in {wp.name}" for m in (st.get("mandatory_internal_skills") or []) if m.get("asset_ref") and not (root / m["asset_ref"]).is_file())
+            errors.extend(f"MISSING_ON_ERROR_PROMPT: {r} in {wp.name}" for r in (st.get("on_error_prompt_refs") or []) if not has_file(str(r)))
+            errors.extend(f"MISSING_MANDATORY_ASSET: {m['asset_ref']} in {wp.name}" for m in (st.get("mandatory_internal_skills") or []) if m.get("asset_ref") and not has_file(str(m["asset_ref"])))
     if len(assets) != 21:
         errors.append(f"BUNDLED_ASSET_COUNT_MISMATCH: expected 21 assets, found {len(assets)}")
     pb_path = root / "docs" / "03-PLAYBOOK-OVERVIEW.md"
@@ -186,18 +209,12 @@ def _check_workflows_and_assets(root: Path, reg_gates: Set[str], errors: List[st
         pb_cmds = {c.strip() for c in re.findall(r"`(1gov [^`]+)`", pb_txt) if "--" in c or len(c.split()) >= 3}
         if pb_cmds != wf_cmds:
             errors.append(f"PLAYBOOK_WORKFLOW_CMD_DRIFT: wf_only={sorted(wf_cmds - pb_cmds)} pb_only={sorted(pb_cmds - wf_cmds)}")
-    return len(wfs), len(assets)
+    return len(wfs), len(assets), wf_by_id, wf_gates
 
 
-def _check_docs_caps_and_roles(root: Path, policy: Dict[str, Any], ver: str, errors: List[str]) -> Tuple[int, int, int]:
-    for rel in _FIVE_BOOKS:
-        fp = root / rel
-        if not fp.is_file():
-            errors.append(f"MISSING_GOVERNANCE_BOOK: {rel}")
-            continue
-        vm = _DOC_VERSION_RE.search("\n".join(fp.read_text(encoding="utf-8", errors="replace").splitlines()[:12]))
-        if not vm or vm.group(1) != ver:
-            errors.append(f"BOOK_VERSION_DRIFT: {rel} expected v{ver}, found {vm.group(1) if vm else 'missing'}")
+def _check_docs_caps_and_roles(root: Path, policy: Dict[str, Any], errors: List[str]) -> Tuple[int, int, int, Dict[str, Dict[str, Any]]]:
+    from onegov.gates_sync_checks import check_unified_forbidden_models
+    from onegov.roles_data import ROLE_ORDER
     caps = policy.get("size_caps", {})
     scap, pcap = int(caps.get("skill_md_max_lines", 80)), int(caps.get("bound_agent_prompt_max_lines", 120))
     smds, cps = sorted((root / "skills").glob("1gov*/SKILL.md")), sorted((root / "prompts").glob("*.core.md"))
@@ -209,16 +226,25 @@ def _check_docs_caps_and_roles(root: Path, policy: Dict[str, Any], ver: str, err
         nl = len(fp.read_text(encoding="utf-8", errors="replace").splitlines())
         if nl > cap:
             errors.append(f"{tag}_OVER_CAP: {fp.relative_to(root)} has {nl}L > {cap}L")
-    rfs = sorted((root / "roles").glob("*.yaml")) if (root / "roles").is_dir() else []
-    for fp in [root / "docs" / "02-LAWS.md", *sorted((root / "workflows").glob("*.yaml")), *cps, *sorted((root / "prompts" / "on-error").glob("*.md")), *smds, *rfs]:
-        if fp.is_file() and (hits := sorted(set(_FORBIDDEN_MODEL_RE.findall(fp.read_text(encoding="utf-8", errors="replace"))))):
-            errors.append(f"HARDCODED_MODEL_NAME: {fp.relative_to(root)} contains {', '.join(hits)}")
-    return len(smds), len(cps), len(rfs)
+    roles: Dict[str, Dict[str, Any]] = {}
+    for rid in ROLE_ORDER:
+        rf = root / "roles" / f"{rid}.yaml"
+        if rf.is_file() and not rf.is_symlink():
+            try:
+                if isinstance(rd := load_yaml_file(rf), dict):
+                    roles[rid] = rd
+            except (OSError, ValueError):
+                continue
+    check_unified_forbidden_models(root, errors)
+    return len(smds), len(cps), len(roles), roles
 
 
 def run_v0_sync_governance(
     plugin_root: Path, *, repo_root: Optional[Path] = None, state_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    from onegov.gates_sync_checks import check_native_slots_sync, check_registry_cross_refs, check_six_books_and_doc_truth, check_workflow_cli_commands, check_workflows_and_roles_versions
+    from onegov.roles_sync import run_roles_v0_six_axes
+    from onegov.schema_check import audit_schema_if_required, validate_against_schema
     root, errs = Path(plugin_root).resolve(), []
     lmd, rfile, pfile = root / "docs" / "02-LAWS.md", root / "registry" / "laws.registry.json", root / "config" / "policy.default.yaml"
     errs.extend(f"MISSING_CORE_FILE: {p}" for p in (lmd, rfile, pfile) if not p.is_file())
@@ -226,6 +252,7 @@ def run_v0_sync_governance(
         return {"gate_id": "v0-sync-governance", "passed": False, "errors": errs}
     errs.extend(audit_schema_if_required(root))
     reg, pol = json.loads(rfile.read_text(encoding="utf-8")), load_yaml_file(pfile)
+    ver = str(reg.get("version") or "2.4").strip()
     errs.extend(f"LAWS_REGISTRY_SCHEMA_ERROR: {e}" for e in validate_against_schema(reg, "laws.schema.json", root)[:5])
     errs.extend(f"DEFAULT_POLICY_SCHEMA_ERROR: {e}" for e in validate_against_schema(pol, "policy.schema.json", root)[:5])
     rlaws, n_cls = _check_clause_parity(lmd.read_text(encoding="utf-8"), reg, errs)
@@ -234,15 +261,23 @@ def run_v0_sync_governance(
     pleaves = _leaf_keys(pol) - {"schema_version"}
     if pleaves != rpkeys:
         errs.append(f"POLICY_KEYS_DRIFT: policy_only={sorted(pleaves - rpkeys)} reg_only={sorted(rpkeys - pleaves)}")
-    n_wf, n_as = _check_workflows_and_assets(root, rgates, errs)
-    n_sk, n_pr, n_rl = _check_docs_caps_and_roles(root, pol, str(reg.get("version", "2.3")), errs)
+    n_wf, n_as, wf_by_id, wf_gates = _check_workflows_and_assets(root, rgates, errs)
+    n_sk, n_pr, n_rl, roles = _check_docs_caps_and_roles(root, pol, errs)
+    check_workflows_and_roles_versions(root, ver, wf_by_id, roles, errs)
+    n_cmds = check_workflow_cli_commands(wf_by_id, errs)
+    n_ghosts = check_registry_cross_refs(reg, wf_by_id, wf_gates, errs)
+    n_slots = check_native_slots_sync(root, ver, wf_by_id, roles, errs)
+    doc_cnts = check_six_books_and_doc_truth(root, ver, len(pleaves), len(rgates), errs)
     r6 = run_roles_v0_six_axes(root, pol, repo_root=repo_root, state_dir=state_dir, project_policy=None)
     errs.extend(r6["errors"])
     return {
         "gate_id": "v0-sync-governance", "passed": not errs,
         "counts": {
             "laws": len(rlaws), "clauses": n_cls, "policy_leaf_keys": len(pleaves), "registry_gates": len(rgates),
-            "workflows": n_wf, "bundled_assets": n_as, "core_skills": n_sk, "core_prompts": n_pr, "role_files": n_rl, "books": len(_FIVE_BOOKS),
+            "ghost_gates": n_ghosts, "workflows": n_wf, "workflow_cli_commands": n_cmds, "bundled_assets": n_as,
+            "core_skills": n_sk, "core_prompts": n_pr, "role_files": n_rl, "native_slots": n_slots,
+            "books": doc_cnts["books"], "v3_models": doc_cnts["v3_models"], "v4_proofs": doc_cnts["v4_proofs"],
+            "engine_modules": doc_cnts["engine_modules"], "cli_groups": doc_cnts["cli_groups"],
         },
         "roles_v0_axes": r6["axes"], "warnings": r6["warnings"], "errors": errs,
     }
@@ -266,4 +301,19 @@ def check_cli_root_hygiene(repo_root: Path, policy: Dict[str, Any]) -> Dict[str,
     return {"gate_id": "v0-cli-root-hygiene", "passed": not viols, "max_lines": max_l, "checked_files": checked, "violations": viols}
 
 
-__all__ = ["DefectClass", "PreventionTier", "load_project_policy", "validate_project_policy", "run_v0_sync_governance", "check_defect_taxonomy", "check_mandatory_skill_usage", "check_cli_root_hygiene", "check_four_tier_prevention", "check_handoff_envelope", "check_destructive_command", "scan_secrets_in_files", "scan_secrets_in_blobs", "classify_risk_tier", "run_bundled_script", "run_v1_arch_and_comment_lint", "run_v2_tests", "run_formal_gate"]
+_GV1_EXPORTS = frozenset({"check_destructive_command", "classify_risk_tier", "run_bundled_script", "run_formal_gate", "run_inproc_honesty_gate", "run_v1_arch_and_comment_lint", "run_v2_tests", "scan_secrets_in_blobs", "scan_secrets_in_files"})
+_HO_EXPORTS = frozenset({"DefectClass", "PreventionTier", "check_defect_taxonomy", "check_four_tier_prevention", "check_handoff_envelope", "check_mandatory_skill_usage"})
+
+def __getattr__(name: str) -> Any:
+    if name == "_FORBIDDEN_MODEL_RE":
+        from onegov.roles_render import FORBIDDEN_MODEL_RE
+        return FORBIDDEN_MODEL_RE
+    if name in _GV1_EXPORTS:
+        import onegov.gates_v1 as _gv1
+        return getattr(_gv1, name)
+    if name in _HO_EXPORTS:
+        import onegov.handoff as _ho
+        return getattr(_ho, name)
+    raise AttributeError(f"module 'onegov.gates' has no attribute {name!r}")
+
+__all__ = ["DefectClass", "PreventionTier", "load_project_policy", "validate_project_policy", "run_v0_sync_governance", "check_defect_taxonomy", "check_mandatory_skill_usage", "check_cli_root_hygiene", "check_four_tier_prevention", "check_handoff_envelope", "check_destructive_command", "scan_secrets_in_files", "scan_secrets_in_blobs", "classify_risk_tier", "run_bundled_script", "run_inproc_honesty_gate", "run_v1_arch_and_comment_lint", "run_v2_tests", "run_formal_gate"]

@@ -16,7 +16,7 @@ from onegov.common import (
 )
 from onegov.receipt_auth import sign_record, verify_record_hmac
 from onegov.state_waivers import (
-    _check_clause_waivable, _load_waiver_signing_key, _waiver_hmac, add_waiver, verify_waivers,
+    _check_clause_waivable, _load_waiver_signing_key, _waiver_hmac, add_waiver, archive_revoked_waivers, verify_waivers,
 )
 
 
@@ -89,7 +89,7 @@ def save_checkpoint(state_dir: Path, stage_id: str, payload: Dict[str, Any], *, 
         ]
         seq = max([prev_seq, *file_seqs]) + 1
         while True:
-            rec = {"schema_version": "2.3", "seq": seq, "stage_id": s_stage, "saved_at_utc": _format_utc(_utc_now()), "payload": safe}
+            rec = {"schema_version": "2.4", "seq": seq, "stage_id": s_stage, "saved_at_utc": _format_utc(_utc_now()), "payload": safe}
             cp_p = cp_dir / f"{seq:06d}-{s_stage}.json"
             if _write_exclusive_json(cp_p, rec, secret_policy=pol):
                 break
@@ -118,7 +118,7 @@ def add_inbox_item(
     eff_tid = _resolve_inbox_task_id(sd, task_id, branch)
     path = sd / "inbox" / f"{sid}.json"
     rec: Dict[str, Any] = {
-        "schema_version": "2.3", "item_id": sid, "kind": kind, "summary": summary, "branch": branch,
+        "schema_version": "2.4", "item_id": sid, "kind": kind, "summary": summary, "branch": branch,
         "options": list(options), "recommended": recommended, "status": "pending",
         "created_at_utc": _format_utc(_utc_now()), "resolved_at_utc": None, "decision": None, "owner_note": "",
     }
@@ -174,7 +174,7 @@ def record_tier_s_merge(state_dir: Path, commit_sha: str, gross_churn: int) -> D
         if not dup:
             merges.append({"commit_sha": sha, "gross_churn": int(gross_churn), "recorded_at_utc": _format_utc(_utc_now())})
         upd = {
-            "schema_version": "2.3", "consecutive_s_count": len(merges),
+            "schema_version": "2.4", "consecutive_s_count": len(merges),
             "cumulative_churn_lines": sum(int(m.get("gross_churn", 0)) for m in merges if isinstance(m, dict)),
             "merges": merges, "duplicate_skipped": dup, "updated_at_utc": _format_utc(_utc_now()),
         }
@@ -183,7 +183,7 @@ def record_tier_s_merge(state_dir: Path, commit_sha: str, gross_churn: int) -> D
 
 
 def reset_salami_ledger(state_dir: Path) -> None:
-    doc = {"schema_version": "2.3", "consecutive_s_count": 0, "cumulative_churn_lines": 0, "merges": [], "updated_at_utc": _format_utc(_utc_now())}
+    doc = {"schema_version": "2.4", "consecutive_s_count": 0, "cumulative_churn_lines": 0, "merges": [], "updated_at_utc": _format_utc(_utc_now())}
     with state_lock(Path(state_dir), "salami_ledger"):
         atomic_write_json(Path(state_dir) / "salami_ledger.json", doc, secret_policy="redact")
 
@@ -196,7 +196,7 @@ def append_telemetry_event(state_dir: Path, event: Dict[str, Any]) -> None:
         rec = _redact_obj(dict(event))
         rec.setdefault("timestamp_utc", _format_utc(_utc_now()))
         evs.append(rec)
-        atomic_write_json(path, {"schema_version": "2.3", "events": evs}, secret_policy="redact")
+        atomic_write_json(path, {"schema_version": "2.4", "events": evs}, secret_policy="redact")
 
 
 def has_active_fraud_locks(state_dir: Path) -> List[Dict[str, Any]]:
@@ -231,7 +231,7 @@ def _sign_and_append_receipt(state_dir: Path, lock_name: str, rel_file: str, rec
     with state_lock(Path(state_dir), lock_name):
         raw = read_json(path, default={"receipts": []})
         prev = list(raw.get("receipts", [])) if isinstance(raw, dict) and isinstance(raw.get("receipts"), list) else []
-        atomic_write_json(path, {"schema_version": "2.3", "receipts": (prev + [signed])[-500:]}, secret_policy="redact")
+        atomic_write_json(path, {"schema_version": "2.4", "receipts": (prev + [signed])[-500:]}, secret_policy="redact")
     return signed
 
 
@@ -318,10 +318,14 @@ def load_gate_receipts(state_dir: Path) -> List[Dict[str, Any]]:
 
 def load_stage1_spec_approval(state_dir: Path) -> Optional[Dict[str, Any]]:
     p = Path(state_dir) / "stage1_spec_approval.json"
-    doc = read_json(p, default=None) if p.is_file() and not p.is_symlink() else None
+    if p.is_symlink():
+        return {"status": "tampered", "error": "STAGE1_SPEC_APPROVAL_SYMLINK_FORBIDDEN"}
+    doc = read_json(p, default=None) if p.is_file() else None
     if not isinstance(doc, dict):
         return None
-    if (doc.get("schema_version") == "2.4" or doc.get("hmac_signed") is True or "receipt_hmac" in doc) and not verify_record_hmac(doc, Path(state_dir), sig_field="receipt_hmac")[0]:
+    status = str(doc.get("status") or "").strip().lower()
+    must_verify = status in ("approved", "pending_review") or doc.get("schema_version") == "2.4" or doc.get("hmac_signed") is True or "receipt_hmac" in doc
+    if must_verify and not verify_record_hmac(doc, Path(state_dir), sig_field="receipt_hmac")[0]:
         return {"status": "tampered", "error": "STAGE1_SPEC_APPROVAL_HMAC_INVALID"}
     return doc
 
@@ -343,7 +347,7 @@ def record_task_appeal(state_dir: Path, task_id: str, handoff_id: str = "") -> D
         tasks[stid] = cur + 1
         prev_h = list(raw.get("history") or []) if isinstance(raw, dict) and isinstance(raw.get("history"), list) else []
         hist = prev_h + [{"task_id": stid, "handoff_id": handoff_id, "recorded_at_utc": _format_utc(_utc_now())}]
-        atomic_write_json(path, _redact_obj({"schema_version": "2.3", "tasks": tasks, "history": hist[-200:]}), secret_policy="redact")
+        atomic_write_json(path, _redact_obj({"schema_version": "2.4", "tasks": tasks, "history": hist[-200:]}), secret_policy="redact")
     return {"passed": True, "task_id": stid, "task_appeal_count": cur + 1}
 
 

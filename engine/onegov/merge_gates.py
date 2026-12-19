@@ -9,7 +9,7 @@ from onegov.common import atomic_write_json, canonical_sha256, glob_match, read_
 from onegov.gates import check_handoff_envelope, check_mandatory_skill_usage, run_bundled_script
 from onegov.gates_v1 import resolve_formal_modules_union
 from onegov.handoff import check_defect_taxonomy
-from onegov.receipt_auth import verify_record_hmac
+from onegov.receipt_auth import sign_record, verify_record_hmac
 from onegov.roles_project import resolve_effective_role
 from onegov.roles_session import normalize_role_id
 from onegov.state import load_gate_receipts, load_layer5_skill_receipts, load_stage1_spec_approval, verify_gate_receipt, verify_skill_receipt
@@ -341,12 +341,17 @@ def record_merge_clearance(state_dir: Path, repo: Path, tip_sha: str, tier: str,
         rec["integrated_source_tasks"] = list(src_tasks)
         src_recs = [_resolve_source_clearance(state_dir, repo, td, stid, eff_tier, task_id, eff_sha, now_iso) for stid in src_tasks]
     path = Path(state_dir) / "telemetry" / "merge_clearances.json"
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("MERGE_CLEARANCES_SYMLINK_FORBIDDEN")
     with state_lock(Path(state_dir), "merge_clearances"):
-        raw = read_json(path, default={"schema_version": "2.3", "clearances": []})
+        raw = read_json(path, default=None) if path.is_file() else None
+        if raw is not None and (not isinstance(raw, dict) or not verify_record_hmac(raw, Path(state_dir), sig_field="receipt_hmac")[0]):
+            raise ValueError("MERGE_CLEARANCES_HMAC_INVALID: existing merge_clearances.json failed HMAC verification")
         kept = [c for c in (raw.get("clearances") or []) if isinstance(c, dict)] if isinstance(raw, dict) else []
         for entry in (rec, *src_recs):
             eb, es, et = str(entry.get("branch") or ""), str(entry.get("tip_sha") or "").strip().lower(), str(entry.get("task_id") or "")
             kept = [c for c in kept if not (str(c.get("branch") or "") == eb and str(c.get("tip_sha") or "").strip().lower() == es and (bool(eb) or str(c.get("task_id") or "") == et))]
             kept.append(entry)
-        atomic_write_json(path, {"schema_version": "2.3", "clearances": kept[-200:]}, secret_policy="redact")
+        body = {"schema_version": "2.4", "clearances": kept[-200:]}
+        atomic_write_json(path, {**body, "hmac_signed": True, "receipt_hmac": sign_record(body, Path(state_dir))}, secret_policy="redact")
     return {**rec, "source_clearances": src_recs} if src_recs else rec

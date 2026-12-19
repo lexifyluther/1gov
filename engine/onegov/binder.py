@@ -14,10 +14,11 @@ from onegov.binder_specs import (
     render_antigravity_plugin_files, render_git_hook_wrapper, render_inline_git_hook,
     resolve_stable_python, scoped_exclude_entries, upsert_hook,
 )
-from onegov.common import atomic_write_json, atomic_write_text, resolve_state_dir, run_git
+from onegov.common import atomic_copy_file, atomic_write_json, atomic_write_text, resolve_state_dir, run_git
 from onegov.gates import load_project_policy
 from onegov.integrity import canonical_global_manifest_path, resolve_worktree_anchor, write_runtime_manifest
 from onegov.jsonc import has_jsonc_comments, loads_jsonc
+from onegov.platform_compat import quote_hook_command, safe_home_dir
 from onegov.roles_data import ROLE_ORDER, load_role_profile as _load_role_profile
 from onegov.roles_render import SUPPORTED_CLIS, render_bound_agent
 from onegov.shared_consts import (
@@ -26,7 +27,7 @@ from onegov.shared_consts import (
 )
 
 _SHARED_ENGINE_FILES: Tuple[str, ...] = (
-    "glob_algebra.py", "yamlish.py", "targets.py", "roles_session.py",
+    "platform_compat.py", "glob_algebra.py", "yamlish.py", "targets.py", "roles_session.py",
     "receipt_auth.py", "common.py", "lint_lex.py", "shared_consts.py",
     "roles_data.py", "guard_lex.py", "guard_flags.py", "guard_runners.py",
     "guard_role.py", "guard_cmd.py", "public_hygiene.py", "lint_rules.py",
@@ -52,9 +53,7 @@ def _write_exec(path: Path, content: str, dry_run: bool) -> None:
 
 
 def _safe_copy2(src: Path, dst: Path) -> None:
-    if dst.is_symlink():
-        dst.unlink()
-    shutil.copy2(src, dst)
+    atomic_copy_file(src, dst)
 
 
 def _copy_core_skills(p_root: Path, dest_dir: Path, dry_run: bool) -> Tuple[List[str], int, List[str]]:
@@ -135,26 +134,26 @@ def _build_hook_specs(
     py_bin: str, *, root: Optional[Path], is_global: bool, plug_manifests: Dict[str, Path],
 ) -> Dict[str, Tuple[Path, Optional[int], Optional[str], Optional[Path], List[Tuple[str, Optional[str], bool, Any]]]]:
     claude_m = "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|Agent|Task|[Mm][Cc][Pp]__.*"
-    repo_flag = "--global" if is_global else f"--repo {shlex.quote(str(root))}"
+    repo_args = ["--global"] if is_global else ["--repo", str(root)]
     out: Dict[str, Any] = {}
     for cn in clis:
         if cn not in cfg_paths:
             continue
         hp = hook_by_cli[cn]
         if cn == "claude-code":
-            cmd = f"{shlex.quote(py_bin)} -I {shlex.quote(str(hp))} {repo_flag}"
+            cmd = quote_hook_command([py_bin, "-I", str(hp), *repo_args])
             out[cn] = (cfg_paths[cn], None, None, None, [("PreToolUse", claude_m, True, {"matcher": claude_m, "hooks": [{"type": "command", "command": cmd}]}, cmd)])
         elif cn == "codex":
-            cmd = f"{shlex.quote(py_bin)} -I {shlex.quote(str(hp))} {repo_flag}"
+            cmd = quote_hook_command([py_bin, "-I", str(hp), *repo_args])
             out[cn] = (cfg_paths[cn], None, None, None, [("PreToolUse", ".*", True, {"matcher": ".*", "hooks": [{"type": "command", "command": cmd}]}, cmd)])
         elif cn == "cursor":
-            cmd = f"{shlex.quote(py_bin)} -I {shlex.quote(str(hp))} {repo_flag}"
+            cmd = quote_hook_command([py_bin, "-I", str(hp), *repo_args])
             out[cn] = (cfg_paths[cn], 1, None, None, [("beforeShellExecution", None, False, {"command": cmd, "failClosed": True}, cmd), ("beforeMCPExecution", None, False, {"command": cmd, "failClosed": True}, cmd)])
         elif cn == "gemini-cli":
-            cmd = f"{shlex.quote(py_bin)} -I {shlex.quote(str(hp))} {repo_flag}"
+            cmd = quote_hook_command([py_bin, "-I", str(hp), *repo_args])
             out[cn] = (cfg_paths[cn], None, None, None, [("BeforeTool", ".*", True, {"matcher": ".*", "hooks": [{"name": "1gov-pre-tool-guard", "type": "command", "command": cmd}]}, cmd)])
         elif cn == "antigravity":
-            cmd = f"{shlex.quote(py_bin)} -I {shlex.quote(str(hp))} --format antigravity {repo_flag}"
+            cmd = quote_hook_command([py_bin, "-I", str(hp), "--format", "antigravity", *repo_args])
             out[cn] = (cfg_paths[cn], None, ANTIGRAVITY_HOOK_KEY, plug_manifests.get(cn), [("PreToolUse", "*", True, {"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 15}]}, cmd)])
     return out
 
@@ -336,7 +335,7 @@ def bind_all(
     if not dry_run:
         sd = (Path(state_dir_override).resolve() if state_dir_override else canonical_global_manifest_path(home).parent) if is_global else resolve_state_dir(resolve_worktree_anchor(root)[0], state_dir_override)
         manifest_p = str(write_runtime_manifest(root, sd, version=VERSION, tier_a_files=tier_a, shared_dirs=list(dict.fromkeys(shared_dirs)), ide_hooks=ide_recs, scope=scope))
-    eff_root_str = str((home or Path.home()).expanduser().resolve()) if is_global else str(root)
+    eff_root_str = str((home or safe_home_dir()).expanduser().resolve()) if is_global else str(root)
     return {
         "passed": True, "version": VERSION, "scope": scope, "target_root": eff_root_str, "clis": clis, "dry_run": dry_run,
         "cap_lines": max_l, "max_agent_lines": max_obs, "bound_agents_count": len(agents), "bound_agents": agents,

@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
-from onegov.common import atomic_write_json, run_git
+from onegov.common import atomic_write_json, resolve_worktree_anchor, run_git
+from onegov.platform_compat import safe_home_dir
 
 SUPPORTED_CLIS: Tuple[str, ...] = ("claude-code", "codex", "cursor", "gemini-cli", "antigravity", "opencode")
 _MANAGED_PRE_COMMIT_MARKER = "# 1GOV-MANAGED-PRE-COMMIT"
@@ -96,7 +99,130 @@ ALL_SCOPED_CLI_EXCLUDES: FrozenSet[str] = frozenset(scoped_exclude_entries(SUPPO
 ALL_LEGACY_CLI_EXCLUDES: FrozenSet[str] = frozenset(legacy_exclude_entries(SUPPORTED_CLIS))
 
 
-def _read_effective_hooks_path(root: Path) -> str:
+_HOOKS_PATH_LOCK = threading.Lock()
+_HOOKS_PATH_CACHE: Dict[Tuple[Any, ...], str] = {}
+_GIT_CFG_ENV_KEYS = frozenset({"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "GIT_CONFIG", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_PARAMETERS"})
+
+
+def _cfg_lstat_sig(p: Optional[Path]) -> Optional[Tuple[int, int, int, int, int]]:
+    if p is None:
+        return None
+    try:
+        st = os.lstat(p)
+        return (st.st_mode, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _worktree_git_dir(root: Path, common_git: Optional[Path]) -> Optional[Path]:
+    dg = root / ".git"
+    if dg.is_dir() and not dg.is_symlink():
+        return common_git or dg
+    if dg.is_file() and not dg.is_symlink():
+        try:
+            raw = dg.read_text(encoding="utf-8", errors="replace").rstrip("\r\n")
+            if raw.startswith("gitdir:") and (gds := raw[7:].lstrip(" \t")):
+                return Path(os.path.realpath(str(Path(gds) if Path(gds).is_absolute() else (root / gds))))
+        except OSError:
+            return common_git
+    return common_git
+
+
+def _collect_git_cfg_paths(root: Path, common_git: Optional[Path]) -> Tuple[List[Optional[Path]], Tuple[Tuple[str, str], ...]]:
+    gdir = _worktree_git_dir(root, common_git)
+    env_homes = [Path(v) for k in ("HOME", "USERPROFILE") for v in (os.environ.get(k),) if v]
+    homes = list(dict.fromkeys(Path(os.path.realpath(str(h))) for h in (Path.home(), safe_home_dir(), *env_homes)))
+    gbin = shutil.which("git")
+    gp = Path(gbin).resolve().parents if gbin else ()
+    cfgs: List[Optional[Path]] = [
+        (common_git / "config") if common_git is not None else None,
+        (common_git / "config.worktree") if common_git is not None else None,
+        (gdir / "config.worktree") if (gdir is not None and gdir != common_git) else None,
+        *(p for h in homes for p in (h / ".gitconfig", h / ".config" / "git" / "config")),
+        (Path(xdg) / "git" / "config") if (xdg := os.environ.get("XDG_CONFIG_HOME")) else None,
+        Path(gc) if (gc := os.environ.get("GIT_CONFIG")) else None,
+        Path(gcg) if (gcg := os.environ.get("GIT_CONFIG_GLOBAL")) else None,
+        Path(gcs) if (gcs := os.environ.get("GIT_CONFIG_SYSTEM")) else None,
+        (Path(pd) / "Git" / "config") if (pd := os.environ.get("PROGRAMDATA")) else None,
+        (gp[1] / "etc" / "gitconfig") if len(gp) >= 2 else None,
+        (gp[2] / "etc" / "gitconfig") if len(gp) >= 3 else None,
+        Path("/etc/gitconfig"),
+    ]
+    env_tup = tuple(sorted((k, v) for k, v in os.environ.items() if k in _GIT_CFG_ENV_KEYS or k.startswith("GIT_CONFIG_")))
+    return cfgs, env_tup
+
+
+_BENIGN_CFG_ENV_KEYS = frozenset({"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"})
+
+
+def _inspect_git_cfgs_for_hooks(cfgs: Sequence[Optional[Path]], env_tup: Tuple[Tuple[str, str], ...]) -> Tuple[bool, bool]:
+    unset_ok = all(k in _BENIGN_CFG_ENV_KEYS for k, _ in env_tup)
+    for p in cfgs:
+        if p is None:
+            continue
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False, False
+        if not stat.S_ISREG(st.st_mode):
+            return False, False
+        try:
+            raw = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False, False
+        folded = raw.replace("\\\r\n", "").replace("\\\n", "").lower()
+        if "include" in folded:
+            return False, False
+        if "hookspath" in folded or "\\" in raw:
+            unset_ok = False
+    return True, unset_ok
+
+
+def _hooks_path_definitely_unset(cfgs: Sequence[Optional[Path]], env_tup: Tuple[Tuple[str, str], ...]) -> bool:
+    return _inspect_git_cfgs_for_hooks(cfgs, env_tup)[1]
+
+
+def _resolve_hooks_cache_state(root: Path, common_git: Optional[Path]) -> Tuple[Optional[Tuple[Any, ...]], bool]:
+    cfgs, env_tup = _collect_git_cfg_paths(root, common_git)
+    can_cache, unset_ok = _inspect_git_cfgs_for_hooks(cfgs, env_tup)
+    if not can_cache:
+        return None, False
+    ckey = (
+        os.path.realpath(str(root)),
+        os.path.realpath(str(common_git)) if common_git is not None else "",
+        tuple(_cfg_lstat_sig(p) for p in cfgs),
+        env_tup,
+    )
+    return ckey, unset_ok
+
+
+def _hooks_path_cache_key(root: Path, common_git: Optional[Path], cfgs: Optional[Sequence[Optional[Path]]] = None, env_tup: Optional[Tuple[Tuple[str, str], ...]] = None) -> Optional[Tuple[Any, ...]]:
+    if cfgs is None or env_tup is None:
+        return _resolve_hooks_cache_state(root, common_git)[0]
+    if not _inspect_git_cfgs_for_hooks(cfgs, env_tup)[0]:
+        return None
+    return (
+        os.path.realpath(str(root)),
+        os.path.realpath(str(common_git)) if common_git is not None else "",
+        tuple(_cfg_lstat_sig(p) for p in cfgs),
+        env_tup,
+    )
+
+
+def _read_effective_hooks_path(root: Path, common_git: Optional[Path] = None) -> str:
+    ckey, unset_ok = _resolve_hooks_cache_state(root, common_git)
+    if ckey is not None:
+        with _HOOKS_PATH_LOCK:
+            if (cached := _HOOKS_PATH_CACHE.get(ckey)) is not None:
+                return cached
+        if unset_ok:
+            with _HOOKS_PATH_LOCK:
+                if len(_HOOKS_PATH_CACHE) >= 256:
+                    _HOOKS_PATH_CACHE.clear()
+                _HOOKS_PATH_CACHE[ckey] = ""
+            return ""
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}
     env["GIT_TERMINAL_PROMPT"] = "0"
     hp = subprocess.run(
@@ -104,19 +230,27 @@ def _read_effective_hooks_path(root: Path) -> str:
         capture_output=True, encoding="utf-8", errors="replace", timeout=15, check=False, env=env,
     )
     raw_hp = (hp.stdout or "").rstrip("\r\n") if hp.returncode == 0 else ""
-    return raw_hp if raw_hp.strip() else ""
+    res = raw_hp if raw_hp.strip() else ""
+    if ckey is not None:
+        with _HOOKS_PATH_LOCK:
+            if len(_HOOKS_PATH_CACHE) >= 256:
+                _HOOKS_PATH_CACHE.clear()
+            _HOOKS_PATH_CACHE[ckey] = res
+    return res
 
 
 def resolve_git_hooks_dir(root: Path) -> Tuple[Optional[Path], Optional[str], bool]:
     if not (root / ".git").exists():
         return None, None, False
-    cg = run_git(root, ["rev-parse", "--git-common-dir"])
-    raw_cg_s = (cg.stdout or "").rstrip("\r\n")
-    if cg.returncode != 0 or not raw_cg_s.strip():
-        return ((root / ".git" / "hooks") if (root / ".git").is_dir() else None), None, False
-    raw_cg = Path(raw_cg_s)
-    common_git = raw_cg if raw_cg.is_absolute() else (root / raw_cg).resolve()
-    eff_hp = _read_effective_hooks_path(root)
+    _, common_git = resolve_worktree_anchor(root)
+    if common_git is None:
+        cg = run_git(root, ["rev-parse", "--git-common-dir"])
+        raw_cg_s = (cg.stdout or "").rstrip("\r\n")
+        if cg.returncode != 0 or not raw_cg_s.strip():
+            return ((root / ".git" / "hooks") if (root / ".git").is_dir() else None), None, False
+        raw_cg = Path(raw_cg_s)
+        common_git = raw_cg if raw_cg.is_absolute() else (root / raw_cg).resolve()
+    eff_hp = _read_effective_hooks_path(root, common_git)
     if eff_hp:
         p = Path(eff_hp).expanduser() if eff_hp.startswith("~") else Path(eff_hp)
         norm = eff_hp.rstrip("/")

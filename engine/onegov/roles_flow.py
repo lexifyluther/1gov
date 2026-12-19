@@ -51,13 +51,13 @@ def mark_stage1_plan_pending_review(
     p = Path(state_dir) / "stage1_spec_approval.json"
     norm_files = list(dict.fromkeys(str(x).strip() for x in spec_files if str(x).strip()))
     norm_vis = sorted({str(x).strip() for x in visual_acc_ids if str(x).strip()})
-    doc = {
-        "schema_version": "2.3", "status": "pending_review", "stage_id": stage_id,
+    body = {
+        "schema_version": "2.4", "status": "pending_review", "stage_id": stage_id,
         "pending_spec_files": norm_files, "primary_tasks_path": str(primary_tasks_path or "").strip(),
         "has_visual_acc": bool(has_visual_acc or norm_vis), "visual_acc_ids": norm_vis,
         "updated_at_utc": utc_now_iso(),
     }
-    atomic_write_json(p, doc, secret_policy="redact")
+    atomic_write_json(p, {**body, "hmac_signed": True, "receipt_hmac": sign_record(body, state_dir)}, secret_policy="redact")
     return p
 
 def record_stage1_spec_approved(
@@ -224,6 +224,8 @@ def enforce_cli_agent_boundary(
     sub_pos = _args_to_sub_pos(args)
     if cmd in ("install", "uninstall", "bind", "init", "unlock-fraud", "set-owner-unlock-token"):
         return f"FORBIDDEN_OWNER_ONLY_COMMAND: '1gov {cmd}' is restricted to Owner (LAW-13.1/15)"
+    if tuple(sub_pos[:2]) in (("breaker", "unlock-fraud"), ("breaker", "set-owner-unlock-token"), ("breaker", "reset-tech"), ("waiver", "add"), ("waiver", "archive-revoked")):
+        return f"FORBIDDEN_OWNER_ONLY_COMMAND: '1gov {' '.join(sub_pos[:2])}' is restricted to Owner (LAW-13.1/15)"
     kind, base_id, is_sub, rerr_role = _resolve_cli_agent_role(kind, eff_role, repo, policy, state_dir)
     if rerr_role:
         return rerr_role
@@ -242,7 +244,7 @@ def enforce_cli_agent_boundary(
         for attr, is_doc in (("out", False), ("worktree_root", False), ("doc", True)):
             val = getattr(args, attr, None)
             if isinstance(val, str) and val.strip():
-                out_p = Path(val.strip()) if Path(val.strip()).is_absolute() else (Path.cwd() / val.strip())
+                out_p = Path(val.strip()) if Path(val.strip()).is_absolute() else (repo_real / val.strip())
                 if oerr := check_1gov_out_target(sub_pos, out_p, repo_real, state_real, policy, is_doc_flag=is_doc):
                     return oerr
     return None

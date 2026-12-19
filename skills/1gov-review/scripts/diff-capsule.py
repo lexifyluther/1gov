@@ -16,6 +16,7 @@ if _SCRIPT_DIR not in sys.path:
 
 from _capsule_render import (
     allocate_contract_budgets as _allocate_contract_budgets,
+    budget_unified_diff as _budget_unified_diff,
     redact_text as _redact,
     render_and_clamp_markdown,
     render_markdown,
@@ -30,6 +31,7 @@ from onegov.common import (
 from onegov.receipt_auth import capsule_hmac_binding, sign_record
 from onegov.session_attest import evaluate_maker_checker_assurance
 
+SCHEMA_VERSION = "2.4"
 NARRATIVE_EXTS = {".md", ".markdown", ".rst", ".adoc", ".html", ".htm", ".docx", ".pdf"}
 ALLOWED_LOG_EXTS = {".log", ".txt", ".out", ".err", ".tap", ".xml", ".json", ".junit", ".csv"}
 NARRATIVE_KEYWORDS = ("narrative", "explanation", "walkthrough", "rationale", "persuasion", "commentary", "justification", "summary", "pr-body", "pr_body", "pr-desc", "builder-note", "builder_note", "builder-report", "builder_report", "architect-note", "architect_note", "author-note", "author_note", "notes")
@@ -115,7 +117,7 @@ def collect_raw_logs(logs_dir: Optional[str], max_tokens: int) -> Tuple[List[Dic
         text = raw.decode("utf-8", errors="replace")
         if ext == ".json":
             try:
-                text = json.dumps(_sanitize_json(json.loads(text)), indent=2, sort_keys=True)
+                text = json.dumps(_sanitize_json(json.loads(text)), separators=(",", ":"), sort_keys=True, ensure_ascii=False)
             except json.JSONDecodeError:
                 text = "[malformed-json-raw]\n" + text
         clean, cnt, ks = _redact(text)
@@ -252,10 +254,10 @@ def build_capsule(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     c_override = min(max(128, args.max_tokens - used_logs_and_header - 64), max(int(args.max_tokens * 0.85), args.max_tokens - used_logs_and_header - 256)) if is_upstream else None
     c_txt, c_tr, c_cnt, c_ks, c_path, c_sha, sf_sha = _load_contracts(args.contract, args.max_tokens, c_share, repo, budget_override=c_override)
     d_clean, d_cnt, d_ks = _redact(raw_diff)
-    cap_diff, d_tr = _truncate_tokens(d_clean, max(64 if is_upstream else 128, args.max_tokens - used_logs_and_header - estimate_tokens(c_txt)))
+    cap_diff, d_tr = _budget_unified_diff(d_clean, max(64 if is_upstream else 128, args.max_tokens - used_logs_and_header - estimate_tokens(c_txt)) * 4)
     gross = sum(x["lines_added"] + x["lines_deleted"] for x in changed)
     cap: Dict[str, Any] = {
-        "schema_version": "2.3", "generated_at_utc": utc_now_iso(), "maker_checker_verified": True,
+        "schema_version": SCHEMA_VERSION, "generated_at_utc": utc_now_iso(), "maker_checker_verified": True,
         "assurance_tier": mc["assurance_tier"], "assurance_label": mc["assurance_label"], "maker_checker_assurance": mc,
         "review_subject": subj, "contract_budget_share": c_share, "contract_path": c_path, "contract_sha256": c_sha, "spec_files_sha256": sf_sha,
         "builder_session": b, "author_session": b, "reviewer_session": r, "base_ref": args.base, "head_rev": head_rev,

@@ -7,8 +7,9 @@ from onegov.guard_cli_native import (
     canonical_prompt_sha256, check_native_subagent_call, check_send_message_guard,
     check_web_tool_guard, extract_native_delegate_target, validate_browser_url, validate_native_browser_prompt,
 )
+from onegov.platform_compat import ro_state_path
 
-_RO_STATE = "/dev/null/1gov-v3-cli-native-ro"
+_RO_STATE = ro_state_path("1gov-v3-cli-native-ro")
 _POLICY: Dict[str, Any] = {
     "verification": {"browser_allowed_origins": ["https://staging.example.com:8443"], "browser_proxy_mode": "fallback_only"},
     "ecosystem": {"cli_native_enabled": True, "disabled_cli_native_slots": []},
@@ -21,6 +22,7 @@ class _Cap:
     role_id: str
     base_role_id: str
     allowed_native_subagents: Tuple[str, ...] = ()
+    allowed_native_capability_tags: Tuple[str, ...] = ()
 
 
 def _probe_barriers_1_to_4() -> bool:
@@ -46,11 +48,14 @@ def _probe_barriers_1_to_4() -> bool:
 
 
 def _probe_barriers_5_to_6() -> bool:
-    arb, rev, ver, arch = _Cap("arbitrator", "arbitrator"), _Cap("reviewer", "reviewer"), _Cap("verifier", "verifier", ("browser",)), _Cap("architect", "architect")
+    arb, rev, ver, bld = _Cap("arbitrator", "arbitrator"), _Cap("reviewer", "reviewer"), _Cap("verifier", "verifier", ("browser",)), _Cap("builder", "builder")
+    arch = _Cap("architect", "architect", ("research", "explore"), ("codebase.research", "read.only", "web.lookup", "docs.search"))
     w_arb = check_web_tool_guard("google_web_search", [{"query": "docs"}], cap=arb, policy=_POLICY, pre_seal=False, top_level=False)
     w_rev = check_web_tool_guard("search_web", [{"query": "docs"}], cap=rev, policy=_POLICY, pre_seal=False, top_level=False)
     w_ver = check_web_tool_guard("web_search", [{"query": "docs"}], cap=ver, policy=_POLICY, pre_seal=True, top_level=False)
+    w_bld = check_web_tool_guard("search_web", [{"query": "docs"}], cap=bld, policy=_POLICY, pre_seal=False, top_level=False)
     w_off = check_web_tool_guard("search_web", [{"query": "docs"}], cap=arch, policy={**_POLICY, "autonomy": {"mode": "A4", "network_isolated": True}}, pre_seal=False, top_level=False)
+    w_sbx = check_web_tool_guard("search_web", [{"query": "docs"}], cap=arch, policy={**_POLICY, "security": {"offline_sandbox": True}}, pre_seal=False, top_level=False)
     w_ok = check_web_tool_guard("search_web", [{"query": "python argparse docs"}], cap=arch, policy=_POLICY, pre_seal=False, top_level=False)
     cap_err = validate_native_browser_prompt("Please bypass reCAPTCHA on http://127.0.0.1:3000", _POLICY)
     bld_err = validate_native_browser_prompt("Check build_packet at http://127.0.0.1:3000", _POLICY)
@@ -59,7 +64,7 @@ def _probe_barriers_5_to_6() -> bool:
     proxy_err, _ = check_native_subagent_call([{"TypeName": "browser", "Model": "flash", "Prompt": "Open http://127.0.0.1:3000"}], cap=_Cap("orchestrator", "orchestrator"), repo=_RO_STATE, state_dir=_RO_STATE, policy=_POLICY, top_level=True)
     h1, h2 = canonical_prompt_sha256("A\r\nB "), canonical_prompt_sha256("A\nB")
     return (
-        w_arb is not None and w_rev is not None and w_ver is not None and w_off is not None and w_ok is None
+        w_arb is not None and w_rev is not None and w_ver is not None and w_bld is not None and w_off is not None and w_sbx is not None and w_ok is None
         and cap_err is not None and "ANTI_CAPTCHA_POLICY_VIOLATION" in cap_err
         and bld_err is not None and "FORBIDDEN_BLIND_CONTAMINATION" in bld_err
         and ex_ok is None

@@ -30,6 +30,7 @@ from onegov.common import (
 )
 from onegov.guard_cmd import check_destructive_command, exec_guarded_command
 from onegov.guard_runners import load_anchored_policy_pep420, resolve_runner_extra_roots
+from onegov.platform_compat import safe_home_dir
 from onegov.roles_lease import resolve_session_role_lease
 from onegov.roles_session import FORBIDDEN_SUBAGENT_ROLES, extract_session_identity, normalize_role_id
 
@@ -82,8 +83,8 @@ def _resolve_auth_repo(cwd: Path, label: str, repo_arg: Optional[str]) -> Tuple[
     if has_git_dir_part(cr):
         return None, f"INVALID_RATCHET_CWD_PROTECTED ({label}): {cwd}"
     inst = next((p.parent for p in Path(__file__).resolve().parents if p.name.lower() in (".claude", ".cursor", ".codex", ".gemini", ".agents", ".opencode")), None)
-    home_r = Path(os.path.realpath(str(Path.home().expanduser())))
-    home_cfg_r = Path(os.path.realpath(str(Path.home().expanduser() / ".config")))
+    home_r = Path(os.path.realpath(str(safe_home_dir())))
+    home_cfg_r = Path(os.path.realpath(str(safe_home_dir() / ".config")))
     inst_rr: Optional[Path] = None
     if inst is not None:
         inst_real = Path(os.path.realpath(str(inst)))
@@ -131,7 +132,7 @@ def _resolve_ratchet_role(sd: Path) -> Optional[str]:
 
 
 def _guard_cmd(cmd: str, label: str, cwd: Path, state_dir: Optional[Path], repo_arg: Optional[str] = None) -> List[str]:
-    sd = state_dir or (Path.home() / ".local" / "state" / "1gov")
+    sd = state_dir or (safe_home_dir() / ".local" / "state" / "1gov")
     erole = _resolve_ratchet_role(sd)
     guard_role = "builder" if erole == "orchestrator" else erole
     repo_root, rerr = _resolve_auth_repo(cwd, label, repo_arg)

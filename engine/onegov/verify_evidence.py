@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-import hashlib, json, os, re, shutil
+import hashlib, json, os, re
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from onegov.common import atomic_write_json, atomic_write_text, file_sha256, is_int, parse_utc, read_json, redact_secrets, state_lock, utc_now_iso, validate_safe_id
+from onegov.common import atomic_copy_file, atomic_write_json, atomic_write_text, file_sha256, is_int, parse_utc, read_json, redact_secrets, state_lock, utc_now_iso, validate_safe_id
 from onegov.display_isolation import load_capture_manifest, record_capture_manifest_entry, record_verify_progress
 from onegov.guard_cli_native import canonical_prompt_sha256, check_ingest_source_path, validate_browser_url, validate_native_browser_prompt
+from onegov.platform_compat import is_path_within_case_aware, safe_home_dir
 from onegov.receipt_auth import sign_record, verify_record_hmac
 from onegov.roles_data import load_role_capability
 from onegov.roles_render import HOOK_FILTERED_CLIS
@@ -39,7 +40,8 @@ def _find_unsealed_round(state_dir: Path, stage_id: str) -> Tuple[Optional[int],
 def _extract_antigravity_ep1(
     source_real: Path, *, caller_conv_id: str, prepared_ns: int, policy: Mapping[str, Any], brain_dir: Optional[Path] = None,
 ) -> Tuple[bool, Optional[str]]:
-    broot = brain_dir if brain_dir is not None else (Path.home() / ".gemini" / "antigravity" / "brain")
+    source_real = Path(source_real)
+    broot = Path(brain_dir) if brain_dir is not None else (safe_home_dir() / ".gemini" / "antigravity" / "brain")
     if not caller_conv_id or broot.is_symlink() or not broot.is_dir():
         return False, None
     cdir = broot / caller_conv_id
@@ -97,28 +99,28 @@ def _extract_antigravity_ep1(
             shots.append(f["latest_screenshot"].strip())
         if any(Path(os.path.realpath(s)) == source_real for s in shots):
             return (False, "EVIDENCE_SUBAGENT_BRAIN_SYMLINK_FORBIDDEN") if (sub_cid and (broot / sub_cid).is_symlink()) else (True, None)
-        if sub_cid and not (sdir := broot / sub_cid).is_symlink() and sdir.is_dir() and str(source_real).startswith(os.path.realpath(str(sdir)) + os.sep):
+        if sub_cid and not (sdir := broot / sub_cid).is_symlink() and sdir.is_dir() and is_path_within_case_aware(source_real, sdir):
             return True, None
     return False, None
-
-
 def _resolve_provenance(
     state_dir: Path, rdir: Path, source_real: Path, *, channel: str, prepared_ns: int, source_mtime_ns: int,
     policy: Mapping[str, Any], caller_conv_id: str = "", brain_dir: Optional[Path] = None, host_cli: Optional[str] = None,
 ) -> Tuple[str, bool, Optional[str]]:
     if channel in ("core_headless", "shell_capture"):
         return "EP-1", True, None
+    sdir, rd, sreal = Path(state_dir), Path(rdir), Path(source_real)
+    bdir = Path(brain_dir) if brain_dir is not None else None
     cli = host_cli if host_cli is not None else (detect_native_cli() or "")
     if cli == "antigravity" and channel in ("cli_native_browser", "cli_native_proxy"):
-        ep1_ok, ep1_err = _extract_antigravity_ep1(source_real, caller_conv_id=caller_conv_id, prepared_ns=prepared_ns, policy=policy, brain_dir=brain_dir)
+        ep1_ok, ep1_err = _extract_antigravity_ep1(sreal, caller_conv_id=caller_conv_id, prepared_ns=prepared_ns, policy=policy, brain_dir=bdir)
         if ep1_err:
             return "EP-3", False, ep1_err
         if ep1_ok:
             return "EP-1", True, None
     ts_list: List[int] = []
-    for p, key, flt in ((Path(state_dir) / "sessions" / "native-delegations.json", "delegations", True), (rdir / "capture-attempts.json", "attempts", False)):
+    for p, key, flt in ((sdir / "sessions" / "native-delegations.json", "delegations", True), (rd / "capture-attempts.json", "attempts", False)):
         doc = read_json(p, default=None)
-        if isinstance(doc, dict) and verify_record_hmac(doc, state_dir, sig_field="receipt_hmac")[0]:
+        if isinstance(doc, dict) and verify_record_hmac(doc, sdir, sig_field="receipt_hmac")[0]:
             for row in (doc.get(key) or []):
                 if isinstance(row, dict) and (not flt or row.get("subagent_type") == "browser"):
                     try:
@@ -131,8 +133,6 @@ def _resolve_provenance(
     if cli in HOOK_FILTERED_CLIS and channel in ("cli_native_browser", "cli_native_proxy"):
         return "EP-3", False, f"PROVENANCE_TIER_DOWNGRADE_FORBIDDEN: hook-filtered CLI '{cli}' requires EP-1 transcript or EP-2 PreToolUse attestation"
     return "EP-3", False, None
-
-
 def register_browser_brief(
     repo: Path, state_dir: Path, stage_id: str, target_url: str, acc_ids: Sequence[str],
     prompt_text: str, *, policy: Mapping[str, Any], role_id: str = "verifier", verifier_session: Optional[str] = None,
@@ -164,8 +164,6 @@ def register_browser_brief(
     }
     atomic_write_json(bp, {**body, "hmac_signed": True, "receipt_hmac": sign_record(body, state_dir)}, secret_policy="reject")
     return {"passed": True, "stage_id": body["stage_id"], "round": rnum, "brief_path": str(bp), "brief_sha256": bsha, "target_url": body["target_url"], "acc_ids": clean_accs}
-
-
 def _split_batched_log(raw_text: str, locked_set: set[str]) -> Tuple[Dict[str, str], Optional[str]]:
     chunks: Dict[str, List[str]] = {}
     cur_acc: Optional[str] = None
@@ -189,24 +187,28 @@ def _split_batched_log(raw_text: str, locked_set: set[str]) -> Tuple[Dict[str, s
     if not chunks:
         return {}, "BATCH_LOG_NO_MARKERS: no '=== BEGIN ACC-### ===' blocks found in batched runtime log"
     return {aid: "\n".join(lines) + "\n" for aid, lines in chunks.items()}, None
-
-
-def _mark_attempts_ingested(state_dir: Path, rdir: Path) -> None:
+def _mark_attempts_ingested(state_dir: Path, rdir: Path, ingested_items: Sequence[Mapping[str, Any]]) -> None:
     ap = rdir / "capture-attempts.json"
-    if not ap.is_file() or ap.is_symlink():
+    if not ap.is_file() or ap.is_symlink() or not ingested_items:
         return
     with state_lock(state_dir, f"cap-attempts-{rdir.parent.parent.name}"):
         doc = read_json(ap, default=None)
-        if not isinstance(doc, dict) or not isinstance(doc.get("attempts"), list):
+        if not isinstance(doc, dict) or not isinstance(doc.get("attempts"), list) or not verify_record_hmac(doc, state_dir, sig_field="receipt_hmac")[0]:
             return
-        for row in doc["attempts"]:
-            if isinstance(row, dict):
-                row["ingested"] = True
+        rows = [r for r in doc["attempts"] if isinstance(r, dict)]
+        for it in ingested_items:
+            att_id, aid, sha, src, out_n = str(it.get("attempt_id") or "").strip(), str(it.get("acc_id") or "").strip(), str(it.get("sha256") or "").strip(), str(it.get("source") or "").strip(), str(it.get("out_name") or "").strip()
+            unm = [r for r in rows if not r.get("ingested")]
+            hit = next((r for r in unm if att_id and str(r.get("attempt_id") or "").strip() == att_id), None)
+            if hit is None:
+                hit = next((r for r in unm if aid and str(r.get("acc_id") or "").strip() == aid and ((src and str(r.get("artifact_path") or "").strip() == src) or (out_n and Path(str(r.get("artifact_path") or "")).name == out_n) or (sha and str(r.get("artifact_sha256") or "").strip() == sha))), None)
+            if hit is None:
+                hit = next((r for r in unm if (aid and str(r.get("acc_id") or "").strip() == aid) or (not str(r.get("acc_id") or "").strip())), None)
+            if hit is not None:
+                hit["ingested"], hit["ingested_evidence_sha256"] = True, sha
         body = {k: v for k, v in doc.items() if k not in ("hmac_signed", "receipt_hmac")}
         body["updated_at_utc"] = utc_now_iso()
         atomic_write_json(ap, {**body, "hmac_signed": True, "receipt_hmac": sign_record(body, state_dir)}, secret_policy="redact")
-
-
 def _ingest_one_item(
     item: Mapping[str, Any], *, repo: Path, state_dir: Path, sid: str, rnum: int, rdir: Path,
     stg_dir: Path, cap: Any, policy: Dict[str, Any], locked_set: set[str], prepared_ns: int,
@@ -244,8 +246,8 @@ def _ingest_one_item(
             if not vpm:
                 return None, f"INVALID_VIEWPORT: '{viewport}'"
             vw, vh = int(vpm.group(1)), int(vpm.group(2))
-            if not any(abs(w - vw * d) <= 4 and (abs(h - vh * d) <= 4 or h >= vh * d) for d in (1, 2, 3)):
-                return None, f"VISUAL_IMAGE_VIEWPORT_MISMATCH: {w}x{h} != {vw}x{vh} at 1x/2x/3x DPR"
+            if not any(abs(w - round(vw * d)) <= 4 and (abs(h - round(vh * d)) <= 4 or h >= round(vh * d)) for d in (1, 1.25, 1.5, 1.75, 2, 2.5, 3)):
+                return None, f"VISUAL_IMAGE_VIEWPORT_MISMATCH: {w}x{h} != {vw}x{vh} at supported DPR"
         key = (aid, viewport or "", ui_state)
         if arole == "screenshot" and sha in seen_img_shas and seen_img_shas[sha] != key:
             return None, f"VISUAL_AUDIT_DUPLICATE_SCREENSHOT_HASH: '{out_name}' duplicates {seen_img_shas[sha]}"
@@ -259,12 +261,10 @@ def _ingest_one_item(
     if dest.is_symlink():
         return None, f"EVIDENCE_OUTSIDE_DIR_FORBIDDEN: symlink destination '{dest}'"
     stg_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src_real, dest)
+    atomic_copy_file(src_real, dest)
     record_capture_manifest_entry(state_dir, sid, rnum, acc_id=aid, evidence_file=dest, sha256=sha, size_bytes=len(raw_bytes), artifact_role=arole, viewport=viewport, ui_state=ui_state, channel=channel, provenance_tier=tier, host_facts_verified=hf_ver, source_mtime_ns=mtime_ns, round_scoped=True)
     record_verify_progress(state_dir, sid, rnum, status="in_progress", acc_id=aid, evidence_file=str(dest), sha256=sha, capture_manifest_required=True, artifact_role=arole, viewport=viewport, ui_state=ui_state, provenance_tier=tier)
-    return {"acc_id": aid, "out_name": out_name, "dest": str(dest), "sha256": sha, "artifact_role": arole, "channel": channel, "provenance_tier": tier, "host_facts_verified": hf_ver}, None
-
-
+    return {"acc_id": aid, "out_name": out_name, "dest": str(dest), "source": str(src_real), "attempt_id": str(item.get("attempt_id") or "").strip(), "sha256": sha, "artifact_role": arole, "channel": channel, "provenance_tier": tier, "host_facts_verified": hf_ver}, None
 def ingest_verify_evidence(
     repo: Path, state_dir: Path, stage_id: str, *, policy: Dict[str, Any], role_id: str = "verifier",
     batch_manifest: Optional[Mapping[str, Any]] = None, acc_id: str = "", artifact_role: str = "screenshot",
@@ -331,11 +331,9 @@ def ingest_verify_evidence(
         if ierr or rec is None:
             return {"passed": False, "error": ierr or "INGEST_ITEM_FAILED"}
         ingested.append(rec)
-    if any(r["channel"] == "cli_native_proxy" for r in ingested):
-        _mark_attempts_ingested(state_dir, rdir)
+    if proxy_items := [r for r in ingested if r["channel"] == "cli_native_proxy"]:
+        _mark_attempts_ingested(state_dir, rdir, proxy_items)
     return {"passed": True, "stage_id": sid, "round": rnum, "staging_dir": str(stg_dir), "ingested_count": len(ingested), "ingested": ingested}
-
-
 def record_visual_audit(repo: Path, state_dir: Path, stage_id: str, doc: Dict[str, Any], *, policy: Mapping[str, Any], role_id: str = "verifier") -> Dict[str, Any]:
     if role_id != "verifier":
         return {"passed": False, "error": f"FORBIDDEN_VISUAL_AUDIT_AUTHOR: role '{role_id}' cannot author visual-audit.json (verifier only)"}
@@ -368,6 +366,5 @@ def record_visual_audit(repo: Path, state_dir: Path, stage_id: str, doc: Dict[st
         return {"passed": False, "error": "VISUAL_AUDIT_SYMLINK_FORBIDDEN"}
     atomic_write_json(out_p, doc, secret_policy="reject")
     return {"passed": True, "stage_id": sid, "round": rnum, "visual_audit_path": str(out_p), "audits_count": len(doc["audits"])}
-
-
-__all__ = ["ingest_verify_evidence", "record_visual_audit", "register_browser_brief"]
+resolve_provenance = _resolve_provenance
+__all__ = ["ingest_verify_evidence", "record_visual_audit", "register_browser_brief", "resolve_provenance"]

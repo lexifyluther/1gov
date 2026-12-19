@@ -5,19 +5,21 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from onegov import PLUGIN_ROOT
-from onegov.cli_capsule import handle_capsule
-from onegov.cli_worktree import handle_lint, handle_worktree
-from onegov.common import (
-    DEFAULT_FORBIDDEN_SCOPE, is_agent_session, is_protected_governance_rel, read_json,
-    resolve_effective_task_scope, resolve_repo_root, resolve_state_dir, resolve_worktree_anchor,
-    run_git, validate_safe_id,
-)
-from onegov.gates import check_mandatory_skill_usage, classify_risk_tier, load_project_policy, run_bundled_script, run_formal_gate, run_v0_sync_governance, run_v2_tests, scan_secrets_in_blobs
-from onegov.gates_v1 import resolve_formal_modules_union, run_v1_arch_and_comment_lint, run_v1_public_hygiene
-from onegov.integrity import verify_runtime_integrity
-from onegov.spec_v0 import run_v0_gate
-from onegov.state import record_gate_receipt
+from onegov.common import DEFAULT_FORBIDDEN_SCOPE, is_agent_session, is_protected_governance_rel, read_json, resolve_effective_task_scope, resolve_repo_root, resolve_state_dir, resolve_worktree_anchor, run_git, validate_safe_id, validate_state_dir
+from onegov.platform_compat import reap_posix_children
 from onegov.yamlish import load_yaml_file, loads_yaml
+
+def handle_capsule(*a: Any, **kw: Any) -> Tuple[int, Dict[str, Any]]:
+    from onegov.cli_capsule import handle_capsule as _fn
+    return _fn(*a, **kw)
+
+def handle_lint(*a: Any, **kw: Any) -> Tuple[int, Dict[str, Any]]:
+    from onegov.cli_worktree import handle_lint as _fn
+    return _fn(*a, **kw)
+
+def handle_worktree(*a: Any, **kw: Any) -> Tuple[int, Dict[str, Any]]:
+    from onegov.cli_worktree import handle_worktree as _fn
+    return _fn(*a, **kw)
 
 TYPE_TO_WF = {
     "discover_packet": "stage1-discover.yaml", "explore_packet": "stage1-explore.yaml",
@@ -33,7 +35,6 @@ SKILL_TO_WF = {
 }
 _MAX_STDIN_STRUCTURED_BYTES = 2 * 1024 * 1024
 
-
 def evaluate_checks(ordered: Sequence[Tuple[str, Dict[str, Any]]]) -> Tuple[bool, Optional[str]]:
     first_err, all_ok = None, True
     for _, chk in ordered:
@@ -43,18 +44,38 @@ def evaluate_checks(ordered: Sequence[Tuple[str, Dict[str, Any]]]) -> Tuple[bool
                 first_err = str(chk["error"]) if chk.get("error") else ("; ".join(str(v) for v in chk["violations"]) if chk.get("violations") else None)
     return all_ok, first_err
 
-
 def repo_head_sha(repo: Path) -> str:
+    from onegov.targets import path_is_within
+    gd = repo / ".git"
+    if not gd.exists():
+        return ""
+    if gd.is_dir() and not gd.is_symlink() and (hp := gd / "HEAD").is_file() and not hp.is_symlink():
+        try:
+            ht = hp.read_text(encoding="utf-8").strip()
+            if len(ht) == 40 and all(c in "0123456789abcdefABCDEF" for c in ht):
+                return ht
+            if ht.startswith("ref: "):
+                rrel = ht[5:].strip()
+                if rrel.startswith("refs/") and "\\" not in rrel and ".." not in rrel.split("/"):
+                    rp = gd / rrel
+                    if not any(p.is_symlink() for p in (rp, *rp.parents) if p != gd.parent and (p == gd or gd in p.parents)) and path_is_within(rp, gd, strict_allow=True)[0]:
+                        if rp.is_file():
+                            rt = rp.read_text(encoding="utf-8").strip()
+                            if len(rt) == 40 and all(c in "0123456789abcdefABCDEF" for c in rt):
+                                return rt
+                        elif not (gd / "packed-refs").is_file():
+                            return ""
+        except OSError:
+            ht = ""
     p = run_git(repo, ["rev-parse", "HEAD"])
     return (p.stdout or "").rstrip("\r\n") if p.returncode == 0 else ""
 
-
 def ctx_from_args(args: argparse.Namespace, *, require_initialized: bool = False) -> Tuple[Path, Dict[str, Any], Path]:
+    from onegov.gates import load_project_policy
     repo, cmd = resolve_repo_root(getattr(args, "repo", ".")), str(getattr(args, "cmd", "") or "").strip()
     rigor_list = [r.strip().upper() for r in str(getattr(args, "rigor", "") or "").split(",") if r.strip()]
     allow_def = (bool(getattr(args, "use_default_policy", False)) and cmd in ("", "gate", "lint")) or (cmd == "gate" and bool(getattr(args, "public_release_check", False)) and rigor_list == ["V1"])
     return repo, load_project_policy(repo, require_initialized=(bool(require_initialized) and not allow_def)), resolve_state_dir(repo, getattr(args, "state_dir", None))
-
 
 def resolve_structured_arg(path_arg: Optional[str], *, use_stdin: bool = False) -> str:
     raw = str(path_arg or "").strip()
@@ -120,7 +141,7 @@ def collect_git_changed_blobs(repo: Path, base: str, staged: bool) -> Dict[str, 
         up = run_git(repo, ["ls-files", "--others", "--exclude-standard", "-z"])
         if up.returncode != 0:
             return {"ok": False, "error": f"GIT_UNTRACKED_QUERY_FAILED: {(up.stderr or '').strip()}", "blobs": []}
-        rels.extend(p for p in (up.stdout or "").split("\x00") if p and p not in rels)
+        rels.extend(p for p in (up.stdout or "").split("\x00") if p and p not in rels and not p.startswith(".specify/") and p != ".specify")
     blobs = []
     for rel in rels:
         if staged:
@@ -137,19 +158,8 @@ def collect_git_changed_blobs(repo: Path, base: str, staged: bool) -> Dict[str, 
                 blobs.append({"path": str(fp), "error": "FILE_MISSING_OR_UNREADABLE"})
     return {"ok": True, "error": None, "blobs": blobs}
 
-
 def reap_children() -> List[int]:
-    reaped: List[int] = []
-    while hasattr(os, "waitpid"):
-        try:
-            pid, _ = os.waitpid(-1, os.WNOHANG)
-        except ChildProcessError:
-            break
-        if pid <= 0:
-            break
-        reaped.append(pid)
-    return reaped
-
+    return reap_posix_children()
 
 def resolve_policy_and_baseline(repo: Path, state_dir: Path, baseline_arg: Optional[str]) -> Tuple[Path, Optional[Path]]:
     main_root, _ = resolve_worktree_anchor(repo)
@@ -168,10 +178,8 @@ def resolve_policy_and_baseline(repo: Path, state_dir: Path, baseline_arg: Optio
         return eff_pol, bp
     return eff_pol, next((c for c in (state_dir / "codemap" / "baseline.json", state_dir / "baseline.json") if c.is_file()), None)
 
-
 def merge_csv(first: str, second: str) -> str:
     return ",".join(dict.fromkeys(tok.strip() for raw in (first, second) for tok in (raw or "").split(",") if tok.strip()))
-
 
 def resolve_task_scope(state_dir: Path, task_id: Optional[str], effective_scope: Optional[str], forbidden: Optional[str]) -> Tuple[str, str]:
     err, eff_list, forb_list = resolve_effective_task_scope(state_dir, task_id or "", effective_scope or "", use_env=False)
@@ -179,7 +187,6 @@ def resolve_task_scope(state_dir: Path, task_id: Optional[str], effective_scope:
         raise ValueError(err)
     forb = merge_csv(merge_csv(DEFAULT_FORBIDDEN_SCOPE, forbidden or ""), ",".join(forb_list))
     return ",".join(eff_list), forb
-
 
 def resolve_merge_base(repo: Path, state_dir: Path, base_arg: Optional[str], task_id: Optional[str], action: str) -> Tuple[str, str, Optional[str], Optional[str]]:
     tmeta, res_tid = None, task_id
@@ -227,24 +234,22 @@ def resolve_merge_base(repo: Path, state_dir: Path, base_arg: Optional[str], tas
                     return msha, msha, res_tid, None
     return "HEAD", repo_head_sha(repo), res_tid, None
 
-
 def script_resp(cmd_name: str, res: Dict[str, Any], keep_code: bool = False) -> Tuple[int, Dict[str, Any]]:
     code = res["exit_code"] if keep_code else (0 if res["passed"] else 1)
     body = res["parsed"] if isinstance(res.get("parsed"), dict) else {"stderr": res.get("stderr", "")}
     return code, {"command": cmd_name, "passed": code == 0, **body}
-
-
 def run_honesty_check(repo: Path, state_dir: Path, *, base: Optional[str] = None, staged: bool = False, baseline: Optional[str] = None, task_id: Optional[str] = None, stage_id: Optional[str] = None) -> Dict[str, Any]:
+    from onegov.gates_v1 import run_inproc_honesty_gate
     try:
         pol_p, bl_p = resolve_policy_and_baseline(repo, state_dir, baseline)
         ha = ["--repo", str(repo), "--policy", str(pol_p), "--json"] + (["--staged", "--base", "HEAD"] if staged else (["--base", base] if base else [])) + (["--baseline", str(bl_p)] if bl_p else [])
-        r = run_bundled_script("skills/1gov-build/scripts/honesty-gate.py", ha, state_dir=state_dir, task_id=task_id, stage_id=stage_id, commit_sha=repo_head_sha(repo) or None)
+        r = run_inproc_honesty_gate(ha, state_dir=state_dir, task_id=task_id, stage_id=stage_id, commit_sha=repo_head_sha(repo) or None)
         return r["parsed"] or {"passed": r["passed"], "stderr": r["stderr"]}
     except (FileNotFoundError, ValueError) as exc:
         return {"passed": False, "error": str(exc)}
 
-
 def run_scope_check(repo: Path, state_dir: Path, base: str, task_id: Optional[str], effective_scope: Optional[str], forbidden: str = "", *, stage_id: Optional[str] = None) -> Dict[str, Any]:
+    from onegov.gates_v1 import run_bundled_script
     eff, forb = resolve_task_scope(state_dir, task_id, effective_scope, forbidden)
     if not eff:
         return {"passed": False, "error": "MISSING_EFFECTIVE_SCOPE: pass --effective-scope or a prepared --task-id"}
@@ -253,6 +258,7 @@ def run_scope_check(repo: Path, state_dir: Path, base: str, task_id: Optional[st
 
 
 def run_mandatory_check(wf_ref: str, ho: Dict[str, Any], state_dir: Path, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from onegov.handoff import check_mandatory_skill_usage
     wf_dir = (PLUGIN_ROOT / "workflows").resolve()
     ref_n = f"{wf_ref.replace('/', '-')}.yaml" if ("/" in wf_ref and not wf_ref.endswith(".yaml") and not Path(wf_ref).is_file()) else wf_ref
     cand = (Path(ref_n) if Path(ref_n).is_file() else (wf_dir / ref_n)).resolve()
@@ -262,20 +268,31 @@ def run_mandatory_check(wf_ref: str, ho: Dict[str, Any], state_dir: Path, contex
 
 
 def _run_v0(args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Dict[str, Any]:
+    from onegov.gates import run_v0_sync_governance
+    from onegov.spec_v0 import run_v0_gate
     eff_args = args
     if getattr(args, "stdin", False):
         eff_args = argparse.Namespace(**vars(args))
         eff_args.handoff = resolve_structured_arg(getattr(args, "handoff", None), use_stdin=True)
-    return run_v0_gate(eff_args, repo, policy, state_dir, resolve_pol_fn=resolve_policy_and_baseline, load_struct_fn=load_structured, load_ctx_fn=load_context_json, run_mandatory_fn=run_mandatory_check, evaluate_fn=evaluate_checks, head_sha_fn=repo_head_sha)
+    res = run_v0_gate(eff_args, repo, policy, state_dir, resolve_pol_fn=resolve_policy_and_baseline, load_struct_fn=load_structured, load_ctx_fn=load_context_json, run_mandatory_fn=run_mandatory_check, evaluate_fn=evaluate_checks, head_sha_fn=repo_head_sha)
+    if repo.resolve() != PLUGIN_ROOT.resolve() and (repo / "registry" / "laws.registry.json").is_file() and (repo / "engine" / "onegov" / "__init__.py").is_file():
+        tsync = run_v0_sync_governance(repo, repo_root=repo, state_dir=state_dir)
+        res.setdefault("checks", {})["target_plugin_sync"] = tsync
+        if not tsync.get("passed"):
+            res["passed"] = False
+    return res
 
 
-def run_rigor(rigor: str, args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path) -> Dict[str, Any]:
+def run_rigor(rigor: str, args: argparse.Namespace, repo: Path, policy: Dict[str, Any], state_dir: Path, *, precomputed_pre_sha: Optional[str] = None) -> Dict[str, Any]:
     if rigor == "V0":
         return _run_v0(args, repo, policy, state_dir)
+    from onegov.gates_v1 import classify_risk_tier, resolve_formal_modules_union, run_formal_gate, run_v1_arch_and_comment_lint, run_v1_public_hygiene, run_v2_tests, scan_secrets_in_blobs
+    from onegov.state import record_gate_receipt
     tid = getattr(args, "task_id", None) or os.environ.get("ONEGOV_TASK_ID") or None
     sid = (getattr(args, "stage_id", None) or os.environ.get("ONEGOV_STAGE_ID") or "").strip() or None
     sha = repo_head_sha(repo)
     if rigor == "V1":
+        from onegov.integrity import verify_runtime_integrity
         base = "--cached" if args.staged else (args.base or "HEAD")
         col = collect_git_changed_blobs(repo, base, args.staged)
         rel_chk = bool(getattr(args, "public_release_check", False))
@@ -292,62 +309,72 @@ def run_rigor(rigor: str, args: argparse.Namespace, repo: Path, policy: Dict[str
         gov_hits = [p for p in checks["risk_tier"].get("changed_files", []) if is_protected_governance_rel(p)]
         if is_agent_session() and gov_hits:
             checks["governance_write_lock"] = {"passed": False, "paths": gov_hits, "error": f"FORBIDDEN_PROTECTED_GOVERNANCE_WRITE: agent session modified protected governance paths {gov_hits} (LAW-13.1)"}
+        st_iso_err = validate_state_dir(state_dir, repo)
+        checks["external_state_isolation"] = {"gate_id": "v1-external-state-isolation", "passed": st_iso_err is None, "state_dir": str(state_dir), **({"error": st_iso_err} if st_iso_err else {})}
         ok, _ = evaluate_checks(list(checks.items()))
         res: Dict[str, Any] = {"rigor": "V1", "passed": ok, "checks": checks, **({"reaped_pids": reap_children()} if args.reap_children else {})}
     elif rigor == "V2":
         if getattr(args, "check_counter_metrics", False) and not (args.counter_metric_cmd or "").strip():
             return {"rigor": "V2", "gate_id": "v2-unit-integration-acc", "passed": False, "error": "MISSING_COUNTER_METRIC_CMD: pass --counter-metric-cmd"}
         res = {"rigor": "V2", **run_v2_tests(repo, args.test_cmd, args.counter_metric_cmd, timeout=int(policy.get("verification", {}).get("gate_timeouts_sec", {}).get("v2", 300)), state_dir=state_dir, pythonpath=getattr(args, "pythonpath", None))}
-    else:
+    elif rigor in ("V3", "V4"):
+        if getattr(args, "spec_phase", False) and getattr(args, "impl_phase", False):
+            return {"rigor": rigor, "passed": False, "error": "CONFLICTING_FORMAL_PHASE: cannot pass both --spec-phase and --impl-phase"}
         plan_ho = read_json(state_dir / "handoffs" / "plan_packet.json", default=None)
         eff_ho = plan_ho if isinstance(plan_ho, dict) else None
         mods = resolve_formal_modules_union(rigor, policy, handoff=eff_ho, caller_modules=[m.strip() for m in (args.modules or "").split(",") if m.strip()])
         eff_phase = "spec" if getattr(args, "spec_phase", False) else "impl"
-        res = run_formal_gate(rigor, mods, policy, repo, formal_cmd=getattr(args, "formal_cmd", None), state_dir=state_dir, timeout=int(policy.get("verification", {}).get("gate_timeouts_sec", {}).get("v3" if rigor == "V3" else "v4", 600)), phase=eff_phase, formal_spec=getattr(args, "formal_spec", None))
+        res = run_formal_gate(rigor, mods, policy, repo, formal_cmd=getattr(args, "formal_cmd", None), state_dir=state_dir, timeout=int(policy.get("verification", {}).get("gate_timeouts_sec", {}).get("v3" if rigor == "V3" else "v4", 600)), phase=eff_phase, formal_spec=getattr(args, "formal_spec", None), precomputed_pre_sha=precomputed_pre_sha)
+    else:
+        return {"rigor": rigor, "passed": False, "error": f"UNKNOWN_GATE_RIGOR: '{rigor}' (expected V0, V1, V2, V3, or V4)"}
     if sha:
         record_gate_receipt(state_dir, sha, rigor, bool(res.get("passed", False)), modules=list(res.get("modules") or []) if rigor in ("V3", "V4") else [], details_digest=hashlib.sha256(json.dumps(res, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16], skipped=bool(res.get("skipped", False)), phase=res.get("phase"), backend=res.get("backend"), metrics=res.get("metrics") if isinstance(res.get("metrics"), dict) else None, task_id=tid, stage_id=sid)
     return res
 
 
 def smoke_skills(target: str) -> Tuple[int, Dict[str, Any]]:
+    from onegov.gates import load_project_policy, run_bundled_script, run_v0_sync_governance
     targets = ["1gov", *SKILL_TO_WF.keys()] if target == "all" else [target]
     cap = int(load_project_policy(PLUGIN_ROOT).get("size_caps", {}).get("skill_md_max_lines", 80))
-    results, errors = [], []
+    plan, unique_scripts, results, errors, need_v0 = [], [], [], [], False
     for sk in targets:
         smd = PLUGIN_ROOT / "skills" / sk / "SKILL.md"
         if not smd.is_file():
             errors.append(f"MISSING_SKILL_MD: {sk}")
             continue
-        lines, scripts_ok = len(smd.read_text(encoding="utf-8").splitlines()), []
+        lines, spaths, local_errs = len(smd.read_text(encoding="utf-8").splitlines()), [], []
         if lines > cap:
-            errors.append(f"SKILL_MD_OVER_CAP: {sk} ({lines}L > {cap}L)")
+            local_errs.append(f"SKILL_MD_OVER_CAP: {sk} ({lines}L > {cap}L)")
         if sk == "1gov":
-            v0 = run_v0_sync_governance(PLUGIN_ROOT)
-            if not v0["passed"]:
-                errors.extend(v0["errors"])
+            need_v0 = True
         elif sk in SKILL_TO_WF:
-            wf = load_yaml_file(PLUGIN_ROOT / "workflows" / SKILL_TO_WF[sk])
-            for a in (wf.get("bundled_body", {}) or {}).get("bundled_assets", []):
+            for a in (load_yaml_file(PLUGIN_ROOT / "workflows" / SKILL_TO_WF[sk]).get("bundled_body", {}) or {}).get("bundled_assets", []):
                 ap = str(a.get("asset_path", ""))
                 if not (PLUGIN_ROOT / ap).is_file():
-                    errors.append(f"MISSING_ASSET: {ap}")
+                    local_errs.append(f"MISSING_ASSET: {ap}")
                 elif a.get("asset_kind") == "script":
-                    r = run_bundled_script(ap, ["--help"], timeout=30)
-                    scripts_ok.append({"script": ap, "passed": r["passed"]})
-                    if not r["passed"]:
-                        errors.append(f"SCRIPT_SMOKE_FAIL: {ap} (exit={r['exit_code']})")
+                    spaths.append(ap)
+                    unique_scripts.append(ap) if ap not in unique_scripts else None
         else:
-            errors.append(f"UNKNOWN_SKILL: {sk}")
-        results.append({"skill": sk, "lines": lines, "scripts": scripts_ok})
+            local_errs.append(f"UNKNOWN_SKILL: {sk}")
+        plan.append((sk, lines, spaths, local_errs))
+    v0_res, script_res = None, {}
+    if unique_scripts:
+        import concurrent.futures
+        workers = max(1, min(4, len(unique_scripts), (os.cpu_count() or 4) // 2 or 2))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            sfuts = {ap: pool.submit(run_bundled_script, ap, ["--help"], None, 30) for ap in unique_scripts}
+            v0_res = run_v0_sync_governance(PLUGIN_ROOT) if need_v0 else None
+            script_res = {ap: f.result() for ap, f in sfuts.items()}
+    elif need_v0:
+        v0_res = run_v0_sync_governance(PLUGIN_ROOT)
+    for sk, lines, spaths, local_errs in plan:
+        errors.extend(local_errs)
+        errors.extend(v0_res["errors"]) if (sk == "1gov" and v0_res is not None and not v0_res["passed"]) else None
+        results.append({"skill": sk, "lines": lines, "scripts": [{"script": ap, "passed": script_res[ap]["passed"]} for ap in spaths]})
+        errors.extend(f"SCRIPT_SMOKE_FAIL: {ap} (exit={script_res[ap]['exit_code']})" for ap in spaths if not script_res[ap]["passed"])
     return (0 if not errors else 1), {"command": "skill-smoke", "target": target, "passed": not errors, "checked": results, "errors": errors}
-
 
 _smoke_skills = smoke_skills
 
-
-__all__ = [
-    "SKILL_TO_WF", "TYPE_TO_WF", "_smoke_skills", "collect_git_changed_blobs", "ctx_from_args", "evaluate_checks",
-    "handle_capsule", "handle_lint", "handle_worktree", "load_context_json", "load_structured",
-    "merge_csv", "reap_children", "repo_head_sha", "resolve_merge_base", "resolve_policy_and_baseline",
-    "resolve_structured_arg", "resolve_task_scope", "run_honesty_check", "run_mandatory_check", "run_rigor", "run_scope_check", "script_resp", "smoke_skills",
-]
+__all__ = ["SKILL_TO_WF", "TYPE_TO_WF", "_smoke_skills", "collect_git_changed_blobs", "ctx_from_args", "evaluate_checks", "handle_capsule", "handle_lint", "handle_worktree", "load_context_json", "load_structured", "merge_csv", "reap_children", "repo_head_sha", "resolve_merge_base", "resolve_policy_and_baseline", "resolve_structured_arg", "resolve_task_scope", "run_honesty_check", "run_mandatory_check", "run_rigor", "run_scope_check", "script_resp", "smoke_skills"]

@@ -1,18 +1,18 @@
-# ĐẶC TẢ BẤT BIẾN HÌNH THỨC & CHỨNG MINH TOÁN HỌC (`1GOV v2.3`)
+# ĐẶC TẢ BẤT BIẾN HÌNH THỨC & CHỨNG MINH TOÁN HỌC (`1GOV v2.4`)
 
-- **Phiên bản:** `2.3`
-- **Vị trí trong kiến trúc 1GOV:** Tài liệu kiểm chứng hình thức đồng hành cùng [Hạ tầng Thực thi Lớp 5](04-RUNTIME-INFRASTRUCTURE.md) & [Bộ Luật 1GOV v2.3](02-LAWS.md).
+- **Phiên bản:** `2.4`
+- **Vị trí trong kiến trúc 1GOV:** Tài liệu kiểm chứng hình thức đồng hành cùng [Hạ tầng Thực thi Lớp 5](04-RUNTIME-INFRASTRUCTURE.md) & [Bộ Luật 1GOV v2.4](02-LAWS.md).
 
 ---
 
 ## 1. Mục Tiêu & Phương Pháp Luận
 
-1. **Rút trích tường minh 16 Bất biến Lõi (`I1`–`I16`)** từ toàn bộ kiến trúc 1GOV (`LAW-01` đến `LAW-18`).
+1. **Rút trích tường minh 18 Bất biến Lõi (`I1`–`I18`)** từ toàn bộ kiến trúc 1GOV (`LAW-01` đến `LAW-18`).
 2. **Định nghĩa & chứng minh chặt chẽ** từng bất biến bằng đại số dàn (*lattice*), kiểm bao hàm văn phạm hữu hạn (*NFA powerset BFS*), quy nạp toán học (*structural/step induction*), bảng chân trị vét cạn (*exhaustive Cartesian verification*) và duyệt không gian trạng thái hữu hạn (*Bounded Model Checking — BFS*) trực tiếp trên mã thực thi sản phẩm.
 
 ---
 
-## 2. Danh Mục 16 Bất Biến Lõi & Chứng Minh
+## 2. Danh Mục 18 Bất Biến Lõi & Chứng Minh
 
 ### `I1` — Tính Không Mở Rộng Của Dàn Phạm Vi Ghi (`LAW-02.4`, `LAW-13.1`)
 - **Định nghĩa hình thức:** Với mọi tập glob vai trò $R$, tập glob tác vụ $T$, tập đường dẫn bảo vệ $P = \text{PROTECTED\_FILES} \cup \text{PROTECTED\_PREFIXES}$:
@@ -80,7 +80,7 @@
 ### `I9` — Tính Đầy Đủ & Lũy Đẳng Của Bộ Che Bí Mật (`LAW-03.1`)
 - **Định nghĩa hình thức:** Với mọi quy tắc $R \in \text{common.\_SECRET\_RULES}$ và mẫu bí mật $s \in L(R)$:
   $$s \notin \text{redact}(s) \;\land\; \text{redact}(\text{redact}(s)) = \text{redact}(s) \;\land\; \text{findings}(\text{redact}(s)) = \emptyset.$$
-  Đồng thời `capsule.assemble_capsule` áp dụng `redact_secrets` trên toàn bộ markdown đầu ra và bảo toàn thẻ đóng `</untrusted_data>` khi cắt gọn lát dữ liệu không tin cậy.
+  Đồng thời `common.redact_secrets` dùng bộ tiền lọc điều kiện cần một lượt (`len < 11` + `_SECRET_PREFILTER_RE` + gợi ý quy tắc, chứng minh tương đương tuyệt đối bởi `redact_secrets_prefilter_i9_equivalence`), còn `capsule.assemble_capsule` áp dụng `redact_secrets` trên từng lát và toàn bộ markdown đầu ra theo thời gian tuyến tính $O(N)$, bảo toàn thẻ đóng `</untrusted_data>` khi cắt gọn lát dữ liệu không tin cậy.
 
 ---
 
@@ -97,8 +97,8 @@
 ---
 
 ### `I12` — Song Ánh Đồng Bộ Quản Trị V0 Liên Tầng (`LAW-07.3`)
-- **Định nghĩa hình thức:** Song ánh 1:1 giữa `18 luật / 51 khoản` $\leftrightarrow$ `102 khóa lá chính sách` $\leftrightarrow$ `42 cổng` $\leftrightarrow$ `8 workflows` $\leftrightarrow$ `21 tệp ruột` $\leftrightarrow$ `9 skills` $\leftrightarrow$ `8 core prompts` $\leftrightarrow$ `8 hồ sơ vai trò` $\leftrightarrow$ `5 cuốn sách v2.3` $\leftrightarrow$ tập lệnh Lớp 5 `layer5_command` trong `workflows/*.yaml` và `docs/03-PLAYBOOK-OVERVIEW.md` (`PLAYBOOK_WORKFLOW_CMD_DRIFT`), và không chứa tên mô hình cứng (`HARDCODED_MODEL_NAME`).
-- **Cơ chế bảo đảm:** Cưỡng chế tự động 0-token qua `gates.py:run_v0_sync_governance`.
+- **Định nghĩa hình thức:** Song ánh 1:1 giữa `18 luật / 51 khoản` $\leftrightarrow$ `109 khóa lá chính sách` $\leftrightarrow$ `42 cổng` (`0` cổng ma) $\leftrightarrow$ `8 workflows` (`schema_version: "2.4"`) $\leftrightarrow$ `21 tệp ruột` (`SCHEMA_VERSION == "2.4"`, `SCRIPT_SCHEMA_VERSION_DRIFT`) $\leftrightarrow$ `9 skills` $\leftrightarrow$ `8 core prompts` $\leftrightarrow$ `8 hồ sơ vai trò` $\leftrightarrow$ `11 khe bản địa` (`config/native-slots.yaml`) $\leftrightarrow$ `6 cuốn sách v2.4` & tài liệu phát hành khớp `VERSION` (`RELEASE_VERSION_DOC_DRIFT`) $\leftrightarrow$ `85 mô-đun` (`30` tệp chia sẻ `L0`–`L2`) $\leftrightarrow$ `31 nhóm lệnh CLI` $\leftrightarrow$ tập lệnh Lớp 5 `layer5_command` trong `workflows/*.yaml` và `docs/03-PLAYBOOK-OVERVIEW.md` (`PLAYBOOK_WORKFLOW_CMD_DRIFT`), và không chứa tên mô hình cứng (`HARDCODED_MODEL_NAME`).
+- **Cơ chế bảo đảm:** Cưỡng chế tự động 0-token qua `gates.py:run_v0_sync_governance` và `gates_sync_checks.py`.
 
 ---
 
@@ -120,7 +120,7 @@
 
 ### `I15` — Tính Đúng Đắn Của Đại Số Glob POSIX `FNM_PATHNAME` Đơn-AST, Phân Hoạch Symbolic Automata Trên Toàn Bộ Unicode (`LAW-06.4`, `LAW-13.1`)
 - **Định nghĩa hình thức:** Đặt vũ trụ điểm mã phân đoạn $U = [0, \text{0x10FFFF}] \setminus \{10, 47\}$ và $L(g) = \{p \mid \text{glob\_match}(p, g) = \text{True}\}$ với chuẩn hóa đồng nhất `/./` và hợp nhất **một AST phân đoạn duy nhất** (`_path_segs` + `_parse_seg_ast`) dùng chung cho cả `glob_to_regex`, `paths_overlap` và `glob_is_subset` theo chuẩn POSIX `FNM_PATHNAME` (dấu `/` trong `[...]` ngắt ngoặc vuông khiến `[` là ký tự thường; đường dẫn có `/` đầu không bao giờ khớp/chồng chéo với glob tương đối):
-  1. *(Không tách não — Zero Split-Brain):* Với mọi đường dẫn nguyên văn (*literal path*) $p$ và glob $g$: $\text{glob\_match}(p, g) \iff \text{paths\_overlap}(p, g, \text{literal\_left}=\text{True}) \iff \text{paths\_overlap}(\text{glob\_escape}(p), g)$, phân biệt rạch ròi toán hạng đường dẫn nguyên văn với phép kiểm chồng chéo mẫu-với-mẫu `paths_overlap(g1, g2)` nơi mọi mẫu phân đoạn rỗng (`[z-a]`, `[\n]`) có $L(g) = \emptyset$ và không bao giờ chồng chéo với `*` hay `**` (`paths_overlap == False`); trên gốc `"/"`, `/*` và `/**/*` đòi hỏi ít nhất một phân đoạn không rỗng sau `/` nên $L(\text{"/**"}) = \{\text{"/"}\} \cup L(\text{"/**/*"})$ đồng nhất giữa khớp, chồng chéo và bao hàm.
+  1. *(Không tách não — Zero Split-Brain & Đối xứng dấu gạch chéo cuối `I15.1`):* Với mọi đường dẫn nguyên văn (*literal path*) $p$ (gồm cả đường dẫn kết thúc bằng `/` như `"a/"`, `"a/b/"`, `"/"`, `""`, `"/a/"`) và glob $g$: $\text{glob\_match}(p, g) \iff \text{paths\_overlap}(p, g, \text{literal\_left}=\text{True}) \iff \text{paths\_overlap}(g, p, \text{literal\_right}=\text{True}) \iff \text{paths\_overlap}(\text{glob\_escape}(p), g)$, phân biệt rạch ròi toán hạng đường dẫn nguyên văn với phép kiểm chồng chéo mẫu-với-mẫu `paths_overlap(g1, g2)` nơi mọi mẫu phân đoạn rỗng (`[z-a]`, `[\n]`) có $L(g) = \emptyset$ và không bao giờ chồng chéo với `*` hay `**` (`paths_overlap == False`); trên gốc `"/"`, `/*` và `/**/*` đòi hỏi ít nhất một phân đoạn không rỗng sau `/` nên $L(\text{"/**"}) = \{\text{"/"}\} \cup L(\text{"/**/*"})$ đồng nhất giữa khớp, chồng chéo và bao hàm.
   2. *(Tính đúng đắn & đầy đủ trên toàn bộ 1.114.112 điểm mã Unicode):* `_seg_compile_pair` phân hoạch chính xác không gian điểm mã $U$ theo mọi đầu mút `[lo, hi + 1)` của ký tự/dải trong $(s_1, s_2)$ (không dùng bảng chữ cái cố định hay sentinel `\x01`), bảo đảm $\forall g_1, g_2:\ \text{glob\_is\_subset}(g_1, g_2) \implies L(g_1) \subseteq L(g_2)$ kể cả trên dải Unicode và đường dẫn tuyệt đối vs tương đối.
   3. *(Tiền thứ tự — Preorder):* `glob_is_subset` phản xạ và bắc cầu trên mọi glob hợp lệ (kể cả `/`, `/*`, `/**`, `/**/*`, `***`, `""`, `.`).
 
@@ -130,24 +130,47 @@
 - **Định nghĩa hình thức:**
   1. *(Trần token tuyệt đối sau khi che bí mật):* Với mọi `role_id`, tài liệu lõi $P$, lát hợp đồng $K$ (gồm cả `name`, `source`, `content`), bẫy $T$, lát bổ sung $E$ và giới hạn $C \ge 0$:
      $$\text{assemble\_capsule}(\dots, C).\text{ok} \implies \text{estimate\_tokens}(\text{markdown}) = \left\lceil \frac{|\text{markdown}|}{4} \right\rceil \le C,$$
-     được bảo đảm ở tầng cú pháp nhờ che bí mật trên toàn lát đã render + `static_prefix` trước mọi phép so sánh ngân sách, lặp pop nguyên khối `dyn_parts` hậu kỳ (bảo toàn cân bằng `</untrusted_data>` của `I9`) và chốt trả về cuối `if est > max_tokens: ok = False`. Tương tự, `diff-capsule.py` chạy `_redact` trước chốt cắt trần `estimate_tokens(md_text) <= max_tokens`.
+     được bảo đảm ở tầng cú pháp nhờ tích lũy độ dài tuyến tính $O(N)$ (`cur_chars`), che bí mật trên từng lát và toàn bộ markdown đầu ra, lặp pop nguyên khối `dyn_parts` hậu kỳ (bảo toàn cân bằng `</untrusted_data>` của `I9`) và chốt trả về cuối `if est > max_tokens: ok = False`. Tương tự, `codemap-pack.py` phân bổ dàn ngân sách 3 tầng không hậu cắt đuôi và `diff-capsule.py` đặt `Contract Excerpt` tĩnh lên đầu kèm `_redact` trước chốt cắt trần `estimate_tokens(md_text) <= max_tokens` (`capsule_and_codemap_o_n_i9_i16_bounds`).
   2. *(Kế thừa chính sách CLI):* `1gov capsule build` và `1gov codemap refresh` khi bỏ trống `--max-tokens` kế thừa đúng `size_caps.context_capsule_max_tokens` từ `.1gov/policy.yaml`.
   3. *(Định danh Checkpoint hữu hạn):* Với mọi tiền tố $p \in \{\text{spike}, \text{budget-pause}, \text{handoff}, \text{verify}\}$ và mọi mã hợp lệ $id \in L(\text{SAFE\_ID\_RE})$ (độ dài $1\dots 64$):
      $$|\text{bounded\_checkpoint\_id}(p, id)| \le 64 \;\land\; \text{bounded\_checkpoint\_id}(p, id) \in L(\text{SAFE\_ID\_RE}).$$
 
 ---
 
-## 3. Bộ Kiểm Chứng Hình Thức Tích Hợp Sẵn (`formal/` — `7` Mô Hình `V3` & `23` Chứng Minh `V4`)
+### `I17` — 6 Rào Chắn Bảo Mật Cầu Nối Năng Lực Bản Địa 6 CLI & Máy Trạng Thái Proxy Mode-B (`LAW-01.1`, `LAW-02.4`, `LAW-03.3`, `LAW-14.2`, `LAW-17.3`)
+- **Định nghĩa hình thức:** Trên mọi lượt gọi tiểu-agent hoặc công cụ web/trình duyệt bản địa qua `guard_cli_native.py` (`check_native_subagent_guard`, `check_web_tool_guard`, `validate_browser_url`, `validate_native_browser_prompt`), máy trạng thái $\mathcal{M}_{\text{nat}}$ thỏa mãn đồng thời 6 rào chắn bất biến:
+  1. *(Ủy quyền & Thẻ năng lực theo vai trò):* Chỉ vai trò mang `subagent_type` trong `allowed_native_subagents` và thẻ năng lực trong `allowed_native_capability_tags` mới được kích hoạt tiểu-agent/công cụ web tương ứng; vai `builder` không có thẻ web bị chặn cứng.
+  2. *(Hàng rào cách ly mù Pha 1):* Trong cửa sổ bịt mắt `verify` Pha 1, mọi nỗ lực đọc nhật ký bên thi công hoặc bỏ qua `browser-brief.json` đều bị chặn fail-closed.
+  3. *(Chống SSRF & Khóa nguồn gốc trình duyệt):* `validate_browser_url` chặn cứng lược đồ `file://`, địa chỉ siêu dữ liệu đám mây (`169.254.169.254`), dải IP nội bộ trái phép và nguồn gốc ngoài `verification.browser_allowed_origins`.
+  4. *(Khóa cô lập mạng / hộp cát ngoại tuyến):* Khi `autonomy.network_isolated == True` hoặc `security.offline_sandbox == True`, mọi công cụ web và URL ngoài `localhost`/`127.0.0.1` đều bị từ chối tuyệt đối.
+  5. *(Khóa lời nhắc mật mã & Chống tiêm lệnh):* Lời nhắc trình duyệt bản địa bắt buộc khớp mã băm chuẩn hóa trong `browser-brief.json` ký HMAC đã đăng ký bởi `verifier` qua `1gov verify register-brief`.
+  6. *(Tuần tự Proxy Mode-B):* Chu trình `prepare -> register_brief -> proxy_call -> ingest_1to1 -> seal` không có bước nhảy cóc và không deadlock.
+- **Cơ chế bảo đảm:** `guard_cli_native.py`, `cli_capabilities.py` và chứng minh máy trạng thái `formal/v3_cli_native_guard.py`.
 
-Toàn bộ bộ chứng minh thực thi trong hộp cát cô lập 6 lớp chống giả mạo (`engine/onegov/formal_engine.py`, `formal_builtins.py`, 0 gói ngoài):
+---
+
+### `I18` — Phủ Bằng Chứng 1:1 Theo Từng `ACC-*`, Xuất Xứ Trung Thực `EP-1`/`EP-2`/`EP-3` & Hồ Sơ Nghiệm Thu Ký HMAC (`LAW-12.3`, `LAW-14.2`, `LAW-14.3`)
+- **Định nghĩa hình thức:** Với tập kịch bản nghiệm thu khóa $A = \{\text{ACC-1}, \dots, \text{ACC-}k\}$, tệp bằng chứng thu thập $E$, bảng nỗ lực chụp $C$ và kết luận $v \in \{\text{pass}, \text{fail}\}$:
+  1. *(Phủ 1:1 không chia vòng & Không bỏ sót lần chụp):* `validate_per_acc_evidence_coverage` chỉ trả `passed == True` khi $v = \text{pass}$ nếu và chỉ nếu $\forall a \in A:\ \text{len}(\text{by\_acc}[a]) \ge 1$, mọi mã thoát khớp hợp đồng `parse_acceptance_contract`, không phát sinh gán vòng tròn (*round-robin*), và 100% lần chụp $c \in C$ đều được nạp 1:1 (`ingested == True`).
+  2. *(Trung thực xuất xứ `EP-1`/`EP-2`/`EP-3`):* Hàm thực thi `verify_evidence.resolve_provenance` chỉ cấp `EP-1` (`host_facts_verified == True`) cho kênh trực tiếp (`core_headless`, `shell_capture`) hoặc ảnh chứng thực qua `BROWSER_HOST_FACTS` bản địa; trên các CLI có móc lọc tiền công cụ, việc thiếu chứng thực `EP-1`/`EP-2` bị chặn fail-closed (`PROVENANCE_TIER_DOWNGRADE_FORBIDDEN`), cấm hạ cấp âm thầm xuống `EP-3`.
+  3. *(Hồ sơ nghiệm thu ký HMAC bất biến):* `verify_acceptance_dossier` buộc tồn tại hồ sơ ngoài repo gắn `phase1_seal_hash`, chữ ký HMAC hợp lệ và tham chiếu không chu trình; thiếu tệp hoặc sai chữ ký luôn trả `passed == False`.
+- **Cơ chế bảo đảm:** `verify_dossier.py`, `verify_evidence.py`, `spec_audit.py` và bộ chứng minh vét cạn `formal/v4_per_acc_evidence.py`.
+
+---
+
+## 3. Bộ Kiểm Chứng Hình Thức Tích Hợp Sẵn (`formal/` — `8` Mô Hình `V3` & `30` Chứng Minh `V4`)
+
+Toàn bộ bộ chứng minh thực thi trong hộp cát cô lập 6 lớp chống giả mạo (`engine/onegov/formal_engine.py`, `formal_builtins.py`, 0 gói ngoài, giám sát thực thi đích hậu-import qua PEP 669 `sys.monitoring` trên Python 3.12+ và `sys.settrace` trên Python 3.9–3.11, fail-closed `FORMAL_TARGET_NOT_EXERCISED`):
 
 | Mô-đun (`formal/`) | Bậc | Số lượng | Phạm vi bất biến đã kiểm chứng |
 | --- | --- | ---: | --- |
 | `formal/v3_stage_fsm.py` | `V3` | `3` mô hình | Định tuyến luồng & cầu dao gian lận, trình tự cổng hợp nhất đa chặng, trần bão hòa rà soát |
 | `formal/v3_receipt_verify_fsm.py` | `V3` | `4` mô hình | Lùi bước sửa lại & chống nhảy cóc, tái sử dụng/hủy dấu 5-Whys, biên lai gắn trạng thái, tiền điều kiện tái nghiệm thu đa vòng Ratchet |
-| `formal/v4_governance_math.py` | `V4` | `9` chứng minh | Bảo toàn ngân sách, đồng hồ hoạt động, chữ ký HMAC, phân hoạch phiên 4 chiều, lũy đẳng `normalize_role_id`, RBAC Chủ nhân, phân loại lỗi tồn dư, phân hoạch MCP, đồ thị 6 tầng |
-| `formal/v4_hygiene_proofs.py` | `V4` | `4` chứng minh | Đường dẫn cá nhân, 14 mẫu mã nội bộ, danh tính tác giả/committer & 18 miền email cá nhân, phân tích `--rev-range` fail-closed |
+| `formal/v3_cli_native_guard.py` | `V3` | `1` mô hình | 6 rào chắn bảo mật cầu nối năng lực bản địa 6 CLI (`I17`: vai trò/thẻ năng lực, chặn web ở `builder`, khóa `network_isolated`/`offline_sandbox`, SSRF, brief HMAC, proxy Mode-B) |
+| `formal/v4_governance_math.py` | `V4` | `10` chứng minh | Bảo toàn ngân sách, đồng hồ hoạt động, chữ ký HMAC, phân hoạch phiên 4 chiều, lũy đẳng `normalize_role_id`, RBAC Chủ nhân, phân loại lỗi tồn dư, phân hoạch MCP, đồ thị 6 tầng, trần tuyến tính $O(N)$ `I9`/`I16` của capsule & dàn 3 tầng `codemap-pack` |
+| `formal/v4_hygiene_proofs.py` | `V4` | `5` chứng minh | Đường dẫn cá nhân, 14 mẫu mã nội bộ, danh tính tác giả/committer & 18 miền email cá nhân, phân tích `--rev-range` fail-closed, tương đương bit-for-bit tiền lọc bí mật `I9` (`redact_secrets_prefilter_i9_equivalence`) |
 | `formal/v4_receipt_mc_proofs.py` | `V4` | `5` chứng minh | Độ tươi biên lai, phạm vi & 5-Whys, thứ tự tách vai `MC-1`–`MC-3`, chống giả mạo tách vai & vai ghi |
-| `formal/v4_prevention_lint_invariants.py` | `V4` | `5` chứng minh | Phòng ngừa 4 tầng không bỏ qua v2.2 & đóng lỗ hổng `tier4_prose_only`, tách phạm vi ghi `sdd_docs`, đồ thị `76` mô-đun & bao đóng chia sẻ `27` tệp `L0`–`L2`, tính đúng đắn bộ lint dấu chấm phẩy nội dòng `;` |
+| `formal/v4_prevention_lint_invariants.py` | `V4` | `7` chứng minh | Phòng ngừa 4 tầng không bỏ qua v2.2 & đóng lỗ hổng `tier4_prose_only`, tách phạm vi ghi `sdd_docs`, đồ thị `85` mô-đun & bao đóng chia sẻ `30` tệp `L0`–`L2`, tính đúng đắn bộ lint dấu chấm phẩy nội dòng `;`, đối xứng dấu gạch chéo `I15.1` trên `glob_algebra`, đơn điệu quyền khe cắm `I2` |
+| `formal/v4_per_acc_evidence.py` | `V4` | `3` chứng minh | Phủ bằng chứng 1:1 theo từng `ACC-*` không gán vòng tròn, trung thực phân tầng xuất xứ `EP-1`/`EP-2`/`EP-3` trực tiếp trên `verify_evidence.resolve_provenance`, hợp đồng nghiệm thu & hồ sơ `acceptance-dossier` ký HMAC fail-closed (`I18`) |
 
-**Tổng kiểm chứng thực thi tích hợp sẵn:** **`7` mô hình `V3`** và **`23` chứng minh `V4`** chạy tự động qua `1gov gate run --rigor V3,V4` (trên bản sao sạch chưa có `.1gov/policy.yaml`, người đóng góp chạy kèm `--use-default-policy --modules`, ví dụ: `./bin/1gov gate run --rigor V3,V4 --impl-phase --use-default-policy --modules engine/onegov/router.py,engine/onegov/review_dispatch.py,engine/onegov/handoff.py,engine/onegov/lint_rules.py,engine/onegov/roles_data.py,engine/onegov/public_hygiene.py,engine/onegov/public_hygiene_git.py --json`).
+**Tổng kiểm chứng thực thi tích hợp sẵn:** **`8` mô hình `V3`** và **`30` chứng minh `V4`** chạy tự động qua `1gov gate run --rigor V3,V4` (trên bản sao sạch chưa có `.1gov/policy.yaml`, người đóng góp chạy kèm `--use-default-policy --modules`, ví dụ: `./bin/1gov gate run --rigor V3,V4 --impl-phase --use-default-policy --modules engine/onegov/router.py,engine/onegov/review_dispatch.py,engine/onegov/handoff.py,engine/onegov/lint_rules.py,engine/onegov/roles_data.py,engine/onegov/public_hygiene.py,engine/onegov/public_hygiene_git.py,engine/onegov/guard_cli_native.py,engine/onegov/verify_evidence.py --json`).

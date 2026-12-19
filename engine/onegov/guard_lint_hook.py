@@ -34,10 +34,20 @@ _CANON_RANGE_TOOLS = frozenset({"replace_file_content", "multi_replace_file_cont
 def _nk(k: Any) -> str:
     return _CAMEL_RE.sub("_", str(k)).replace("-", "_").lower()
 
+def _collect_write_boxes(obj: Any, out: List[Dict[str, Any]], depth: int = 0) -> bool:
+    if depth > 6:
+        return True
+    if isinstance(obj, dict):
+        out.append(obj)
+        return any(_collect_write_boxes(v, out, depth + 1) for k, v in obj.items() if _nk(k) not in _MULTI_LIST_KEYS and isinstance(v, (dict, list)))
+    return isinstance(obj, list) and any(_collect_write_boxes(x, out, depth + 1) for x in obj if isinstance(x, (dict, list)))
+
 def _norm_multi(obj: Any) -> Dict[str, List[Any]]:
     out: Dict[str, List[Any]] = {}
-    if isinstance(obj, dict):
-        for k, v in obj.items():
+    boxes: List[Dict[str, Any]] = []
+    _collect_write_boxes(obj, boxes)
+    for box in boxes:
+        for k, v in box.items():
             out.setdefault(_nk(k), []).append(v)
     return out
 
@@ -251,6 +261,8 @@ def run_write_lint_hook(tool_name: str, raw_inputs: Sequence[Any], file_paths: S
     lcfg = policy.get("lint") if isinstance(policy, dict) else None
     if (isinstance(lcfg, dict) and lcfg.get("write_hook_enabled") is False) or not file_paths or not raw_inputs:
         return None
+    if any(_collect_write_boxes(box, []) for box in raw_inputs):
+        return 1, {"command": "guard-tool", "passed": False, "gate_id": "v1-arch-and-comment-lint", "error": "LINT_NESTING_DEPTH_EXCEEDED: write payload nesting exceeded depth 6 (fail-closed)", "violation_count": 1, "violations": [{"rule_id": "LINT_NESTING_DEPTH_EXCEEDED", "file": file_paths[0][0], "line": 1, "reason": "payload nesting depth > 6", "fix_guidance": "Use a flat write tool payload."}]}
     repo_real = Path(os.path.realpath(str(repo_root)))
     state_real = Path(os.path.realpath(str(state_dir))) if state_dir is not None else (repo_real.parent / ".1gov-state-none")
     exp_paths = _collect_explicit_paths(list(raw_inputs), (tool_name or "").strip().lower())
@@ -291,7 +303,7 @@ def _cmd_targets_spike(c_txt: str, bcwd: Optional[Path], spike_work_dirs: Sequen
     if not spike_work_dirs:
         return False
     bc_real = Path(os.path.realpath(str(bcwd))) if bcwd is not None else None
-    abs_reals = [Path(os.path.realpath(tok)) for tok in re.findall(r"/[^\s'\"`;&|]+", c_txt)]
+    abs_reals = [Path(os.path.realpath(tok)) for tok in re.findall(r"(?:[A-Za-z]:[/\\]|/)[^\s'\"`;&|]+", c_txt)]
     for sw in spike_work_dirs:
         sw_real = Path(os.path.realpath(str(sw)))
         if (bc_real is not None and path_is_within(bc_real, sw_real, strict_allow=True)[0]) or str(sw) in c_txt or str(sw_real) in c_txt:

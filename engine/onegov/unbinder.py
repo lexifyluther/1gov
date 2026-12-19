@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -16,6 +17,7 @@ from onegov.integrity import (
     refresh_remaining_manifest, resolve_worktree_anchor,
 )
 from onegov.jsonc import loads_jsonc
+from onegov.platform_compat import is_windows, safe_home_dir
 from onegov.roles_data import ROLE_ORDER
 from onegov.roles_render import SUPPORTED_CLIS
 from onegov.shared_consts import (
@@ -187,7 +189,8 @@ def _clean_git_excludes(root: Path, clis: List[str], dry_run: bool) -> bool:
 
 def _is_safe_purge_state_dir(sd: Path, main_root: Path, home: Path) -> bool:
     sd_r, h_r = sd.resolve(), home.resolve()
-    if sd_r in (Path("/"), Path("/tmp").resolve(), h_r) or path_is_within(sd_r, main_root)[0]:
+    tmp_r = Path(tempfile.gettempdir()).resolve()
+    if sd_r == sd_r.parent or sd_r in (Path("/").resolve(), Path("/tmp").resolve(), tmp_r, h_r) or path_is_within(sd_r, main_root)[0]:
         return False
     default_base = (h_r / ".local" / "state" / "1gov").resolve()
     if default_base in sd_r.parents:
@@ -289,7 +292,7 @@ def unbind_all(
     is_global = scope == "global"
     clis = resolve_cli_list(cli)
     root, p_root = Path(target_root).resolve(), Path(plugin_root).resolve()
-    hroot = (home or Path.home()).expanduser().resolve()
+    hroot = (home or safe_home_dir()).expanduser().resolve()
     adapters = global_cli_adapters(hroot) if is_global else {cn: {k: root / v for k, v in cfg.items()} for cn, cfg in CLI_ADAPTERS.items()}
     removed_paths, prune_candidates = [], []
     cleaned_ide = _unwire_ide_configs(scope, root, clis, dry_run, hroot)
@@ -311,8 +314,13 @@ def unbind_all(
     eff_bin_dir = install_bin if install_bin is not None else (str(hroot / ".local" / "bin") if eff_rm_bin else None)
     bin_removed: Optional[str] = None
     if eff_rm_bin and eff_bin_dir and eff_bin_dir.strip().lower() != "none":
-        link = Path(eff_bin_dir).expanduser().resolve() / "1gov"
-        if link.is_symlink() and link.resolve() == (p_root / "bin" / "1gov").resolve():
+        bdir = Path(eff_bin_dir).expanduser().resolve()
+        link = bdir / ("1gov.cmd" if is_windows() else "1gov")
+        if is_windows() and link.is_file() and not link.is_symlink() and str((p_root / "bin" / "1gov").resolve()) in link.read_text(encoding="utf-8", errors="replace"):
+            bin_removed = str(link)
+            if not dry_run:
+                link.unlink()
+        elif link.is_symlink() and link.resolve() == (p_root / "bin" / "1gov").resolve():
             bin_removed = str(link)
             if not dry_run:
                 link.unlink()

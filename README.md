@@ -4,7 +4,7 @@
 
 **Autonomous software engineering governance for AI coding agents — ship working software that matches your exact intent, end to end.**
 
-`v2.4.0` · `MIT License` · `Python 3.9+ stdlib (0 dependencies)` · `6 Code CLIs` · `macOS & Linux`
+`v2.4.2` · `MIT License` · `Python 3.9+ stdlib (0 dependencies)` · `6 Code CLIs` · `macOS, Linux & Windows`
 
 ---
 
@@ -34,19 +34,26 @@ AI coding agents excel at local edits, yet multi-step autonomous delivery breaks
 
 ## Quick Start (2 Minutes)
 
-**Requirements:** Python 3.9+ (standard library only — zero `pip` dependencies), Git, macOS or Linux, and at least one supported Code CLI.
+**Requirements:** Python 3.9+ (standard library only — zero `pip` dependencies), Git, macOS, Linux, or Windows, and at least one supported Code CLI.
 
 ### 1. Install once globally
 
 ```bash
+# macOS / Linux
 git clone https://github.com/lexifyluther/1gov.git ~/.local/share/1gov
 cd ~/.local/share/1gov && ./install.sh
 ```
 
-This single command binds 1GOV globally for all 6 supported Code CLIs (`antigravity`, `claude-code`, `gemini-cli`, `cursor`, `codex`, `opencode`) and links the `1gov` runtime into `~/.local/bin/1gov` *(make sure `~/.local/bin` is in your `PATH`)*.
+```powershell
+# Windows (PowerShell)
+git clone https://github.com/lexifyluther/1gov.git "$env:LOCALAPPDATA\1gov"
+cd "$env:LOCALAPPDATA\1gov"; .\install.ps1
+```
 
-- Target a single CLI: `./install.sh --cli claude-code`
-- Preview changes without writing files: `./install.sh --dry-run`
+This single command binds 1GOV globally for all 6 supported Code CLIs (`antigravity`, `claude-code`, `gemini-cli`, `cursor`, `codex`, `opencode`) and installs the `1gov` runtime into `~/.local/bin/1gov` (or `%USERPROFILE%\.local\bin\1gov.cmd` on Windows) *(make sure it is in your `PATH`)*.
+
+- Target a single CLI: `./install.sh --cli claude-code` *(or `.\install.ps1 -Cli claude-code`)*
+- Preview changes without writing files: `./install.sh --dry-run` *(or `.\install.ps1 -DryRun`)*
 - **Silent when unused:** Global hooks automatically pass through on any project where you have not invoked `/1gov` and have no `.1gov/policy.yaml`.
 
 ### 2. Open any project and run `/1gov`
@@ -145,7 +152,7 @@ Every objective check lives in 0-token code and scales with module risk:
 | **`V0`** | Stage-1 Funnel & Sync | Schema validity, Discover Vision (`INT-*` Owner intent lock, `SC-*`, `INV-*`, `NG-*`, non-draft `PROJECT-OVERVIEW.md`), SSOT truth tables, mandatory UX/UI Wireframe contracts for UI work, structured 5-Why, 4-tier defect prevention (`tier1_api_type` > `tier2_zero_token_lint` > `tier3_automated_test` > `tier4_prose_only`), 100% `REQ → DES → TASK → ACC` traceability, parallel file-ownership contracts, and governance sync. |
 | **`V1`** | Static, Scope & Lint | Clamped write-scope compliance, 0-token architecture/layer-boundary/banned-API/semicolon/comment lint (`v1-arch-and-comment-lint`), typecheck/contracts, Git blob secret & SPDX scanning, public-release hygiene (`v1-public-hygiene`), code honesty (no stubs/syntax hacks), test-integrity lock, and interactive Git anti-bypass checks. |
 | **`V2`** | Behavior, Visual & Ratchet | Real unit, integration, and acceptance (`ACC-*`) test execution (`> 0` executed tests) with safe repo-relative `--pythonpath` (auto-detecting `src/`), property/fuzz & counter-metric checks, fail-before/pass-after Ratchet regression proofs, and mandatory UI screenshot visual audit. |
-| **`V3`** | Built-in Model Checking *(0-dep)* | **Built-in pure-Python BFS bounded model checker** (6-layer anti-forgery sandbox: AST allowlist, `python3 -I` isolation, repo snapshot SHA, secret nonce, `sys.settrace` line coverage) for state machines, workflows, and concurrency — runs on both `--spec-phase` (Stage 1) and `--impl-phase` (Stage 2) for Tier `M`/`L` tagged modules, automatically preferring external `TLA+`/`Quint`/`Z3` if installed. |
+| **`V3`** | Built-in Model Checking *(0-dep)* | **Built-in pure-Python BFS bounded model checker** (6-layer anti-forgery sandbox: AST allowlist, `python3 -I` isolation, repo snapshot SHA, secret nonce, PEP 669 `sys.monitoring` / `sys.settrace` target coverage) for state machines, workflows, and concurrency — runs on both `--spec-phase` (Stage 1) and `--impl-phase` (Stage 2) for Tier `M`/`L` tagged modules, automatically preferring external `TLA+`/`Quint`/`Z3` if installed. |
 | **`V4`** | Built-in Exhaustive Prover *(0-dep)* | **Built-in pure-Python finite-domain exhaustive & algebraic prover** (same 6-layer anti-forgery sandbox, requiring negative witnesses & non-constant image) for invariants, security guards, and math/financial kernels — runs on both `--spec-phase` and `--impl-phase`, automatically preferring external `Lean 4`/`Kani` if installed. |
 
 ---
@@ -192,10 +199,10 @@ Different Code CLIs expose different native hook capabilities. 1GOV binds cleanl
 
 ## Project Status & Roadmap
 
-**Current status: `v2.4.0`**
-The core 5-layer architecture, 0-token pure-Python runtime engine (`82` modules), built-in `V3`/`V4` formal verification engine (`8` V3 models & `26` V4 proofs), SpecKit Two-Layer SDD audit engine (`spec_audit.py` + read-only `.specify/` interop), evidence-grade acceptance verification (`verify_dossier.py` + `verify_evidence.py` with 1:1 per-`ACC-*` coverage, DPR/entropy visual audit, `EP-1`/`EP-2`/`EP-3` provenance, and HMAC acceptance dossiers), open 6-CLI native capability bridge (prioritizing Antigravity `/browser` Tier-1), 0-token polyglot architecture & comment linter, 4-tier defect prevention gate, 8 role profiles, 9 bundled skills, and 6-CLI installer/uninstaller are implemented and ready for use.
+**Current status: `v2.4.2`**
+The core 5-layer architecture, 0-token pure-Python runtime engine (`85` modules, `30` shared `L0`–`L2` modules, `31` top-level CLI groups, `109` policy leaf keys, `42` registry gates with `0` ghost gates), cross-platform macOS/Linux/Windows support (`platform_compat.py`, `bin/1gov.cmd`, `install.ps1`), built-in `V3`/`V4` formal verification engine (`8` V3 models & `30` V4 proofs across `I1`–`I18`), SpecKit Two-Layer SDD audit engine (`spec_audit.py` + read-only `.specify/` interop), evidence-grade acceptance verification (`verify_dossier.py` + `verify_evidence.py` + `verify_ratchet.py` with 1:1 per-`ACC-*` coverage, DPR/entropy visual audit, `EP-1`/`EP-2`/`EP-3` provenance, and HMAC acceptance dossiers), open 6-CLI native capability bridge (`11` declarative slots prioritizing Antigravity `/browser` Tier-1), 0-token polyglot architecture & comment linter, 4-tier defect prevention gate, 8 role profiles, 9 bundled skills, and 6-CLI installer/uninstaller are implemented and ready for use.
 
-- **Included in `v2.4.0`:** Two-Layer SpecKit SDD rigor (`resolve_constitution`, `US-*` MVP cut, `Entity.field` coverage & literal contradiction detection, `domain_quality_checks[]` & 6-pass `spec_analysis`, `.specify/` read-only interop), prefix-hash-locked Stage 2.5 convergence (`1gov converge assess`), evidence-grade Stage 2.4 acceptance (`1gov verify register-brief` / `ingest-evidence --batch-manifest -` / `record-visual-audit`, HMAC `v2-test-summary.json`, 100% prior escaped-defect ratchet enforcement, acyclic HMAC `acceptance-dossier.{json,md}`), open 6-CLI native capability bridge (`config/native-slots.yaml`, `1gov ecosystem discover`, Antigravity `/browser` Tier-1 with 6 Layer-5 security barriers), plus all `v2.3.x` Layer 5 guards, native `codex` `PreToolUse` hook, unified `--with-git-hook`, and 0-token polyglot architecture/comment/semicolon lint.
+- **Included in `v2.4.2`:** Full Windows native compatibility (`platform_compat.py`, `msvcrt.locking`, `GlobalMemoryStatusEx`, `shell=False` display isolation, `bin/1gov.cmd`, `install.ps1`), Zero-Tax runtime, formal, guard, capsule, and codemap optimizations (PEP 669 `sys.monitoring` target tracing & parallel `V3 || V4` verification across `8` V3 models & `30` V4 proofs, `-I`-isolated single-process pre-tool guard dispatch + lazy CLI loading & stat-keyed `.git`/`hooksPath` memoization, pre-filtered `I9`-equivalent secret redaction & linear `O(N)` `I16` context capsule assembly, 3-tier hub-prioritized `16K` codemap packing with incremental stat cache & prompt-cached static-first review capsules), hardened security & trust boundaries (HMAC verification on `stage1_spec_approval.json` & `merge_clearances.json`, fail-closed `MC-1`→`MC-3` anti-downgrade, `cmd`/`powershell` & SSRF/private-IP guards, exact `I15.1` trailing-slash `glob_algebra` parity), and expanded 7-axis `V0` governance/version drift locks (`6` governance books `v2.4`, `0` ghost gates).
 - **Next:** Publish English editions of the full governance specifications in `docs/`, expand curated Open Ecosystem Slot templates, and refine parallel multi-branch merge ergonomics.
 - **Future (`v2.5+`):** Native pre-tool hooks for additional CLIs (such as `opencode`) as platform APIs land.
 
@@ -211,7 +218,7 @@ The runtime engine, CLI, schemas, role specs, and bound agent prompts are in Eng
 | [docs/02-LAWS.md](docs/02-LAWS.md) | 18 operational & security laws mapped 1:1 to `registry/laws.registry.json` |
 | [docs/03-PLAYBOOK-OVERVIEW.md](docs/03-PLAYBOOK-OVERVIEW.md) | End-to-end 8-workflow operating playbook, handoff schemas, and risk tiers |
 | [docs/04-RUNTIME-INFRASTRUCTURE.md](docs/04-RUNTIME-INFRASTRUCTURE.md) | Layer 5 deterministic 0-token runtime, multi-CLI binder, and out-of-repo state design |
-| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Formal specification and proofs of core governance invariants (`I1`–`I18`, `8` V3 models & `26` V4 proofs) |
+| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Formal specification and proofs of core governance invariants (`I1`–`I18`, `8` V3 models & `30` V4 proofs) |
 | [docs/05-WORKFORCE-AND-ROLES.md](docs/05-WORKFORCE-AND-ROLES.md) | Organization design, 8 immutable role profiles, 3D budgets, and 6-CLI guarantee matrix |
 
 ---

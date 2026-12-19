@@ -23,13 +23,15 @@ _POSIX_HOME_RE = re.compile(
 )
 _WIN_HOME_RE = re.compile(
     r"(?:file://(?:localhost)?/)?(?<![A-Za-z0-9_])[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)"
-    r"(?P<user>[A-Za-z0-9][A-Za-z0-9._-]{0,63})(?=\\\\|\\|/|$|[\s\"'`),;:\]}])"
+    r"(?P<user>[A-Za-z0-9][A-Za-z0-9._-]{0,63})(?=\\\\|\\|/|$|[\s\"'`),;:\]}])",
+    re.IGNORECASE,
 )
-_HOME_PREFIX = r"(?:(?<![A-Za-z0-9._/\\-])~|\$\{?HOME\}?)"
-_HOME_STATE_HASH_RE = re.compile(rf"{_HOME_PREFIX}/\.local/state/1gov/[0-9a-fA-F]{{12}}(?=/|$|[\s\"'`),;:\]}}])")
-_DEV_HARNESS_RE = re.compile(rf"(?:{_HOME_PREFIX}/\.local/share/|/[A-Za-z0-9._/-]+/)?[A-Za-z0-9._-]+-dev-harness\b", re.I)
+_HOME_PREFIX = r"(?:(?<![A-Za-z0-9._/\\-])~|\$\{?HOME\}?|%USERPROFILE%|\$\{?USERPROFILE\}?)"
+_HOME_STATE_HASH_RE = re.compile(rf"{_HOME_PREFIX}[/\\]\.local[/\\]state[/\\]1gov[/\\][0-9a-fA-F]{{12}}(?=[/\\]|$|[\s\"'`),;:\]}}])", re.IGNORECASE)
+_DEV_HARNESS_RE = re.compile(rf"(?:{_HOME_PREFIX}[/\\]\.local[/\\]share[/\\]|/[A-Za-z0-9._/-]+/)?[A-Za-z0-9._-]+-dev-harness\b", re.I)
 _HOME_PRIVATE_WORKSPACE_RE = re.compile(
-    rf"{_HOME_PREFIX}/(?i:Documents|Desktop|Downloads|Projects|Workspaces?|Code)/(?P<proj>[A-Za-z0-9][A-Za-z0-9._-]{{0,63}})(?=/|$|[\s\"'`),;:\]}}])"
+    rf"{_HOME_PREFIX}[/\\](?:Documents|Desktop|Downloads|Projects|Workspaces?|Code)[/\\](?P<proj>[A-Za-z0-9][A-Za-z0-9._-]{{0,63}})(?=[/\\]|$|[\s\"'`),;:\]}}])",
+    re.IGNORECASE,
 )
 BUILTIN_INTERNAL_TOKEN_SPECS: Tuple[Tuple[str, re.Pattern[str], str], ...] = (
     ("TASK_V_ID", re.compile(r"\bTASK-" r"V\d+[A-Za-z0-9._-]*\b"), "all"),

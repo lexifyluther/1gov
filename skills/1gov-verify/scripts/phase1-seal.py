@@ -184,7 +184,7 @@ def _write_phase1_seal(
     s_hmac = hmac_sha256_hex(signed_body, key) if key else None
     if not write_exclusive_json(seal_p, {**signed_body, "seal_hash": s_hash, **({"seal_hmac": s_hmac} if s_hmac else {})}, secret_policy="reject"):
         return 1, {"error": f"SEAL_ALREADY_EXISTS: Phase 1 seal is immutable at {seal_p}", "round": rnum}
-    dos = compile_acceptance_dossier(state_dir, sid, rnum, seal_doc=body, seal_hash=s_hash, by_acc=by_acc, capture_attempts_total=len(cap_attempts), capture_attempts_ingested=sum(1 for a in cap_attempts if a.get("ingested")))
+    dos = compile_acceptance_dossier(state_dir, sid, rnum, seal_doc=body, seal_hash=s_hash, by_acc=by_acc, capture_attempts_total=len(cap_attempts), capture_attempts_ingested=sum(1 for a in cap_attempts if a.get("ingested")), visual_audit=(vis_res.get("audit_doc") if vis_res else None))
     st_lbl = "quarantined_fraud" if verdict == "quarantined_fraud" else "sealed"
     _verify_resume.update_round_entry(state_dir, sid, rnum, status=st_lbl, verdict=verdict, commit_sha=tsha, seal_hash=s_hash, sealed_at_utc=sealed_ts, dossier_path=dos["dossier_path"], dossier_json_sha256=dos["dossier_json_sha256"], dossier_md_sha256=dos["dossier_md_sha256"])
     _verify_resume.mark_progress_sealed(state_dir, sid, rnum, verdict=verdict, commit_sha=tsha, acc_sha=str(ctx_doc.get("acc_source_sha256") or ""))

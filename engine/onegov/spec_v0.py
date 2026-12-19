@@ -15,6 +15,7 @@ from onegov.gates_v1 import resolve_formal_modules_union
 from onegov.roles_data import load_policy_docs_safe
 from onegov.roles_flow import mark_stage1_plan_pending_review
 from onegov.roles_session import is_agent_session
+from onegov.router import route_workflow_outcome
 from onegov.spec_audit import run_layer_a_spec_audit
 from onegov.spec_v0_checks import (
     _EMPTY_METRIC_VALS, _ID_CORE, _ID_RES, _cell, _cell_invalid, _col_idx,
@@ -25,6 +26,9 @@ from onegov.spec_v0_checks import (
 )
 from onegov.state import record_gate_receipt
 
+_V0_PHASE_STEP: Dict[str, str] = {
+    "requirements": "gate_v0_requirements", "design": "gate_v0_design_and_formal_labels", "tasks": "gate_v0_tasks_and_contracts",
+}
 _TYPE_TO_WF: Dict[str, str] = {
     "discover_packet": "stage1-discover.yaml", "explore_packet": "stage1-explore.yaml", "plan_packet": "stage1-plan.yaml",
     "build_packet": "stage2-build.yaml", "debug_packet": "stage2-debug.yaml", "review_packet": "stage2-review.yaml",
@@ -156,12 +160,17 @@ def run_v0_gate(
         min_l = int(policy.get("size_caps", {}).get("index_sharding_min_lines", 250))
         sub["indexes"] = {"passed": False, "error": "MISSING_INDEX_INPUT", "missing": miss, "files": []} if (not idx_docs or miss) else {"passed": True, "files": [build_index(_resolve_doc_path(str(d), repo).resolve(), min_lines=min_l) for d in idx_docs]}
     ok, _ = evaluate_fn(list(sub.items()))
-    res: Dict[str, Any] = {"rigor": "V0", "passed": ok, "checks": sub}
     sha = (head_sha_fn(repo) or "").strip() or "UNBORN"
     rec_phase = str(getattr(args, "phase", None) or "").strip().lower() or "sync"
-    dig = hashlib.sha256(json.dumps(res, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
     rec_tid = (getattr(args, "task_id", None) or os.environ.get("ONEGOV_TASK_ID") or (str(ho.get("task_id") or "") if isinstance(ho, dict) else "")).strip() or None
     sdd_sid = str(sub["sdd_trace"].get("stage_id") or "").strip() if isinstance(sub.get("sdd_trace"), dict) else ""
     rec_sid = sid or (str(ho.get("stage_id") or "").strip() if isinstance(ho, dict) else "") or sdd_sid or None
+    if ok and rec_phase in _V0_PHASE_STEP:
+        v0_route = route_workflow_outcome(state_dir, "stage1-plan.yaml", "pass", step_id=_V0_PHASE_STEP[rec_phase], require_receipt=False, forbid_fresh_skip=False, task_id=rec_tid, stage_id=rec_sid)
+        sub["routing"] = v0_route
+        if not v0_route.get("passed"):
+            ok = False
+    res: Dict[str, Any] = {"rigor": "V0", "passed": ok, "checks": sub}
+    dig = hashlib.sha256(json.dumps(res, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
     record_gate_receipt(state_dir, sha, "V0", ok, details_digest=dig, skipped=False, phase=rec_phase, backend="builtin_v0", task_id=rec_tid, stage_id=rec_sid)
     return res

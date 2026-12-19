@@ -5,6 +5,7 @@ autonomy:
   macro_convergence_every_stages: 3
   auto_restore_tag_on_boundary: true
   max_convergence_rounds: 2
+  network_isolated: false
 
 models:
   tiers:
@@ -83,6 +84,7 @@ security:
   redact_non_git_outputs: true
   local_waiver_signing: "auto"
   min_maker_checker_tier: "MC-3"
+  offline_sandbox: false
 
 verification:
   default_evidence_profile: "auto"

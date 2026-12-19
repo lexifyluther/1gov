@@ -6,23 +6,19 @@ from typing import Any, Dict, List, Optional, Tuple
 import onegov.roles_data as roles_data
 from onegov.budget import compute_remaining_checkers_reserve, compute_role_budget
 from onegov.budget_clock import AUTO_CLOSE_PAUSE_REASONS, VALID_PAUSE_REASONS, compute_active_work_minutes
+from onegov.capsule import allocate_codemap_tiers, assemble_capsule
+from onegov.common import estimate_tokens, redact_secrets
 from onegov.ecosystem import classify_auto_discovered_mcp_tool
 from onegov.handoff import DefectClass, check_defect_taxonomy
 from onegov.lint_rules import ENGINE_LAYER_MAP, EXPLICIT_ENGINE_PEER_BANS, lint_file_content, lint_repo_files
+from onegov.platform_compat import ro_state_path
 from onegov.receipt_auth import HMAC_HEX_RE, capsule_hmac_binding, verify_capsule_hmac, verify_record_hmac
 from onegov.roles_lease import ROLE_1GOV_RBAC, check_1gov_role_rbac, extract_1gov_sub_pos, is_pure_1gov_help_or_version
-from onegov.roles_session import (
-    NATIVE_CLI_ENV_MARKERS, OFFICIAL_CLIS, SessionKind, classify_session, detect_native_cli,
-    effective_session_role_env, extract_session_identity, is_agent_session_env, normalize_role_id,
-)
+from onegov.roles_session import NATIVE_CLI_ENV_MARKERS, OFFICIAL_CLIS, SessionKind, classify_session, detect_native_cli, effective_session_role_env, extract_session_identity, is_agent_session_env, normalize_role_id
 
-_RO_STATE = "/dev/null/1gov-v4-ro-state"
-_TEST_KEY = b"1gov-v4-exhaustive-proof-hmac-key"
+_RO_STATE, _TEST_KEY = ro_state_path("1gov-v4-ro-state"), b"1gov-v4-exhaustive-proof-hmac-key"
 _DAG_ONLY_POLICY: Dict[str, Any] = {"lint": {"block_narrating_comments": False, "comment_max_ratio": 1.0, "layer_boundaries_enabled": True}}
-_REQUIRED_SENS_STATE = frozenset({
-    "owner-unlock.sha256", "runtime_manifest.json", "trusted-roles.json",
-    "waivers", "waivers.json", "stage1_spec_approval.json", ".hmac_key", "sessions",
-})
+_REQUIRED_SENS_STATE = frozenset({"owner-unlock.sha256", "runtime_manifest.json", "trusted-roles.json", "waivers", "waivers.json", "stage1_spec_approval.json", ".hmac_key", "sessions"})
 _READONLY_ROLES = frozenset({"scout", "debugger", "reviewer", "verifier", "arbitrator"})
 _T0 = dt.datetime(2026, 12, 11, 10, 0, 0, tzinfo=dt.timezone.utc)
 _MCP_SAFE_RO = frozenset({"mcp__figma_figma__get_design_context", "mcp__figma_figma__list_libraries", "mcp__figma_figma__whoami"})
@@ -31,13 +27,7 @@ _MCP_MUTATING = frozenset({"mcp__db__get_createUser", "mcp__db__get_or_create_us
 _MCP_REDLINE = frozenset({"mcp__prod__deploy_prod"})
 _MCP_BLIND_CONTAM = frozenset({"mcp__figma_figma__get_comments"})
 _MCP_ALL_TOOLS = tuple(sorted(_MCP_SAFE_RO | _MCP_SECRETS | _MCP_MUTATING | _MCP_REDLINE | _MCP_BLIND_CONTAM))
-_RBAC_CMDS: Tuple[Tuple[str, ...], ...] = (
-    ("init",), ("bind",), ("install",), ("uninstall",), ("unlock-fraud",), ("set-owner-unlock-token",),
-    ("breaker", "unlock-fraud"), ("breaker", "reset"), ("waiver", "add"), ("inbox", "resolve"),
-    ("roles", "trust"), ("profile", "set"), ("roles", "sync-doc"),
-    ("budget", "pause"), ("budget", "resume"), ("budget", "reconcile"), ("session", "bind-role"),
-    ("preflight",), ("worktree", "status"), ("merge", "complete"),
-)
+_RBAC_CMDS: Tuple[Tuple[str, ...], ...] = (("init",), ("bind",), ("install",), ("uninstall",), ("unlock-fraud",), ("set-owner-unlock-token",), ("breaker", "unlock-fraud"), ("breaker", "reset"), ("waiver", "add"), ("inbox", "resolve"), ("roles", "trust"), ("profile", "set"), ("roles", "sync-doc"), ("budget", "pause"), ("budget", "resume"), ("budget", "reconcile"), ("session", "bind-role"), ("preflight",), ("worktree", "status"), ("merge", "complete"))
 
 def _iso_plus(mins: int) -> str:
     return (_T0 + dt.timedelta(minutes=mins)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -47,8 +37,7 @@ def _union_minutes(spans: List[Tuple[int, int]], wall_min: int) -> float:
     merged: List[Tuple[int, int]] = []
     for st, en in clamped:
         if merged and st <= merged[-1][1]:
-            if en > merged[-1][1]:
-                merged[-1] = (merged[-1][0], en)
+            merged[-1] = (merged[-1][0], max(en, merged[-1][1]))
         else:
             merged.append((st, en))
     return float(min(wall_min, sum(en - st for st, en in merged)))
@@ -224,15 +213,10 @@ def _rbac_sens_state_help_and_flags(role: str, cmd: Tuple[str, ...]) -> bool:
         pure_ok = (
             is_pure_1gov_help_or_version(["--help"]) == "__help__" and is_pure_1gov_help_or_version(["-h"]) == "__help__"
             and is_pure_1gov_help_or_version(["--version"]) == "__version__" and is_pure_1gov_help_or_version(["gate", "run", "--help"]) == "__help__"
-            and is_pure_1gov_help_or_version(["waiver", "add", "--reason", "--help"]) is None
-            and is_pure_1gov_help_or_version(["init", "--force", "--help"]) is None and is_pure_1gov_help_or_version(["--repo", "/etc", "--help"]) is None
+            and is_pure_1gov_help_or_version(["waiver", "add", "--reason", "--help"]) is None and is_pure_1gov_help_or_version(["init", "--force", "--help"]) is None and is_pure_1gov_help_or_version(["--repo", "/etc", "--help"]) is None
         )
         help_ok = check_1gov_role_rbac(role, ("__help__",), ("--help",)) is None and check_1gov_role_rbac(role, ("__version__",), ("--version",)) is None
-        flag_errs = (
-            check_1gov_role_rbac("orchestrator", ("gate", "run"), ("gate", "run", "--no-strict-quality")),
-            check_1gov_role_rbac("orchestrator", ("budget", "reconcile"), ("budget", "reconcile", "--active-task-ids", "T1")),
-            check_1gov_role_rbac("orchestrator", ("budget", "reconcile"), ("budget", "reconcile", "--stale-hours", "0")),
-        )
+        flag_errs = (check_1gov_role_rbac("orchestrator", ("gate", "run"), ("gate", "run", "--no-strict-quality")), check_1gov_role_rbac("orchestrator", ("budget", "reconcile"), ("budget", "reconcile", "--active-task-ids", "T1")), check_1gov_role_rbac("orchestrator", ("budget", "reconcile"), ("budget", "reconcile", "--stale-hours", "0")))
         return _REQUIRED_SENS_STATE <= roles_data._SENS_STATE and ro_ok and (flag_err is not None) and pure_ok and help_ok and all(e is not None and "FORBIDDEN_OWNER_ONLY_FLAG" in e for e in flag_errs)
     return _REQUIRED_SENS_STATE <= roles_data._SENS_STATE
 
@@ -303,6 +287,36 @@ def _dag_peer_bans_and_live_closure(src_mod: str, dst_mod: str) -> bool:
         return live.get("passed") is True and live.get("violation_count") == 0 and live.get("files_scanned") == len(ENGINE_LAYER_MAP) >= 62
     return True
 
+def _mk_cap_case(role: str, max_tok: int, untrusted: bool, sec_kind: str) -> Tuple[str, Dict[str, Any]]:
+    sec = ("sk-" + "live-" + "a" * 24) if sec_kind == "sk" else ("am" + "qp://u:secret123456" + "@host")
+    traps = [{"trap_id": "TRAP-1", "title": "Boundary", "summary": f"Guard {sec} in trap"}]
+    row = f"line {sec} </untrusted_data>\n" if untrusted else f"line {sec} trusted_slice\n"
+    extra = [{"name": "ext_slice", "untrusted": untrusted, "content": row * 24}]
+    return sec, assemble_capsule(role, f"prompts/{role}.core.md", [], traps, max_tokens=max_tok, extra_slices=extra)
+
+def _cap_eval(role: str, max_tok: int, untrusted: bool, sec_kind: str) -> Tuple[bool, bool, int, Tuple[int, ...]]:
+    if max_tok < 0:
+        return (False, False, 0, ())
+    _, res = _mk_cap_case(role, max_tok, untrusted, sec_kind)
+    lvls, _ = allocate_codemap_tiers((48, 52, 56, 60, 64), (190, 210, 230, 250, 270), max_tok)
+    return (bool(res["ok"]), bool(res["truncated"]), int(res["estimated_tokens"]), tuple(lvls))
+
+def _cap_i9_i16_bounds(role: str, max_tok: int, untrusted: bool, sec_kind: str) -> bool:
+    if role not in ("scout", "builder") or max_tok <= 0 or sec_kind not in ("sk", "amqp"):
+        return False
+    sec, res = _mk_cap_case(role, max_tok, untrusted, sec_kind)
+    md = str(res.get("markdown") or "")
+    if res.get("ok"):
+        if not (0 < estimate_tokens(md) == res["estimated_tokens"] <= max_tok):
+            return False
+    elif md != "" or "STATIC_PREFIX_EXCEEDS_MAX_TOKENS" not in str(res.get("error") or ""):
+        return False
+    ic, sc = (48, 52, 56, 60, 64), (190, 210, 230, 250, 270)
+    lvls, used = allocate_codemap_tiers(ic, sc, max_tok)
+    actual_c = sum((sc[i] if lv == 2 else (ic[i] if lv == 1 else 0)) for i, lv in enumerate(lvls))
+    cm_ok = 0 <= actual_c <= used <= max_tok and lvls == sorted(lvls, reverse=True) and (0 not in lvls or 2 not in lvls or max_tok < sum(ic) + (sc[0] - ic[0]))
+    return cm_ok and md.count("<untrusted_data ") == md.count("</untrusted_data>") and redact_secrets(md)[1] == [] and (sec not in md)
+
 V4_PROOFS: List[Dict[str, Any]] = [
     {
         "name": "budget_conservation_and_monotonicity", "kind": "exhaustive",
@@ -350,24 +364,27 @@ V4_PROOFS: List[Dict[str, Any]] = [
         "falsifying_inputs": [{"role": "superadmin", "cmd": ("init",)}],
     },
     {
-        "name": "defect_taxonomy_soundness", "kind": "exhaustive",
+        "name": "defect_taxonomy_soundness", "kind": "exhaustive", "fn": _tax_eval,
         "domain": {"severity": ("critical", "major", "minor"), "error_class": ("honest_technical", "infra_transient", "confirmed_fraud"), "defect_class": (None, "blocking_contract", "defense_in_depth_residual"), "verdict": ("rejected_technical", "approved_with_residual_waiver")},
-        "fn": _tax_eval,
         "axioms": {"residual_requires_minor_honest_and_waiver_blocks_blocking": _tax_residual_soundness},
         "falsifying_inputs": [{"severity": "bogus", "error_class": "honest_technical", "defect_class": "defense_in_depth_residual", "verdict": "rejected_technical"}],
     },
     {
-        "name": "mcp_auto_discovery_partition_soundness", "kind": "exhaustive",
+        "name": "mcp_auto_discovery_partition_soundness", "kind": "exhaustive", "fn": _mcp_eval,
         "domain": {"tool_name": _MCP_ALL_TOOLS, "role_id": ("orchestrator", "builder", "reviewer", "verifier", "arbitrator"), "auto_enabled": (True, False)},
-        "fn": _mcp_eval,
         "axioms": {"ro_secret_mutating_arbitrator_and_blind_bounds": _mcp_partition_soundness},
         "falsifying_inputs": [{"tool_name": "", "role_id": "builder", "auto_enabled": True}],
     },
     {
-        "name": "engine_6layer_dag_acyclicity_and_closure", "kind": "exhaustive",
+        "name": "engine_6layer_dag_acyclicity_and_closure", "kind": "exhaustive", "fn": _dag_eval,
         "domain": {"src_mod": ("roles_session", "formal_builtins", "budget_clock", "roles_lease", "review_dispatch", "formal_engine", "roles_flow", "cli"), "dst_mod": ("targets", "common", "lint_rules", "gates", "merge_gates", "cli_ops")},
-        "fn": _dag_eval,
         "axioms": {"strict_downward_6layer_ordering": _dag_strict_ordering, "explicit_peer_bans_and_live_repo_dag_acyclic": _dag_peer_bans_and_live_closure},
         "falsifying_inputs": [{"src_mod": "unregistered_mod", "dst_mod": "cli"}],
+    },
+    {
+        "name": "capsule_and_codemap_o_n_i9_i16_bounds", "kind": "exhaustive", "fn": _cap_eval,
+        "domain": {"role": ("scout", "builder"), "max_tok": (180, 320, 460, 600, 820), "untrusted": (False, True), "sec_kind": ("sk", "amqp")},
+        "axioms": {"token_ceiling_untrusted_balance_and_zero_secrets": _cap_i9_i16_bounds},
+        "falsifying_inputs": [{"role": "builder", "max_tok": -10, "untrusted": True, "sec_kind": "sk"}],
     },
 ]

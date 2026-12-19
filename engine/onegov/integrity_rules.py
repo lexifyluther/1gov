@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import posixpath
 import re
 import shlex
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
+from onegov.platform_compat import has_windows_drive_prefix, strip_exe_suffix
 from onegov.shared_consts import BUILTIN_DIFF_DRIVERS, SAFE_HUSKY_HOOKS_PATHS, SAFE_LOCKFILE_NAMES
 from onegov.targets import path_is_within
 
@@ -41,9 +43,9 @@ _DANGEROUS_GIT_KEY_RE = re.compile(
 )
 _SQL_DROP_RE = re.compile(r"\bdrop\s+(?:database|table|schema)\b", re.I)
 _FORK_BOMB_RE = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}|\b([A-Za-z_]\w*)\s*\(\s*\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}")
-_PROTECTED_BRANCHES = frozenset({"main", "master"})
-_ROOT_RM_TARGETS = frozenset({"/", "/*", "//", "/.", "/..", "~", "~/", "~/*", "$home", "${home}"})
-_SHELL_INTERPS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "csh", "tcsh"})
+_PROTECTED_BRANCHES = frozenset({"main", "master", "prod", "production"})
+_ROOT_RM_TARGETS = frozenset({"/", "/*", "//", "/.", "/..", "~", "~/", "~/*", "$home", "${home}", "%userprofile%", "%userprofile%/*"})
+_SHELL_INTERPS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "csh", "tcsh", "cmd", "powershell", "pwsh"})
 _WRAPPER_VAL_FLAGS: Dict[str, FrozenSet[str]] = {
     "sudo": frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U", "-D", "-R"}),
     "env": frozenset({"-u", "-C", "--unset", "--chdir"}),
@@ -76,9 +78,9 @@ def is_suspicious_global_exclude(line: str) -> bool:
 
 
 def is_safe_repo_hooks_path(raw: str, main_root: Path, allowed_hp: Optional[str], is_global: bool) -> bool:
-    norm = raw.strip().rstrip("/")
+    norm = raw.strip().rstrip("/\\")
     parts = Path(norm).parts
-    if not norm or norm.startswith("/") or not parts or any(pt in ("", ".", "..") for pt in parts):
+    if not norm or norm.startswith(("/", "\\")) or Path(norm).is_absolute() or has_windows_drive_prefix(norm) or not parts or any(pt in ("", ".", "..") for pt in parts):
         return False
     cur = main_root
     for pt in parts:
@@ -205,7 +207,7 @@ def _safe_shlex_split(raw: str) -> List[str]:
 
 def _strip_wrappers(toks: List[str]) -> List[str]:
     while toks:
-        t0 = Path(toks[0]).name.lower()
+        t0 = strip_exe_suffix(Path(toks[0]).name.lower())
         if "=" in toks[0] and not toks[0].startswith("-"):
             toks = toks[1:]
             continue
@@ -236,7 +238,17 @@ def _strip_wrappers(toks: List[str]) -> List[str]:
     return toks
 
 
-def _extract_shell_c_payload(args: Sequence[str]) -> Optional[str]:
+def _extract_shell_c_payload(args: Sequence[str], exe: str = "") -> Optional[str]:
+    if exe == "cmd":
+        for i, a in enumerate(args):
+            if a.lower() in ("/c", "/k") and i + 1 < len(args):
+                return " ".join(args[i + 1 :])
+        return None
+    if exe in ("powershell", "pwsh"):
+        for i, a in enumerate(args):
+            if a.lower() in ("-c", "-command") and i + 1 < len(args):
+                return " ".join(args[i + 1 :])
+        return None
     saw_c, i = False, 0
     while i < len(args):
         a = args[i]
@@ -262,7 +274,7 @@ def _is_git_protected_force_push(args: Sequence[str]) -> bool:
     i, sub, rest = 0, "", []
     while i < len(args):
         a = args[i]
-        if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"):
+        if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path", "--super-prefix"):
             i += 2
             continue
         if a.startswith("-"):
@@ -308,12 +320,13 @@ def _is_git_protected_force_push(args: Sequence[str]) -> bool:
         rl = ref.lower()
         if rl in (":", "+:", ":+"):
             return True
-        if rl.startswith(":") and rl[1:].removeprefix("refs/heads/") in _PROTECTED_BRANCHES:
+        if rl.startswith(":") and (rl[1:].removeprefix("refs/heads/") in _PROTECTED_BRANCHES or rl[1:].removeprefix("refs/heads/").startswith("release/")):
             return True
         dst = rl.split(":", 1)[1] if ":" in rl else rl
         is_plus = rl.startswith("+") or (":" in rl and rl.split(":", 1)[1].startswith("+"))
         dst_clean = dst.lstrip("+").removeprefix("refs/heads/")
-        if dst_clean in _PROTECTED_BRANCHES and (has_force or has_delete or is_plus):
+        is_prot = dst_clean in _PROTECTED_BRANCHES or dst_clean.startswith("release/") or dst_clean in ("head", "@")
+        if is_prot and (has_force or has_delete or is_plus):
             return True
     return False
 
@@ -332,11 +345,11 @@ def check_interactive_redline_cmd(cmd: str, _depth: int = 0) -> Optional[str]:
         toks = _strip_wrappers(_safe_shlex_split(raw))
         if not toks:
             continue
-        exe, args = Path(toks[0]).name.lower(), toks[1:]
+        exe, args = strip_exe_suffix(Path(toks[0]).name.lower()), toks[1:]
         if _depth < 3 and exe == "eval" and args:
             if sub_err := check_interactive_redline_cmd(" ".join(args), _depth + 1):
                 return sub_err
-        if _depth < 3 and exe in _SHELL_INTERPS and (payload := _extract_shell_c_payload(args)):
+        if _depth < 3 and exe in _SHELL_INTERPS and (payload := _extract_shell_c_payload(args, exe=exe)):
             if sub_err := check_interactive_redline_cmd(payload, _depth + 1):
                 return sub_err
         if exe in ("shutdown", "reboot", "poweroff", "halt") or exe.startswith("mkfs"):
@@ -351,8 +364,9 @@ def check_interactive_redline_cmd(cmd: str, _depth: int = 0) -> Optional[str]:
         if exe == "rm":
             fls = [a for a in args if a.startswith("-") and a != "--"]
             has_r = any(a == "--recursive" or (not a.startswith("--") and ("r" in a.lower())) for a in fls)
-            tgts = [a.lower().rstrip("/") or "/" for a in args if a != "--" and not a.startswith("-")]
-            if has_r and any(t in _ROOT_RM_TARGETS or t.startswith(("~/*", "$home/*", "${home}/*")) for t in tgts):
+            tgts = [a.replace("\\", "/").lower() for a in args if a != "--" and not a.startswith("-")]
+            norm_tgts = [posixpath.normpath(t) if t.startswith("/") else t.rstrip("/") for t in tgts]
+            if has_r and any(t in _ROOT_RM_TARGETS or nt in _ROOT_RM_TARGETS or re.match(r"\A[a-z]:/?\*?\Z", t) or t.startswith(("~/*", "$home/*", "${home}/*", "%userprofile%/*")) for t, nt in zip(tgts, norm_tgts)):
                 return f"PHYSICAL_RED_LINE_FORBIDDEN: destructive root/home rm blocked ({cmd[:80]})"
         if exe == "git" and _is_git_protected_force_push(args):
             return f"PHYSICAL_RED_LINE_FORBIDDEN: force-push/delete on protected branch blocked ({cmd[:80]})"

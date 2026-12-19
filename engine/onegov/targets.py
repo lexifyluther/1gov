@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import FrozenSet, List, Optional, Sequence, Tuple
 
 from onegov.glob_algebra import glob_is_subset, glob_match, paths_overlap
+from onegov.platform_compat import is_drive_relative, is_windows, safe_home_dir, strip_exe_suffix, strip_rfc8089_drive_slash
 from onegov.targets_patch import (
     _DIFF_GIT_PAIR_RE, _DIFF_GIT_QUOTED_RES, _GIT_STD_PFXS, _parse_diff_git_line,
     _strip_p1_cands, extract_patch_targets, parse_patch_header_candidates, unescape_c_quoted,
@@ -53,7 +54,17 @@ class CanonicalTarget:
     has_brace: bool
 
 def _state_roots(state_dir: Optional[Path]) -> List[Path]:
-    return [Path(os.path.realpath(str(Path.home() / ".local" / "state" / "1gov"))), *([Path(os.path.realpath(str(state_dir)))] if state_dir is not None else [])]
+    return [Path(os.path.realpath(str(safe_home_dir() / ".local" / "state" / "1gov"))), *([Path(os.path.realpath(str(state_dir)))] if state_dir is not None else [])]
+
+
+def _win_trusted_bin_prefixes() -> Tuple[str, ...]:
+    if not is_windows():
+        return ()
+    roots = [os.environ.get("SystemRoot", r"C:\Windows"), os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")]
+    out = [str(Path(r) / "System32").lower() + os.sep for r in roots[:1] if r]
+    out.extend(str(Path(r) / "Git").lower() + os.sep for r in roots[1:] if r)
+    out.extend(str(Path(r) / sub).lower() + os.sep for r in roots[1:] if r for sub in ("Google\\Chrome", "Microsoft\\Edge", "BraveSoftware"))
+    return tuple(out)
 
 def norm_rel(path: str, *, strict: bool = False) -> str:
     if strict and "\x00" in path:
@@ -158,29 +169,32 @@ def decode_target_uri(raw: str, *, force_uri: bool = False) -> Tuple[Optional[st
         return None, "FORBIDDEN_NULL_BYTE_PATH: decoded NUL byte in file URI"
     if _RESIDUAL_PCT_RE.search(p1):
         return None, "FORBIDDEN_RESIDUAL_URI_ENCODING: undecoded percent sequence in file URI"
+    p1 = strip_rfc8089_drive_slash(p1) if m is not None else p1
     return (p1, None) if p1 else (None, "EMPTY_URI_PATH: empty path in file URI")
 
 def resolve_canonical_target(raw_path: str, base_cwd: Path, repo_root: Path, state_dir: Optional[Path] = None, *, force_uri: bool = False, is_registered_worktree: Optional[bool] = None) -> Tuple[Optional[CanonicalTarget], Optional[str]]:
     decoded, err = decode_target_uri(raw_path, force_uri=force_uri)
     if err or decoded is None:
         return None, err or "EMPTY_TARGET_PATH"
-    if not decoded or decoded.startswith("~"):
-        return None, f"OUT_OF_REPO_WRITE_FORBIDDEN: '{raw_path}' tilde/empty path blocked"
+    if not decoded or decoded.startswith("~") or is_drive_relative(decoded):
+        return None, f"OUT_OF_REPO_WRITE_FORBIDDEN: '{raw_path}' tilde/drive-relative/empty path blocked"
     repo_real, base_real = Path(os.path.realpath(str(repo_root))), Path(os.path.realpath(str(base_cwd)))
     joined = Path(decoded) if Path(decoded).is_absolute() else (base_real / decoded)
     log_p, phys_p = Path(os.path.normpath(str(joined))), Path(os.path.realpath(str(joined)))
     sroots = _state_roots(state_dir)
-    in_state = ".local/state/1gov" in decoded.replace("\\", "/") or any(path_is_within(phys_p, sr)[0] or path_is_within(log_p, sr, follow_symlinks=False)[0] for sr in sroots)
+    in_state = ".local/state/1gov" in decoded.replace("\\", "/").lower() or any(path_is_within(phys_p, sr)[0] or path_is_within(log_p, sr, follow_symlinks=False)[0] for sr in sroots)
     in_phys, rel_phys = path_is_within(phys_p, repo_real, strict_allow=True)
-    in_log, _ = path_is_within(log_p, repo_real, strict_allow=True, follow_symlinks=False)
+    in_log, rel_log = path_is_within(log_p, repo_real, strict_allow=True, follow_symlinks=False)
     in_repo = bool(in_phys and in_log)
     rel, git_part = (rel_phys if in_repo else None), (has_git_dir_part(phys_p) or has_git_dir_part(log_p))
     is_wt = is_verified_linked_worktree(repo_real) if is_registered_worktree is None else bool(is_registered_worktree)
     if in_state and in_repo and is_wt and not git_part:
         in_state = False
+    is_prot = git_part or any(r is not None and is_protected_governance_rel(r) for r in (rel, rel_log))
+    is_anc = any(r is not None and is_protected_governance_ancestor(r) for r in (rel, rel_log))
     return CanonicalTarget(
         raw=decoded, logical_path=log_p, physical_path=phys_p, in_repo=in_repo, rel_path=rel, in_state_dir=in_state,
-        is_protected=git_part or (rel is not None and is_protected_governance_rel(rel)), is_protected_ancestor=rel is not None and is_protected_governance_ancestor(rel),
+        is_protected=is_prot, is_protected_ancestor=is_anc,
         has_git_part=git_part, has_glob=is_glob_pattern(decoded), has_brace=("{" in decoded or "}" in decoded),
     ), None
 
@@ -276,21 +290,25 @@ def is_trusted_browser_exe(w0: str) -> bool:
     if not w0 or "\x00" in w0 or w0.startswith("~") or ".." in Path(w0).parts:
         return False
     if "/" not in w0 and "\\" not in w0:
-        return w0.lower() in _TRUSTED_BROWSER_BASENAMES
+        return strip_exe_suffix(w0.lower()) in _TRUSTED_BROWSER_BASENAMES
     raw_p = Path(w0)
     if not raw_p.is_absolute():
         return False
     cand_log, cand_real = Path(os.path.normpath(w0)), Path(os.path.realpath(w0))
-    w_name, r_name = raw_p.name.lower(), cand_real.name.lower()
+    w_name, r_name = strip_exe_suffix(raw_p.name.lower()), strip_exe_suffix(cand_real.name.lower())
     if str(cand_log) in _TRUSTED_MAC_BROWSER_APPS and str(cand_real) in _TRUSTED_MAC_BROWSER_APPS:
         return True
-    if str(cand_log).startswith(_TRUSTED_BIN_PREFIXES) and w_name in _TRUSTED_BROWSER_BASENAMES:
-        return str(cand_real).startswith(_SAFE_BROWSER_REAL_PFXS) and r_name in _PLAYWRIGHT_BROWSER_NAMES
+    win_pfxs = _win_trusted_bin_prefixes()
+    if (str(cand_log).startswith(_TRUSTED_BIN_PREFIXES) or str(cand_log).lower().startswith(win_pfxs)) and w_name in _TRUSTED_BROWSER_BASENAMES:
+        return (str(cand_real).startswith(_SAFE_BROWSER_REAL_PFXS) or str(cand_real).lower().startswith(win_pfxs)) and r_name in _PLAYWRIGHT_BROWSER_NAMES
     if w_name not in _PLAYWRIGHT_BROWSER_NAMES or r_name not in _PLAYWRIGHT_BROWSER_NAMES:
         return False
-    home_raw, home_real = Path.home(), Path(os.path.realpath(str(Path.home())))
-    for rel_pw in (Path(".cache") / "ms-playwright", Path("Library") / "Caches" / "ms-playwright"):
-        raw_pw, real_pw = home_raw / rel_pw, home_real / rel_pw
+    home_raw, home_real = safe_home_dir(), Path(os.path.realpath(str(safe_home_dir())))
+    pw_rels = [home_raw / ".cache" / "ms-playwright", home_raw / "Library" / "Caches" / "ms-playwright"]
+    if la := (os.environ.get("LOCALAPPDATA") or "").strip():
+        pw_rels.append(Path(la) / "ms-playwright")
+    for raw_pw in pw_rels:
+        real_pw = Path(os.path.realpath(str(raw_pw)))
         if not (raw_pw.is_symlink() or real_pw.is_symlink()) and (path_is_within(cand_log, raw_pw, strict_allow=True, follow_symlinks=False)[0] or path_is_within(cand_log, real_pw, strict_allow=True, follow_symlinks=False)[0]) and path_is_within(cand_real, real_pw, strict_allow=True)[0]:
             return True
     return False
@@ -299,7 +317,7 @@ def is_node_modules_bin_exe(w0: str, base_cwd: Path, repo_root: Optional[Path], 
     if not w0 or "\x00" in w0 or w0.startswith("~") or ("/" not in w0 and "\\" not in w0) or ".." in Path(w0).parts:
         return False
     raw_p = Path(w0)
-    if raw_p.name.lower() not in NPX_ALLOWED_BIN_NAMES or raw_p.parent.name != ".bin" or raw_p.parent.parent.name != "node_modules":
+    if strip_exe_suffix(raw_p.name.lower()) not in NPX_ALLOWED_BIN_NAMES or raw_p.parent.name != ".bin" or raw_p.parent.parent.name != "node_modules":
         return False
     cand = raw_p if raw_p.is_absolute() else (base_cwd / raw_p)
     cand_log, cand_real = Path(os.path.normpath(str(cand))), Path(os.path.realpath(str(cand)))
@@ -316,28 +334,29 @@ def is_trusted_exe_path(w0: str, base_cwd: Path, repo_root: Optional[Path], *, e
     raw_p = Path(w0)
     cand = raw_p if raw_p.is_absolute() else (base_cwd / raw_p)
     cand_log, cand_real = Path(os.path.normpath(str(cand))), Path(os.path.realpath(str(cand)))
-    w_name, r_name = raw_p.name.lower(), cand_real.name.lower()
+    w_name, r_name = strip_exe_suffix(raw_p.name.lower()), strip_exe_suffix(cand_real.name.lower())
     in_log = repo_root is not None and path_is_within(cand_log, repo_root, follow_symlinks=False)[0]
     in_real = repo_root is not None and path_is_within(cand_real, repo_root)[0]
     if w_name == "1gov" and r_name == "1gov":
         mod_root = Path(__file__).resolve().parents[2]
-        auth_bin = mod_root / "bin" / "1gov"
-        if (mod_root / "engine" / "onegov" / "cli.py").is_file() and auth_bin.is_file():
-            if not (cand_real.is_file() and _safe_samefile(cand_real, auth_bin)):
+        auth_bins = [b for b in (mod_root / "bin" / "1gov", mod_root / "bin" / "1gov.cmd") if b.is_file()]
+        if (mod_root / "engine" / "onegov" / "cli.py").is_file() and auth_bins:
+            if not (cand_real.is_file() and any(_safe_samefile(cand_real, b) for b in auth_bins)):
                 return False
-            return (not cand_log.is_symlink() and _safe_samefile(cand_log.parent, auth_bin.parent)) if in_log else True
+            return (not cand_log.is_symlink() and _safe_samefile(cand_log.parent, auth_bins[0].parent)) if in_log else True
         if in_log or in_real:
             return False
         env_root = os.environ.get("ONEGOV_PLUGIN_ROOT", "").strip()
-        env_bin = (Path(env_root) / "bin" / "1gov") if env_root else None
-        return bool(env_bin and env_bin.is_file() and cand_real.is_file() and _safe_samefile(cand_real, env_bin))
+        env_bins = [b for b in ((Path(env_root) / "bin" / "1gov", Path(env_root) / "bin" / "1gov.cmd") if env_root else ()) if b.is_file()]
+        return bool(env_bins and cand_real.is_file() and any(_safe_samefile(cand_real, b) for b in env_bins))
     if in_log or in_real:
         return False
     if is_trusted_browser_exe(w0):
         return True
     if not ((w_name == r_name) or (bool(_PY_BASENAME_RE.match(w_name)) and bool(_PY_BASENAME_RE.match(r_name)))):
         return False
-    if raw_p.is_absolute() and str(cand_log).startswith(_TRUSTED_BIN_PREFIXES) and str(cand_real).startswith(_TRUSTED_BIN_PREFIXES):
+    win_pfxs = _win_trusted_bin_prefixes()
+    if raw_p.is_absolute() and ((str(cand_log).startswith(_TRUSTED_BIN_PREFIXES) and str(cand_real).startswith(_TRUSTED_BIN_PREFIXES)) or (str(cand_log).lower().startswith(win_pfxs) and str(cand_real).lower().startswith(win_pfxs))):
         return True
     py_log, py_real = Path(os.path.normpath(sys.executable)), Path(os.path.realpath(sys.executable))
     if cand_real == py_real:

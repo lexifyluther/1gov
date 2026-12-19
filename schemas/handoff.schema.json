@@ -860,6 +860,9 @@
                 "type": "string",
                 "minLength": 10,
                 "maxLength": 160
+              },
+              "pure_doc_deliverable": {
+                "type": "boolean"
               }
             }
           }
@@ -961,6 +964,9 @@
                 "type": "string",
                 "minLength": 10,
                 "maxLength": 160
+              },
+              "pure_doc_deliverable": {
+                "type": "boolean"
               },
               "core_contract_passed": {
                 "type": [

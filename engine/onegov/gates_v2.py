@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from onegov.common import DEFAULT_FORBIDDEN_SCOPE, atomic_write_json, canonical_sha256, redact_secrets, resolve_effective_task_scope, run_git, utc_now_iso
+from onegov.platform_compat import safe_home_dir, strip_exe_suffix
 from onegov.receipt_auth import sign_record
 from onegov.formal_engine import discover_builtin_proof_files, execute_formal_in_isolation, expand_formal_toolchains, resolve_formal_target_files, validate_v2_pythonpaths
 from onegov.guard_cmd import check_destructive_command, exec_guarded_command
@@ -64,7 +65,7 @@ def _resolve_v2_session_role(state_dir: Optional[Path]) -> Tuple[Optional[str], 
     return (leased or "scout"), None
 
 def _guard_command_for_gate(cmd: str, repo_root: Path, state_dir: Optional[Path], *, role_override: Optional[str] = None, runner_extra_roots: Sequence[Path] = (), policy: Optional[Dict[str, Any]] = None) -> Optional[List[str]]:
-    gs = Path(state_dir) if state_dir is not None else (Path.home() / ".local" / "state" / "1gov")
+    gs = Path(state_dir) if state_dir is not None else (safe_home_dir() / ".local" / "state" / "1gov")
     erole, rerr = (role_override, None) if role_override is not None else _resolve_v2_session_role(state_dir)
     if rerr:
         return [rerr]
@@ -100,7 +101,7 @@ def _cmd_invocations(cmd: str) -> Optional[List[Tuple[str, List[str]]]]:
             ws.pop(0)
         if not ws:
             return None
-        out.append((Path(ws[0].text).name.lower(), [w.text for w in ws[1:]]))
+        out.append((strip_exe_suffix(Path(ws[0].text).name.lower()), [w.text for w in ws[1:]]))
     return out
 
 def _is_harness_py_script(script_arg: Optional[str], runner_extra_roots: Sequence[Path]) -> bool:
@@ -166,7 +167,7 @@ def run_v2_tests(repo_root: Path, test_cmd: Optional[str], counter_metric_cmd: O
     zerr = None
     if tres["passed"] and (ecnt is None or ecnt <= 0):
         tres["passed"], zerr = False, "ZERO_TESTS_EXECUTED: behavioral runner produced no positive executed-test count (LAW-12.3)"
-    cm_r = _exec_shell(cm_c, repo_root, timeout) if cm_c else None
+    cm_r = _exec_shell(cm_c, repo_root, timeout, extra_env=pp_env) if cm_c else None
     passed = bool(tres["passed"]) and (cm_r is None or bool(cm_r["passed"]))
     v2_path: Optional[str] = None
     if state_dir is not None and not (gp := Path(state_dir) / "gates" / "v2-test-summary.json").parent.is_symlink() and not gp.is_symlink():
@@ -183,7 +184,7 @@ def resolve_formal_modules_union(rigor: str, policy: Dict[str, Any], handoff: Op
     raw = list(rt.get("v3_model_check_paths" if lvl == "V3" else "v4_formal_proof_paths", []) or []) + list(pay.get("v3_modules" if lvl == "V3" else "v4_modules", []) or []) + list(caller_modules or [])
     return list(dict.fromkeys(str(m).strip() for m in raw if str(m or "").strip()))
 
-def run_formal_gate(rigor: str, modules: List[str], policy: Dict[str, Any], repo_root: Path, formal_cmd: Optional[str] = None, state_dir: Optional[Path] = None, timeout: int = 600, phase: str = "impl", formal_spec: Optional[str] = None) -> Dict[str, Any]:
+def run_formal_gate(rigor: str, modules: List[str], policy: Dict[str, Any], repo_root: Path, formal_cmd: Optional[str] = None, state_dir: Optional[Path] = None, timeout: int = 600, phase: str = "impl", formal_spec: Optional[str] = None, precomputed_pre_sha: Optional[str] = None) -> Dict[str, Any]:
     lvl, eff_phase = rigor.strip().upper(), (phase or "impl").strip().lower()
     if lvl not in ("V3", "V4"):
         return {"gate_id": "formal-gate", "rigor": lvl, "passed": False, "skipped": False, "error": f"INVALID_FORMAL_RIGOR: {rigor}"}
@@ -212,7 +213,7 @@ def run_formal_gate(rigor: str, modules: List[str], policy: Dict[str, Any], repo
     if proof_files:
         if eff_phase == "impl" and miss:
             return fail(f"FORMAL_MODULE_NOT_FOUND: {', '.join(miss)}", resolved_files=res_f)
-        iso = execute_formal_in_isolation(lvl, proof_files, [repo_root / rf for rf in res_f if (repo_root / rf).is_file()], repo_root, phase=eff_phase, timeout=timeout)
+        iso = execute_formal_in_isolation(lvl, proof_files, [repo_root / rf for rf in res_f if (repo_root / rf).is_file()], repo_root, phase=eff_phase, timeout=timeout, precomputed_pre_sha=precomputed_pre_sha)
         return {"gate_id": gid, "rigor": lvl, "skipped": False, "modules": mods, "resolved_files": res_f, "available_toolchains": avail, "repo_root": str(repo_root), **iso}
     if not avail:
         return fail(f"FORMAL_TOOLCHAIN_MISSING_{lvl}: required for {len(mods)} labeled module(s); add formal/{lvl.lower()}_*.py or install an external {lvl} toolchain", available_toolchains={}, missing_toolchains=cands, install_hint=f"Add formal/{lvl.lower()}_*.py for built-in {lvl}, install a {lvl} toolchain ({' / '.join(cands)}), or obtain an Owner-approved LAW-05 waiver.")

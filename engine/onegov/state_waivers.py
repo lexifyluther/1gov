@@ -11,6 +11,7 @@ from onegov.common import (
     atomic_write_json, format_utc, hmac_sha256_hex, is_agent_session, is_int,
     load_signing_key, parse_utc, read_json, redact_secrets, state_lock, utc_now,
 )
+from onegov.platform_compat import safe_home_dir
 
 _WAIVER_KEY_ENV, _WAIVER_KEY_FILE_ENV = "ONEGOV_WAIVER_SIGNING_KEY", "ONEGOV_WAIVER_KEY_FILE"
 _WAIVER_SIGN_FIELDS = (
@@ -24,7 +25,7 @@ def _waiver_hmac(entry: Dict[str, Any], key: bytes) -> str:
 
 
 def _load_waiver_signing_key() -> Optional[bytes]:
-    return load_signing_key((_WAIVER_KEY_ENV,), Path.home() / ".config" / "1gov" / "waiver.key", _WAIVER_KEY_FILE_ENV)
+    return load_signing_key((_WAIVER_KEY_ENV,), safe_home_dir() / ".config" / "1gov" / "waiver.key", _WAIVER_KEY_FILE_ENV)
 
 
 def _lookup_clause_waiver_policy(clause_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -95,6 +96,8 @@ def add_waiver(
     now = utc_now()
     norm_exp = _validate_waiver_expiry(wp, now, expires_at, expires_milestone, current_milestone)
     lp = Path(state_dir) / "waivers" / "waivers.json"
+    if lp.parent.is_symlink() or lp.is_symlink():
+        raise ValueError("WAIVER_LEDGER_SYMLINK_FORBIDDEN: waivers ledger cannot be a symlink")
     with state_lock(Path(state_dir), "waivers"):
         raw = read_json(lp, default={"waivers": []})
         waivers = list(raw.get("waivers", [])) if isinstance(raw, dict) and isinstance(raw.get("waivers"), list) else []
@@ -117,7 +120,7 @@ def add_waiver(
             {"signature_alg": None, "signature": None, "local_assurance": "pre_merge_confirm_only", "requires_pre_merge_confirm": True}
         )
         waivers.append(entry)
-        atomic_write_json(lp, {"schema_version": "2.3", "waivers": waivers}, secret_policy="reject")
+        atomic_write_json(lp, {"schema_version": "2.4", "waivers": waivers}, secret_policy="reject")
     return entry
 
 
@@ -182,19 +185,45 @@ def _evaluate_waiver(entry: Dict[str, Any], cur_ms: int, now_dt: dt.datetime, ke
     return None, cok
 
 
+def archive_revoked_waivers(state_dir: Path) -> Dict[str, Any]:
+    if is_agent_session():
+        raise PermissionError("AGENT_SESSION_FORBIDDEN (LAW-05): only Owner may archive revoked waivers")
+    lp = Path(state_dir) / "waivers" / "waivers.json"
+    if lp.parent.is_symlink() or lp.is_symlink():
+        raise ValueError("WAIVER_LEDGER_SYMLINK_FORBIDDEN: waivers ledger cannot be a symlink")
+    archived_ids: List[str] = []
+    with state_lock(Path(state_dir), "waivers"):
+        if not lp.exists():
+            return {"ok": True, "archived_count": 0, "archived_ids": []}
+        raw = read_json(lp, default=None)
+        if not isinstance(raw, dict) or not isinstance(raw.get("waivers"), list):
+            raise ValueError("CORRUPT_WAIVER_LEDGER_SCHEMA")
+        waivers = list(raw["waivers"])
+        now_s = format_utc(utc_now())
+        for e in waivers:
+            if isinstance(e, dict) and e.get("status") == "revoked_invalid":
+                e.update({"status": "archived_revoked", "archived_at_utc": now_s})
+                archived_ids.append(str(e.get("waiver_id") or ""))
+        if archived_ids:
+            atomic_write_json(lp, {"schema_version": "2.4", "waivers": waivers}, secret_policy="redact")
+    return {"ok": True, "archived_count": len(archived_ids), "archived_ids": archived_ids}
+
+
 def verify_waivers(state_dir: Path, current_milestone: int = 0, now_utc: Optional[str] = None) -> Dict[str, Any]:
     now_dt = parse_utc(now_utc) if now_utc is not None else utc_now()
     lp, key = Path(state_dir) / "waivers" / "waivers.json", _load_waiver_signing_key()
-    auto_c, active, expired, invalid = 0, [], [], []
+    if lp.parent.is_symlink() or lp.is_symlink():
+        return {"ok": False, "active": [], "expired": [], "archived": [], "invalid": [{"error": "WAIVER_LEDGER_SYMLINK_FORBIDDEN"}], "requires_pre_merge_confirm": [], "auto_closed_count": 0, "checked_at_utc": format_utc(now_dt), "current_milestone": current_milestone}
+    auto_c, active, expired, archived, invalid = 0, [], [], [], []
     with state_lock(Path(state_dir), "waivers"):
         waivers: List[Any] = []
         if lp.exists():
             try:
                 raw = read_json(lp, default=None)
             except (OSError, json.JSONDecodeError) as exc:
-                return {"ok": False, "active": [], "expired": [], "invalid": [{"error": f"CORRUPT_WAIVER_LEDGER:{exc}"}], "requires_pre_merge_confirm": [], "auto_closed_count": 0, "checked_at_utc": format_utc(now_dt), "current_milestone": current_milestone}
+                return {"ok": False, "active": [], "expired": [], "archived": [], "invalid": [{"error": f"CORRUPT_WAIVER_LEDGER:{exc}"}], "requires_pre_merge_confirm": [], "auto_closed_count": 0, "checked_at_utc": format_utc(now_dt), "current_milestone": current_milestone}
             if not isinstance(raw, dict) or not isinstance(raw.get("waivers"), list):
-                return {"ok": False, "active": [], "expired": [], "invalid": [{"error": "CORRUPT_WAIVER_LEDGER_SCHEMA"}], "requires_pre_merge_confirm": [], "auto_closed_count": 0, "checked_at_utc": format_utc(now_dt), "current_milestone": current_milestone}
+                return {"ok": False, "active": [], "expired": [], "archived": [], "invalid": [{"error": "CORRUPT_WAIVER_LEDGER_SCHEMA"}], "requires_pre_merge_confirm": [], "auto_closed_count": 0, "checked_at_utc": format_utc(now_dt), "current_milestone": current_milestone}
             waivers = list(raw["waivers"])
         for idx, e in enumerate(waivers):
             if not isinstance(e, dict):
@@ -208,14 +237,15 @@ def verify_waivers(state_dir: Path, current_milestone: int = 0, now_utc: Optiona
                     nst, rsn = verd.split(":", 1)
                     e.update({"status": nst, "closed_at_utc": format_utc(now_dt), "closed_reason": rsn})
                     auto_c += 1
-            elif st not in ("expired", "revoked_invalid"):
+            elif st not in ("expired", "revoked_invalid", "archived_revoked"):
                 e.update({"status": "revoked_invalid", "closed_reason": f"invalid_status:{st!r}"})
                 auto_c += 1
-            (active if e.get("status") == "active" else expired if e.get("status") == "expired" else invalid).append(e)
+            est = e.get("status")
+            (active if est == "active" else expired if est == "expired" else archived if est == "archived_revoked" else invalid).append(e)
         if auto_c:
-            atomic_write_json(lp, {"schema_version": "2.3", "waivers": waivers}, secret_policy="redact")
+            atomic_write_json(lp, {"schema_version": "2.4", "waivers": waivers}, secret_policy="redact")
     return {
-        "ok": not invalid, "active": active, "expired": expired, "invalid": invalid,
+        "ok": not invalid, "active": active, "expired": expired, "archived": archived, "invalid": invalid,
         "requires_pre_merge_confirm": [e for e in active if e.get("requires_pre_merge_confirm")],
         "auto_closed_count": auto_c, "checked_at_utc": format_utc(now_dt), "current_milestone": current_milestone,
     }

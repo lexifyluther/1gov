@@ -10,6 +10,7 @@ from onegov.common import (
     load_signing_key, normalize_role_id, paths_overlap, read_json,
     resolve_worktree_anchor, validate_safe_id,
 )
+from onegov.platform_compat import safe_home_dir, strip_exe_suffix
 from onegov.receipt_auth import verify_record_hmac
 from onegov.roles_lease import (
     ROLE_1GOV_RBAC, _BASE_1GOV, _BOOL_FLAGS, _ONE_WORD, _OP_1GOV, _OWNER_PAIRS, _OWNER_SINGLE,
@@ -33,9 +34,13 @@ NARRATIVE_KEYWORDS: Tuple[str, ...] = (
 _SPEC_KEYS = frozenset({"schema_version", "role_id", "extends", "human_label", "allowed_path_prefixes", "focus_path_prefixes", "preferred_ecosystem_slots", "domain_tags", "model_tier", "budgets"})
 _DEFAULT_DOCS = {"overview_roadmap_path": "docs/PROJECT-OVERVIEW.md", "current_stage_path": "docs/CURRENT-STAGE.md", "decisions_traps_path": "docs/DECISIONS-AND-TRAPS.md", "archive_dir": "docs/archive"}
 _PY_EXE_RE, _SAFE_PY_1GOV = re.compile(r"\Apython\d*(?:\.\d+)*\Z"), frozenset("BvquIEs")
-_TRUST_ENV, _TRUST_KEY = ("ONEGOV_WAIVER_SIGNING_KEY", "ONEGOV_SEAL_SIGNING_KEY"), Path.home() / ".config" / "1gov" / "waiver.key"
+_TRUST_ENV = ("ONEGOV_WAIVER_SIGNING_KEY", "ONEGOV_SEAL_SIGNING_KEY")
 _SEAL_ENV = ("ONEGOV_SEAL_SIGNING_KEY", "ONEGOV_WAIVER_SIGNING_KEY")
-_SENS_STATE = frozenset({"owner-unlock.sha256", "runtime_manifest.json", "trusted-roles.json", "waivers", "waivers.json", "stage1_spec_approval.json", ".hmac_key", "sessions"})
+_SENS_STATE = frozenset({"owner-unlock.sha256", "runtime_manifest.json", "trusted-roles.json", "waivers", "waivers.json", "stage1_spec_approval.json", ".hmac_key", "sessions", "merge_clearances.json", "native-delegations.json"})
+
+
+def _default_trust_key() -> Path:
+    return safe_home_dir() / ".config" / "1gov" / "waiver.key"
 _PRE_SEAL_FILES = frozenset({"handoffs/build_packet.json", "handoffs/debug_packet.json", "handoffs/review_packet.json"})
 _ARB_STATE = frozenset({"handoffs/review_packet.json", "handoffs/verify_phase1_seal.json", "handoffs/verify_phase2_report.json", "handoffs/appeal_packet.json"})
 _ARB_BUNDLED = frozenset({"skills/1gov-converge/templates/milestone-brief.md", "prompts/on-error/scope-appeal.md"})
@@ -139,7 +144,7 @@ def _verify_trust_doc(state_dir: Path) -> Dict[str, Any]:
     doc = read_json(tp, default=None) if tp.is_file() and not tp.is_symlink() else None
     if not isinstance(doc, dict) or not isinstance(doc.get("roles"), dict):
         raise ValueError("UNTRUSTED_PROJECT_ROLE: trusted-roles.json missing or malformed")
-    key, sig = load_signing_key(_TRUST_ENV, _TRUST_KEY, "ONEGOV_WAIVER_KEY_FILE"), str(doc.get("manifest_hmac") or "").strip()
+    key, sig = load_signing_key(_TRUST_ENV, _default_trust_key(), "ONEGOV_WAIVER_KEY_FILE"), str(doc.get("manifest_hmac") or "").strip()
     if (key and not sig) or (sig and not key) or (doc.get("hmac_signed") and not sig):
         raise ValueError("UNTRUSTED_PROJECT_ROLE: trust manifest HMAC mismatch/downgrade")
     if key and sig and not hmac.compare_digest(hmac_sha256_hex({k: v for k, v in doc.items() if k not in ("hmac_signed", "manifest_hmac")}, key), sig):
@@ -249,7 +254,7 @@ def _resolve_authentic_plugin_root(repo_real: Path) -> Optional[Path]:
 def is_authentic_1gov_invocation(toks: Sequence[str], cur: Sequence[Path], repo_real: Path) -> Tuple[bool, Optional[List[str]], Optional[str]]:
     if not toks:
         return False, None, None
-    exe = Path(toks[0]).name.lower()
+    exe = strip_exe_suffix(Path(toks[0]).name.lower())
     if exe == "1gov":
         if ("/" in toks[0] or "\\" in toks[0] or toks[0].startswith("~")) and not all(is_trusted_exe_path(toks[0], c, repo_real) for c in cur):
             return False, None, f"FORBIDDEN_UNTRUSTED_1GOV_PATH: '{toks[0]}' not authentic 1gov"
@@ -280,7 +285,7 @@ def is_authentic_1gov_invocation(toks: Sequence[str], cur: Sequence[Path], repo_
         return False, None, None
     if not (proot := _resolve_authentic_plugin_root(repo_real)):
         return False, None, "FORBIDDEN_UNTRUSTED_1GOV_PATH: authentic plugin root unavailable"
-    auth = {Path(os.path.realpath(str(proot / p))) for p in ("bin/1gov", "engine/onegov/cli.py")}
+    auth = {Path(os.path.realpath(str(proot / p))) for p in ("bin/1gov", "bin/1gov.cmd", "engine/onegov/cli.py")}
     return (True, list(toks[i + 1 :]), None) if all(Path(os.path.realpath(str(Path(toks[i]) if Path(toks[i]).is_absolute() else (c / toks[i])))) in auth for c in cur) else (False, None, None)
 
 def check_1gov_out_target(sub_pos: Sequence[str], out_path: Path, repo_real: Path, state_real: Path, policy: Optional[Dict[str, Any]], *, is_doc_flag: bool = False) -> Optional[str]:
@@ -289,6 +294,10 @@ def check_1gov_out_target(sub_pos: Sequence[str], out_path: Path, repo_real: Pat
         ov = norm_rel(load_policy_docs_safe(repo_real, policy)["overview_roadmap_path"])
         in_p, rp = path_is_within(phys_p, repo_real, strict_allow=True)
         in_l, rl = path_is_within(log_p, repo_real, strict_allow=True, follow_symlinks=False)
+        if sub_pos[:2] == ["converge", "assess"]:
+            if not in_p or not in_l or out_path.is_symlink() or not rp or rl != rp or is_protected_governance_rel(rp) or is_protected_governance_ancestor(rp):
+                return f"FORBIDDEN_1GOV_DOC_TARGET: --doc must be a non-protected path inside repo on converge assess"
+            return None
         if sub_pos[:2] != ["converge", "finalize"] or not in_p or not in_l or out_path.is_symlink() or rp != ov or rl != ov or is_protected_governance_rel(ov) or is_protected_governance_ancestor(ov):
             return f"FORBIDDEN_1GOV_DOC_TARGET: --doc must match non-protected '{ov}' inside repo on converge finalize"
         return None
@@ -307,11 +316,15 @@ def check_1gov_out_target(sub_pos: Sequence[str], out_path: Path, repo_real: Pat
     return None if ok else f"FORBIDDEN_1GOV_OUT_TARGET: '{rsp}' disallowed for '1gov {' '.join(key)}'"
 
 def check_read_path_policy(ct: CanonicalTarget, cap: RoleCapability, repo_real: Path, state_real: Path, policy: Optional[Dict[str, Any]], *, pre_seal_active: bool = True, is_dir_list: bool = False) -> Optional[str]:
-    if any(b == ".env" or b.startswith(".env.") or b.endswith((".pem", ".key")) or b.startswith("id_rsa") for b in (ct.logical_path.name.lower(), ct.physical_path.name.lower())):
+    _cred_names = (".env", ".netrc", "_netrc", ".npmrc", ".pypirc")
+    _cred_dirs = frozenset({".ssh", ".aws", ".kube", "secrets"})
+    if any(b in _cred_names or b.startswith((".env.", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")) or b.endswith((".pem", ".key")) for b in (ct.logical_path.name.lower(), ct.physical_path.name.lower())):
         return f"FORBIDDEN_SECRET_READ: reading secret file '{ct.raw}' blocked (LAW-03.1)"
+    for p_chk in (ct.logical_path, ct.physical_path):
+        pl = [pt.lower() for pt in p_chk.parts]
+        if any(pt in _cred_dirs for pt in pl) or (len(pl) >= 2 and pl[-2] == ".docker" and pl[-1] == "config.json"):
+            return f"FORBIDDEN_SECRET_READ: reading credential path '{ct.raw}' blocked (LAW-03.1)"
     rel_low = (ct.rel_path or "").lower()
-    if ct.in_repo and "secrets" in rel_low.split("/"):
-        return f"FORBIDDEN_SECRET_READ: reading secrets path '{ct.rel_path}' blocked (LAW-03.1)"
     in_st, srel = path_is_within(ct.physical_path, state_real, strict_allow=True)
     in_stl, srel_log = path_is_within(ct.logical_path, state_real, strict_allow=True, follow_symlinks=False)
     srel_l, base = (srel or "").lower(), cap.base_role_id

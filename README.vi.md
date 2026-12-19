@@ -4,7 +4,7 @@
 
 **Khung quản trị kỹ thuật phần mềm tự trị cho đội ngũ AI coding agent — xây dựng và bàn giao sản phẩm chạy thật đúng trọn vẹn ý đồ của bạn, từ đầu đến cuối.**
 
-`v2.4.0` · `Giấy phép MIT` · `Python 3.9+ stdlib (0 gói phụ thuộc)` · `6 Code CLI` · `macOS & Linux`
+`v2.4.2` · `Giấy phép MIT` · `Python 3.9+ stdlib (0 gói phụ thuộc)` · `6 Code CLI` · `macOS, Linux & Windows`
 
 ---
 
@@ -34,19 +34,26 @@ AI coding agent xử lý rất nhanh các chỉnh sửa cục bộ, nhưng khi c
 
 ## Bắt Đầu Trong 2 Phút
 
-**Yêu cầu:** Python 3.9+ (chỉ dùng thư viện chuẩn — không cần cài gói `pip`), Git, macOS hoặc Linux, và ít nhất một trong 6 Code CLI được hỗ trợ.
+**Yêu cầu:** Python 3.9+ (chỉ dùng thư viện chuẩn — không cần cài gói `pip`), Git, macOS, Linux hoặc Windows, và ít nhất một trong 6 Code CLI được hỗ trợ.
 
 ### 1. Cài một lần cho toàn máy
 
 ```bash
+# macOS / Linux
 git clone https://github.com/lexifyluther/1gov.git ~/.local/share/1gov
 cd ~/.local/share/1gov && ./install.sh
 ```
 
-Lệnh duy nhất này cài đặt toàn cục 1GOV cho cả 6 Code CLI (`antigravity`, `claude-code`, `gemini-cli`, `cursor`, `codex`, `opencode`) và gắn lệnh `1gov` vào `~/.local/bin/1gov` *(hãy đảm bảo `~/.local/bin` đã có trong `PATH`)*.
+```powershell
+# Windows (PowerShell)
+git clone https://github.com/lexifyluther/1gov.git "$env:LOCALAPPDATA\1gov"
+cd "$env:LOCALAPPDATA\1gov"; .\install.ps1
+```
 
-- Chỉ cài cho một CLI cụ thể: `./install.sh --cli claude-code`
-- Xem trước thay đổi mà chưa ghi tệp: `./install.sh --dry-run`
+Lệnh duy nhất này cài đặt toàn cục 1GOV cho cả 6 Code CLI (`antigravity`, `claude-code`, `gemini-cli`, `cursor`, `codex`, `opencode`) và gắn lệnh `1gov` vào `~/.local/bin/1gov` (hoặc `%USERPROFILE%\.local\bin\1gov.cmd` trên Windows) *(hãy đảm bảo thư mục này đã có trong `PATH`)*.
+
+- Chỉ cài cho một CLI cụ thể: `./install.sh --cli claude-code` *(hoặc `.\install.ps1 -Cli claude-code`)*
+- Xem trước thay đổi mà chưa ghi tệp: `./install.sh --dry-run` *(hoặc `.\install.ps1 -DryRun`)*
 - **Hoàn toàn im lặng ở dự án không dùng 1GOV:** Các hook toàn cục tự động cho qua ngay lập tức trên mọi thư mục dự án chưa có `.1gov/policy.yaml` và không ở trong phiên chạy 1GOV.
 
 ### 2. Mở bất kỳ dự án nào và gọi `/1gov`
@@ -145,7 +152,7 @@ Mọi tiêu chí kiểm tra khách quan đều được chuyển thành cổng t
 | **`V0`** | Phễu Khâu 1 & Đồng bộ | Kiểm tra lược đồ, Tầm nhìn Khâu 1 (khóa ý đồ Chủ nhân `INT-*`, `SC-*`, `INV-*`, `NG-*`, chặn `PROJECT-OVERVIEW.md` ở trạng thái `draft`), bảng SSOT, hợp đồng khung giao diện UX/UI cho dự án có UI, phản biện 5-Why có cấu trúc, phân tầng phòng ngừa lỗi 4 bậc (`tier1_api_type` > `tier2_zero_token_lint` > `tier3_automated_test` > `tier4_prose_only`), truy vết đủ 100% `REQ → DES → TASK → ACC`, hợp đồng sở hữu tệp song song và đồng bộ quản trị. |
 | **`V1`** | Tĩnh, Phạm vi & Lint | Kẹp cứng phạm vi ghi, lint kiến trúc/ranh giới tầng/API cấm/dấu chấm phẩy/chú thích 0-token (`v1-arch-and-comment-lint`), kiểm tra kiểu/biên dịch/hợp đồng, quét bí mật & giấy phép SPDX trên nội dung Git, vệ sinh phát hành công khai (`v1-public-hygiene`), kiểm tra tính trung thực mã nguồn (chặn mã giả/lỗi cú pháp), khóa toàn vẹn bộ kiểm thử cũ và lớp chặn đi đường vòng lệnh Git. |
 | **`V2`** | Hành vi, Ảnh UI & Ratchet | Chạy thật bộ kiểm thử đơn vị, tích hợp và kịch bản nghiệm thu `ACC-*` (`> 0` ca chạy thực tế) hỗ trợ `--pythonpath` an toàn (tự nhận `src/`), kiểm thử sinh biên / chỉ số đối trọng, bằng chứng hồi quy Ratchet (thất bại trước sửa, đạt sau sửa) và kiểm định ảnh chụp màn hình UI bắt buộc. |
-| **`V3`** | Kiểm tra mô hình tích hợp *(0 gói ngoài)* | **Bộ kiểm tra mô hình BFS tích hợp sẵn bằng Python thuần** (hộp cát 6 lớp chống giả mạo: danh sách cho phép AST, cô lập `python3 -I`, snapshot SHA chống sửa repo, nonce bí mật, truy vết dòng thực thi `sys.settrace`) cho máy trạng thái, luồng xử lý và đồng thời — chạy cả pha đặc tả (`--spec-phase`) lẫn pha cài đặt (`--impl-phase`) trên mô-đun cỡ `M`/`L`, tự ưu tiên `TLA+`/`Quint`/`Z3` ngoài nếu máy có cài. |
+| **`V3`** | Kiểm tra mô hình tích hợp *(0 gói ngoài)* | **Bộ kiểm tra mô hình BFS tích hợp sẵn bằng Python thuần** (hộp cát 6 lớp chống giả mạo: danh sách cho phép AST, cô lập `python3 -I`, snapshot SHA chống sửa repo, nonce bí mật, giám sát đích PEP 669 `sys.monitoring` / `sys.settrace`) cho máy trạng thái, luồng xử lý và đồng thời — chạy cả pha đặc tả (`--spec-phase`) lẫn pha cài đặt (`--impl-phase`) trên mô-đun cỡ `M`/`L`, tự ưu tiên `TLA+`/`Quint`/`Z3` ngoài nếu máy có cài. |
 | **`V4`** | Chứng minh vét cạn tích hợp *(0 gói ngoài)* | **Bộ chứng minh vét cạn miền hữu hạn & đại số tích hợp sẵn bằng Python thuần** (cùng hộp cát 6 lớp chống giả mạo, bắt buộc có mẫu phản chứng âm & đầu ra không hằng số) cho bất biến, lớp chặn bảo mật và hạt nhân toán/tài chính — chạy cả `--spec-phase` lẫn `--impl-phase`, tự ưu tiên `Lean 4`/`Kani` ngoài nếu máy có cài. |
 
 ---
@@ -192,10 +199,10 @@ Mỗi nền tảng Code CLI cung cấp mức độ hỗ trợ móc chặn tiền
 
 ## Trạng Thái Dự Án & Lộ Trình
 
-**Trạng thái hiện tại: `v2.4.0`**
-Kiến trúc lõi 5 lớp, bộ máy thực thi 0-token bằng Python thuần (`82` mô-đun), bộ chứng minh hình thức `V3`/`V4` tích hợp sẵn (`8` mô hình `V3` & `26` chứng minh `V4`), bộ kiểm định đặc tả SDD 2 tầng kế thừa SpecKit (`spec_audit.py` + tương thích chỉ-đọc `.specify/`), hệ thống nghiệm thu chuẩn bằng chứng (`verify_dossier.py` + `verify_evidence.py` phủ 1:1 từng `ACC-*`, kiểm định ảnh DPR/entropy, phân tầng xuất xứ `EP-1`/`EP-2`/`EP-3`, hồ sơ nghiệm thu ký HMAC), cầu nối năng lực bản địa 6 CLI (ưu tiên Antigravity `/browser` Bậc 1), bộ lint kiến trúc & chú thích đa ngôn ngữ 0-token, 8 hồ sơ vai trò, 9 skill đóng gói sẵn và trình cài đặt 6 CLI đã hoàn thiện và sẵn sàng sử dụng.
+**Trạng thái hiện tại: `v2.4.2`**
+Kiến trúc lõi 5 lớp, bộ máy thực thi 0-token bằng Python thuần (`85` mô-đun, `30` tệp chia sẻ `L0`–`L2`, `31` nhóm lệnh CLI, `109` khóa lá chính sách, `42` cổng không cổng ma), hỗ trợ đa nền tảng macOS/Linux/Windows (`platform_compat.py`, `bin/1gov.cmd`, `install.ps1`), bộ chứng minh hình thức `V3`/`V4` tích hợp sẵn (`8` mô hình `V3` & `30` chứng minh `V4` phủ `I1`–`I18`), bộ kiểm định đặc tả SDD 2 tầng kế thừa SpecKit (`spec_audit.py` + tương thích chỉ-đọc `.specify/`), hệ thống nghiệm thu chuẩn bằng chứng (`verify_dossier.py` + `verify_evidence.py` + `verify_ratchet.py` phủ 1:1 từng `ACC-*`, kiểm định ảnh DPR/entropy, phân tầng xuất xứ `EP-1`/`EP-2`/`EP-3`, hồ sơ nghiệm thu ký HMAC), cầu nối năng lực bản địa 6 CLI (`11` khe khai báo, ưu tiên Antigravity `/browser` Bậc 1), bộ lint kiến trúc & chú thích đa ngôn ngữ 0-token, 8 hồ sơ vai trò, 9 skill đóng gói sẵn và trình cài đặt 6 CLI đã hoàn thiện và sẵn sàng sử dụng.
 
-- **Tính năng chính trong `v2.4.0`:** Kiểm định đặc tả SDD 2 tầng (`resolve_constitution`, phân cắt `US-*` MVP, truy vết `Entity.field` & bắt mâu thuẫn hằng số, `domain_quality_checks[]` & 6 lượt `spec_analysis`, tương thích chỉ-đọc `.specify/`), hội tụ Khâu 2.5 khóa tiền tố băm (`1gov converge assess`), nghiệm thu Khâu 2.4 chuẩn bằng chứng (`1gov verify register-brief` / `ingest-evidence --batch-manifest -` / `record-visual-audit`, biên lai `v2-test-summary.json` ký HMAC, khóa Ratchet 100% lỗi thoát vòng trước, hồ sơ `acceptance-dossier.{json,md}`), cầu nối năng lực bản địa mở cho 6 CLI (`config/native-slots.yaml`, `1gov ecosystem discover`, ưu tiên Antigravity `/browser` với đủ 6 rào chắn Lớp 5), cùng toàn bộ nền tảng `v2.3.x`.
+- **Tính năng chính trong `v2.4.2`:** Tương thích Windows bản địa đầy đủ (`platform_compat.py`, `msvcrt.locking`, `GlobalMemoryStatusEx`, cô lập hiển thị `shell=False`, `bin/1gov.cmd`, `install.ps1`), tối ưu hóa Zero-Tax toàn diện trên đường chạy thực thi, chứng minh hình thức, móc chặn công cụ, đóng gói ngữ cảnh và bản đồ mã nguồn (giám sát hàm đích qua PEP 669 `sys.monitoring` & chạy song song `V3 || V4` với `8` mô hình `V3` & `30` chứng minh `V4`, điều phối `1gov-pre-tool-guard.py` đơn tiến trình dưới `python -I` + nạp lười lệnh CLI & bộ đệm `.git`/`hooksPath` gắn chữ ký `stat`, tiền lọc bí mật tương đương `I9` & lắp ráp Context Capsule tuyến tính `O(N)` `I16`, bản đồ mã nguồn `16K` phân tầng 3 bậc ưu tiên hub kèm bộ đệm tăng tiến & gói diff ưu tiên khung tĩnh cho Prompt Caching), gia cố bảo mật & ranh giới tin cậy (xác thực HMAC cho `stage1_spec_approval.json` & `merge_clearances.json`, chặn hạ cấp `MC-1`→`MC-3`, chặn `cmd`/`powershell` & SSRF/IP nội bộ, đối xứng dấu `/` cuối `I15.1` trên `glob_algebra`), cùng khóa đồng bộ `V0` 7 trục (`6` cuốn sách `v2.4`, `0` cổng ma).
 - **Mảng tiếp theo:** Xuất bản bộ tài liệu quản trị tiếng Anh cho `docs/`, mở rộng các mẫu Khe cắm Hệ sinh thái Mở và tối ưu thêm luồng hợp nhất song song nhiều nhánh.
 - **Mảng tương lai (`v2.5+`):** Mở rộng móc chặn tiền công cụ bản địa cho thêm nhiều CLI (như `opencode`) khi các nền tảng bổ sung API.
 
@@ -211,7 +218,7 @@ Mã nguồn, CLI, lược đồ JSON, hồ sơ vai trò và cấu hình prompt c
 | [docs/02-LAWS.md](docs/02-LAWS.md) | Bộ Luật: 18 điều luật vận hành & bảo mật ánh xạ 1:1 với `registry/laws.registry.json` |
 | [docs/03-PLAYBOOK-OVERVIEW.md](docs/03-PLAYBOOK-OVERVIEW.md) | Playbook Tổng quát: 8 luồng vận hành chi tiết, lược đồ bàn giao và phân cỡ rủi ro |
 | [docs/04-RUNTIME-INFRASTRUCTURE.md](docs/04-RUNTIME-INFRASTRUCTURE.md) | Hạ tầng Thực thi Lớp 5: bộ máy 0-token, trình đóng gói đa CLI và kho trạng thái ngoài Git |
-| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Đặc tả và chứng minh toán học cho các bất biến quản trị lõi (`I1`–`I18`, `8` mô hình `V3` & `26` chứng minh `V4`) |
+| [docs/04-FORMAL-INVARIANTS.md](docs/04-FORMAL-INVARIANTS.md) | Đặc tả và chứng minh toán học cho các bất biến quản trị lõi (`I1`–`I18`, `8` mô hình `V3` & `30` chứng minh `V4`) |
 | [docs/05-WORKFORCE-AND-ROLES.md](docs/05-WORKFORCE-AND-ROLES.md) | Hồ sơ Tổ chức & Nhân sự: 8 vai trò bất biến, hạn mức 3 chiều và ma trận đảm bảo 6 CLI |
 
 ---

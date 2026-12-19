@@ -233,27 +233,30 @@ def _path_nonempty(segs: Tuple[str, ...]) -> bool:
     return all(s == "**" or _seg_overlap("*", s) for s in segs)
 
 
-def _path_segs(p: str) -> Tuple[str, ...]:
+def _path_segs(p: str, *, literal: bool = False) -> Tuple[str, ...]:
     n = _norm_glob_str(p)
     if not n or n == "/":
         return ()
-    if n.endswith("/"):
+    trailing_empty = literal and n.endswith("/")
+    if n.endswith("/") and not literal:
         n += "**"
     out: List[str] = []
     for s in n.split("/"):
         if not s or s == ".":
             continue
-        if s != "**" and set(s) == {"*"}:
+        if not literal and s != "**" and set(s) == {"*"}:
             s = "*"
-        if s == "**" and out and out[-1] == "**":
+        if not literal and s == "**" and out and out[-1] == "**":
             continue
         out.append(s)
+    if trailing_empty:
+        out.append("")
     return tuple(out)
 
 
-def _subset_segs(p: str) -> Tuple[str, ...]:
-    segs = _path_segs(p)
-    return (*segs[:-1], "*", "**") if (len(segs) > 1 and segs[-1] == "**") else segs
+def _subset_segs(p: str, *, literal: bool = False) -> Tuple[str, ...]:
+    segs = _path_segs(p, literal=literal)
+    return (*segs[:-1], "*", "**") if (not literal and len(segs) > 1 and segs[-1] == "**") else segs
 
 
 def glob_is_subset(sub: str, sup: str) -> bool:
@@ -308,7 +311,8 @@ def paths_overlap(
         p1 = glob_escape(p1)
     if literal_right:
         p2 = glob_escape(p2)
-    a1, a2, s1, s2 = _is_abs_glob(p1), _is_abs_glob(p2), _subset_segs(p1), _subset_segs(p2)
+    a1, a2 = _is_abs_glob(p1), _is_abs_glob(p2)
+    s1, s2 = _subset_segs(p1, literal=literal_left), _subset_segs(p2, literal=literal_right)
     if a1 != a2:
         return False
     if not s1 or not s2:

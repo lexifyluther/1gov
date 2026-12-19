@@ -87,7 +87,7 @@ def _axis2_book_and_blocks(root: Path, roles: Dict[str, Dict[str, Any]], policy:
         return
     txt = book.read_text(encoding="utf-8", errors="replace")
     vm = _DOC_VER_RE.search("\n".join(txt.splitlines()[:12]))
-    exp_ver = "2.2"
+    exp_ver = "2.4"
     reg_p = root / "registry" / "laws.registry.json"
     if reg_p.is_file():
         try:
@@ -95,7 +95,7 @@ def _axis2_book_and_blocks(root: Path, roles: Dict[str, Dict[str, Any]], policy:
             if isinstance(rd, dict) and str(rd.get("version") or "").strip():
                 exp_ver = str(rd["version"]).strip()
         except (OSError, json.JSONDecodeError):
-            exp_ver = "2.2"
+            exp_ver = "2.4"
     if not vm or vm.group(1) != exp_ver:
         errors.append(f"AXIS2_BOOK_VERSION_DRIFT: 05-WORKFORCE-AND-ROLES.md expected v{exp_ver}, got {vm.group(1) if vm else 'missing'}")
     if len(roles) == len(ROLE_ORDER):

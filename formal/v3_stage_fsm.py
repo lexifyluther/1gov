@@ -9,10 +9,11 @@ from onegov.merge_gates import (
     load_plan_formal_modules,
     stage1_has_visual_acc,
 )
+from onegov.platform_compat import ro_state_path
 from onegov.roles_flow import dispatch_review_handoff
 from onegov.router import load_workflow_state, route_workflow_outcome, validate_workflow_transition
 
-_RO_STATE = "/dev/null/1gov-v3-ro-state"
+_RO_STATE = ro_state_path("1gov-v3-ro-state")
 _DUMMY_SHA = "a" * 40
 
 

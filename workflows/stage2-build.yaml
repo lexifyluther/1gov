@@ -1,4 +1,4 @@
-schema_version: "2.3"
+schema_version: "2.4"
 workflow_id: "stage2/build"
 stage: "stage2_execution"
 title: "Thi Công Tự Trị Lát Cắt Dọc Trong Vùng Cô Lập"
@@ -104,6 +104,7 @@ steps:
       - "v1-code-honesty-and-wiring"
       - "v1-brownfield-baseline-guard"
       - "v1-test-integrity-lock"
+      - "v1-external-state-isolation"
       - "guard-lifecycle-breaker"
     on_fail: "route_to_debug"
 
